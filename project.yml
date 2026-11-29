@@ -1,0 +1,55 @@
+name: Muse
+options:
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    ARCHS: arm64
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  Muse:
+    type: application
+    platform: macOS
+    sources: [Muse]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.muse.local-player
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music
+        INFOPLIST_KEY_CFBundleDisplayName: Muse
+        INFOPLIST_KEY_CFBundleIconFile: Muse.icns
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 1.0.0
+    postBuildScripts:
+      - name: Embed offline audio helpers
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          for helper in muse-decoder sacd_extract; do
+            test -x "$SRCROOT/Helpers/$helper" || { echo "error: Missing Helpers/$helper; see README.md"; exit 1; }
+            install -m 755 "$SRCROOT/Helpers/$helper" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper"
+            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper"
+          done
+          mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses"
+          cp -R "$SRCROOT/Licenses/." "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/"
+  MuseTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [MuseTests]
+    dependencies: [{target: Muse}]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.muse.local-player.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Muse.app/Contents/MacOS/Muse"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Muse:
+    build:
+      targets:
+        Muse: all
+    test:
+      targets: [MuseTests]

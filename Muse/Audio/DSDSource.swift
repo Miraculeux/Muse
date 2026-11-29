@@ -1,0 +1,186 @@
+import Foundation
+
+enum DoPError: LocalizedError {
+    case malformed(String), unsupported(String), unsafeRoute(String), io(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .malformed(let s): return "Invalid DSD file: \(s)"
+        case .unsupported(let s): return "Unsupported DSD: \(s)"
+        case .unsafeRoute(let s): return "DoP unavailable: \(s)"
+        case .io(let s): return "DoP I/O: \(s)"
+        }
+    }
+}
+
+private extension Data {
+    func number(_ offset: Int, _ count: Int, little: Bool = false) -> UInt64 {
+        (0..<count).reduce(0) { ($0 << 8) | UInt64(self[offset + (little ? count - 1 - $1 : $1)]) }
+    }
+    func tag(_ offset: Int) -> String { String(decoding: self[offset..<offset+4], as: UTF8.self) }
+}
+
+struct DoPLayout: Equatable {
+    let bytes: Int        // bytes per channel, not per frame
+    let high: Bool
+    let bigEndian: Bool
+
+    @inline(__always)
+    func write(_ p: UnsafeMutablePointer<UInt8>, first: UInt8, second: UInt8, marker: UInt8) {
+        let shift = bytes == 4 && high ? 1 : 0
+        if bytes == 4 { p[bigEndian ? (high ? 3 : 0) : (high ? 0 : 3)] = 0 }
+        let lo = bigEndian ? bytes - 1 - shift : shift
+        let step = bigEndian ? -1 : 1
+        p[lo] = second
+        p[lo + step] = first
+        p[lo + 2 * step] = marker
+    }
+}
+
+/// Random access to bounded blocks. Only the producer thread touches the file after setup.
+final class DSDSource {
+    private let file: FileHandle
+    private let length: UInt64
+    private(set) var sampleRate = 0
+    private(set) var samples: UInt64 = 0
+    private var payload: UInt64 = 0
+    private var block = 0 // 0 = DSDIFF channel-interleaved bytes
+    private var lsb = false
+    var carrier: Double { Double(sampleRate) / 16 }
+    var frames: UInt64 { samples / 16 + (samples % 16 == 0 ? 0 : 1) }
+    var duration: Double { Double(samples) / Double(sampleRate) }
+
+    init(url: URL) throws {
+        guard url.isFileURL else { throw DoPError.unsupported("local files only") }
+        do {
+            file = try FileHandle(forReadingFrom: url)
+            length = try file.seekToEnd()
+        } catch { throw DoPError.io(error.localizedDescription) }
+        switch try read(0, 4).tag(0) {
+        case "DSD ": try parseDSF()
+        case "FRM8": try parseDFF()
+        default: throw DoPError.unsupported("not DSF or DSDIFF")
+        }
+        guard [64,128,256,512].map({ 44100 * $0 }).contains(sampleRate) else {
+            throw DoPError.unsupported("sample rate \(sampleRate)")
+        }
+    }
+
+    private func read(_ pos: UInt64, _ count: Int) throws -> Data {
+        guard pos <= length, UInt64(count) <= length - pos else { throw DoPError.malformed("truncated chunk") }
+        do {
+            try file.seek(toOffset: pos)
+            guard let d = try file.read(upToCount: count), d.count == count else { throw DoPError.io("short read") }
+            return d
+        } catch { throw DoPError.io(error.localizedDescription) }
+    }
+
+    private func parseDSF() throws {
+        let h = try read(0, 92)
+        guard h.number(4,8,little:true) == 28, h.number(12,8,little:true) == length,
+              h.tag(28) == "fmt ", h.number(32,8,little:true) == 52, h.tag(80) == "data"
+        else { throw DoPError.malformed("DSF chunk headers") }
+        guard h.number(40,4,little:true) == 1, h.number(44,4,little:true) == 0,
+              h.number(48,4,little:true) == 2, h.number(52,4,little:true) == 2
+        else { throw DoPError.unsupported("DSF version, encoding or channel layout") }
+        let bits = h.number(60,4,little:true)
+        guard bits == 1 || bits == 8 else { throw DoPError.unsupported("DSF bit order") }
+        lsb = bits == 1
+        sampleRate = Int(h.number(56,4,little:true))
+        samples = h.number(64,8,little:true)
+        block = Int(h.number(72,4,little:true))
+        payload = 92
+        let size = h.number(84,8,little:true)
+        guard block == 4096, samples > 0, size >= 12, size - 12 <= length - payload,
+              ((samples - 1) / UInt64(block * 8) + 1) * UInt64(block * 2) == size - 12
+        else { throw DoPError.malformed("DSF block count") }
+    }
+
+    private func parseDFF() throws {
+        let h = try read(0,16)
+        guard h.tag(12) == "DSD ", h.number(4,8) == length - 12 else { throw DoPError.malformed("FRM8") }
+        var stereo = false, raw = false, prop = false
+        func walk(_ start: UInt64, _ end: UInt64, _ properties: Bool) throws {
+            var pos = start
+            while pos < end {
+                guard end - pos >= 12 else { throw DoPError.malformed("short DFF header") }
+                let c = try read(pos,12), n = c.number(4,8), data = pos + 12
+                guard n <= end - data, n % 2 <= end - data - n else { throw DoPError.malformed("DFF chunk size") }
+                switch (properties,c.tag(0)) {
+                case (false,"PROP"):
+                    guard !prop, n >= 4, try read(data,4).tag(0) == "SND " else { throw DoPError.malformed("PROP") }
+                    prop = true
+                    try walk(data+4,data+n,true)
+                case (true,"FS  "):
+                    guard sampleRate == 0, n == 4 else { throw DoPError.malformed("FS") }
+                    sampleRate = Int(try read(data,4).number(0,4))
+                case (true,"CHNL"):
+                    guard !stereo, n == 10 else { throw DoPError.unsupported("not stereo DFF") }
+                    let ch = try read(data,10)
+                    guard ch.number(0,2) == 2, ["SLFT","MLFT"].contains(ch.tag(2)),
+                          ["SRGT","MRGT"].contains(ch.tag(6)) else { throw DoPError.unsupported("DFF channel order") }
+                    stereo = true
+                case (true,"CMPR"):
+                    guard !raw, n >= 5 else { throw DoPError.malformed("CMPR") }
+                    let codec = try read(data,4).tag(0)
+                    guard codec == "DSD " else { throw DoPError.unsupported("compression \(codec)") }
+                    raw = true
+                case (false,"DST "): throw DoPError.unsupported("DST")
+                case (false,"DSD "):
+                    guard payload == 0, n > 0, n % 2 == 0, n <= UInt64.max / 4 else { throw DoPError.malformed("DSD data") }
+                    payload = data
+                    samples = n * 4
+                default: break
+                }
+                pos = data + n + n % 2
+            }
+        }
+        try walk(16,length,false)
+        guard prop, stereo, raw, sampleRate > 0, payload > 0 else { throw DoPError.malformed("missing DFF properties/data") }
+    }
+
+    static private let reversed: [UInt8] = (0..<256).map { v in
+        (0..<8).reduce(UInt8(0)) { a,b in (a << 1) | UInt8((v >> b) & 1) }
+    }
+
+    func seekFrame(_ seconds: Double) throws -> UInt64 {
+        guard seconds.isFinite else { throw DoPError.malformed("non-finite seek") }
+        if seconds >= duration { return frames }
+        return UInt64(max(0, seconds) * carrier)
+    }
+
+    /// Returns at most one DSF block (or 8192 DFF frames). Start a new marker sequence on seek.
+    func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data {
+        guard frame < frames, limit > 0 else { return Data() }
+        let offset = frame * 2
+        let within = block == 0 ? 0 : Int(offset % UInt64(block))
+        let n = min(Int(min(frames - frame, 8192)), limit, block == 0 ? 8192 : (block - within)/2)
+        let availableBytes = (samples - 1)/8 + 1
+        let count = Int(min(UInt64(n*2), availableBytes-offset))
+        let base = block == 0 ? payload + offset*2 : payload + (offset/UInt64(block))*UInt64(2*block) + UInt64(within)
+        let left = try read(base, block == 0 ? count*2 : count)
+        let right = block == 0 ? Data() : try read(base+UInt64(block),count)
+        let remainder = Int(samples % 8)
+        func byte(_ i: Int, _ channel: Int) -> UInt8 {
+            guard i < count else { return 0x69 }
+            let raw = block == 0 ? left[i*2+channel] : (channel == 0 ? left[i] : right[i])
+            let value = lsb ? Self.reversed[Int(raw)] : raw
+            if remainder != 0 && offset + UInt64(i) == availableBytes-1 {
+                let mask = UInt8.max << (8-remainder)
+                return (value & mask) | (0x69 & ~mask)
+            }
+            return value
+        }
+        var result = Data(count:n*2*layout.bytes)
+        result.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+            let p = dest.bindMemory(to:UInt8.self).baseAddress!
+            for f in 0..<n {
+                let marker: UInt8 = (frame-origin+UInt64(f)).isMultiple(of:2) ? 0x05 : 0xfa
+                for ch in 0..<2 {
+                    layout.write(p+(2*f+ch)*layout.bytes, first:byte(f*2,ch), second:byte(f*2+1,ch), marker:marker)
+                }
+            }
+        }
+        return result
+    }
+}

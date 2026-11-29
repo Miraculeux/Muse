@@ -1,0 +1,10 @@
+Muse runs a separate, unmodified FFmpeg 7.1.3 executable to decode DSD/DST
+and resample audio for PCM playback. FFmpeg is copyright its contributors
+and is distributed here under GNU LGPL 2.1 or later. No GPL-only FFmpeg
+features or nonfree libraries are enabled.
+
+Source: https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz
+SHA-256: f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe
+Build recipe and corresponding source in the Muse source distribution:
+Scripts/build-decoder.sh and ThirdParty/ffmpeg-7.1.3.tar.xz.
+The helper lives at Contents/MacOS/muse-decoder inside the macOS app.

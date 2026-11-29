@@ -1,0 +1,138 @@
+import XCTest
+import CoreAudio
+@testable import Muse
+
+final class DoPTests: XCTestCase {
+    private let le24 = DoPLayout(bytes:3,high:false,bigEndian:false)
+    private func tag(_ s: String) -> Data { Data(s.utf8) }
+    private func num(_ v: Int, _ n: Int, le: Bool = false) -> Data {
+        Data((0..<n).map { UInt8(truncatingIfNeeded:v >> (8*(le ? $0 : n-1-$0))) })
+    }
+    private func chunk(_ id: String, _ d: Data) -> Data {
+        tag(id) + num(d.count,8) + d + Data(repeating:0,count:d.count%2)
+    }
+    private func dff(rate: Int = 2822400, codec: String = "DSD ", payload: Data = Data([0x12,0x56,0x34,0x78,0xaa,0xcc,0xbb,0xdd])) -> Data {
+        let fs = chunk("FS  ",num(rate,4)), channels = chunk("CHNL",num(2,2)+tag("SLFTSRGT"))
+        let props = chunk("PROP",tag("SND ")+fs+channels+chunk("CMPR",tag(codec)+Data([0])))
+        return chunk("FRM8",tag("DSD ")+props+chunk("DSD ",payload))
+    }
+    private func dsf(samples: Int, bitOrder: Int = 1, bytes: Data) -> Data {
+        let fields = [1,0,2,2,2822400,bitOrder].reduce(into:Data()) { $0 += num($1,4,le:true) }
+        let fmt = tag("fmt ")+num(52,8,le:true)+fields+num(samples,8,le:true)+num(4096,4,le:true)+num(0,4)
+        let data = tag("data")+num(bytes.count+12,8,le:true)+bytes
+        return tag("DSD ")+num(28,8,le:true)+num(92+bytes.count,8,le:true)+num(0,8)+fmt+data
+    }
+    private func withFile(_ d: Data, _ body: (URL) throws -> Void) throws {
+        let url = URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent(".dop-\(UUID().uuidString)")
+        try d.write(to:url)
+        defer { try? FileManager.default.removeItem(at:url) }
+        try body(url)
+    }
+    func testDFFGoldenWordsAndMarkerPhase() throws {
+        let vectors: [(DoPLayout,[UInt8])] = [
+            (le24,[0x34,0x12,5,0x78,0x56,5,0xbb,0xaa,250,0xdd,0xcc,250]),
+            (.init(bytes:3,high:false,bigEndian:true),[5,0x12,0x34,5,0x56,0x78,250,0xaa,0xbb,250,0xcc,0xdd]),
+            (.init(bytes:4,high:true,bigEndian:false),[0,0x34,0x12,5,0,0x78,0x56,5,0,0xbb,0xaa,250,0,0xdd,0xcc,250]),
+            (.init(bytes:4,high:true,bigEndian:true),[5,0x12,0x34,0,5,0x56,0x78,0,250,0xaa,0xbb,0,250,0xcc,0xdd,0]),
+            (.init(bytes:4,high:false,bigEndian:false),[0x34,0x12,5,0,0x78,0x56,5,0,0xbb,0xaa,250,0,0xdd,0xcc,250,0])
+        ]
+        try withFile(dff()) { url in
+            let s = try DSDSource(url:url)
+            for (layout,golden) in vectors {
+                let first = try s.packet(frame:0,origin:0,limit:1,layout:layout)
+                let second = try s.packet(frame:1,origin:0,limit:1,layout:layout)
+                XCTAssertEqual(first+second, Data(golden))
+            }
+            XCTAssertEqual(try s.seekFrame(1/s.carrier),1)
+            XCTAssertEqual(try s.packet(frame:1,origin:1,limit:8,layout:le24),Data([0xbb,0xaa,5,0xdd,0xcc,5]))
+            XCTAssertEqual(try s.seekFrame(1000),2)
+            XCTAssertThrowsError(try s.seekFrame(.nan))
+        }
+    }
+    func testDSFBlockBoundaryBitOrderAndTail() throws {
+        var b = Data(repeating:0,count:16384)
+        b[4094] = 0x01; b[4095] = 0x02; b[8190] = 0x04; b[8191] = 0x08
+        b[8192] = 0x01; b[12288] = 0x03
+        try withFile(dsf(samples:32768+3,bytes:b)) { url in
+            let s = try DSDSource(url:url)
+            XCTAssertEqual(s.frames,2049)
+            XCTAssertEqual(try s.packet(frame:2047,origin:2047,limit:128,layout:le24),Data([64,128,5,16,32,5]))
+            XCTAssertEqual(try s.packet(frame:2048,origin:2047,limit:128,layout:le24),Data([0x69,0x89,250,0x69,0xc9,250]))
+        }
+        try withFile(dsf(samples:16,bitOrder:8,bytes:b.prefix(8192))) { url in
+            XCTAssertEqual(try DSDSource(url:url).frames,1)
+        }
+    }
+    func testCompressedAndTruncatedFilesFailClosed() throws {
+        for d in [dff(codec:"DST "), dff(rate:48000), chunk("FRM8",tag("DSD ")+chunk("DST ",Data()))] {
+            try withFile(d) { url in
+                XCTAssertThrowsError(try DSDSource(url:url)) { error in
+                    guard case DoPError.unsupported = error else { return XCTFail("\(error)") }
+                }
+            }
+        }
+        try withFile(dff().dropLast()) { url in XCTAssertThrowsError(try DSDSource(url:url)) }
+    }
+    func testAuthorizationIsExplicitAndBounded() throws {
+        let device = MuseDevice(id:0,uid:"synthetic",name:"test",detail:"",rates:[176400,1411200])
+        for bad in [0,-1,1,1024,65] { XCTAssertThrowsError(try AudioOutputs.authorize(device,rate:176400,confirmed:bad)) }
+        XCTAssertThrowsError(try AudioOutputs.authorize(device,rate:352800,confirmed:512))
+        XCTAssertThrowsError(try AudioOutputs.authorize(device,rate:1411200,confirmed:256))
+        XCTAssertNoThrow(try AudioOutputs.authorize(device,rate:1411200,confirmed:512))
+        for mult in [64,128,256,512] {
+            try withFile(dff(rate:44100*mult)) { url in XCTAssertEqual(try DSDSource(url:url).carrier,Double(mult*44100)/16) }
+        }
+    }
+    func testInt32Eligibility() {
+        let flags = kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger
+        var f = AudioStreamBasicDescription(mSampleRate:176400,mFormatID:kAudioFormatLinearPCM,mFormatFlags:flags,
+                mBytesPerPacket:8,mFramesPerPacket:1,mBytesPerFrame:8,mChannelsPerFrame:2,mBitsPerChannel:32,mReserved:0)
+        XCTAssertEqual(HAL.layout(f),DoPLayout(bytes:4,high:true,bigEndian:false))
+        f.mFormatFlags |= kAudioFormatFlagIsBigEndian
+        XCTAssertEqual(HAL.layout(f),DoPLayout(bytes:4,high:true,bigEndian:true))
+        for bad in [kAudioFormatFlagIsFloat,kAudioFormatFlagIsNonInterleaved,kLinearPCMFormatFlagsSampleFractionMask] {
+            f.mFormatFlags = flags | bad; XCTAssertNil(HAL.layout(f))
+        }
+        f.mFormatFlags = flags; f.mChannelsPerFrame = 1; XCTAssertNil(HAL.layout(f))
+    }
+    func testSessionLifecycleAtEOFWithoutHAL() throws {
+        let device = MuseDevice(id:0,uid:"synthetic",name:"test",detail:"",rates:[176400])
+        try withFile(dff()) { url in
+            XCTAssertThrowsError(try DoPSession(url:url,device:device,confirmedMultiplier:0,start:0))
+            let session = try DoPSession(url:url,device:device,confirmedMultiplier:64,start:100)
+            try session.start() // clamped to EOF: must not enumerate or touch any device
+            XCTAssertTrue(session.finished); XCTAssertNil(session.failure)
+            XCTAssertEqual(session.position,2/176400.0)
+            session.stop(); session.stop()
+            XCTAssertThrowsError(try session.start())
+            let resumed = try DoPSession(url:url,device:device,confirmedMultiplier:64,start:1/176400.0)
+            XCTAssertEqual(resumed.position,1/176400.0)
+            resumed.stop()
+            XCTAssertThrowsError(try resumed.start())
+        }
+    }
+    private func render(_ ring: DoPBuffer, frames: Int) -> Data {
+        var d = Data(repeating:0xef,count:6*frames)
+        d.withUnsafeMutableBytes { p in
+            var list = AudioBufferList(mNumberBuffers:1,mBuffers:AudioBuffer(mNumberChannels:2,mDataByteSize:UInt32(p.count),mData:p.baseAddress))
+            ring.render(&list)
+        }
+        return d
+    }
+    func testRingWrapDrainUnderrunAndInvalidation() {
+        let ring = DoPBuffer(layout:le24,total:4,capacity:3)
+        ring.append(Data(0..<18))
+        XCTAssertEqual(render(ring,frames:2),Data(0..<12))
+        ring.append(Data(18..<24))
+        XCTAssertEqual(render(ring,frames:3),Data(12..<24)+Data([0x69,0x69,5,0x69,0x69,5]))
+        XCTAssertFalse(ring.drained)
+        XCTAssertEqual(render(ring,frames:1),Data([0x69,0x69,250,0x69,0x69,250]))
+        XCTAssertTrue(ring.drained)
+        for reason: Int64 in [2,3] {
+            let r = DoPBuffer(layout:le24,total:10,capacity:3)
+            if reason == 3 { r.invalidate(3) }
+            XCTAssertEqual(render(r,frames:2),Data(repeating:0,count:12))
+            XCTAssertEqual(r.fault,reason); XCTAssertEqual(r.consumed,0)
+        }
+    }
+}

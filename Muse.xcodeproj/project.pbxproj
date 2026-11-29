@@ -1,0 +1,637 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00778CCABD2A0A2AC8E9CBD8 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A7D32538DE2503E9CE1371E /* Library.swift */; };
+		0AD27D5533798C6B97229D78 /* MuseBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */; };
+		0E58A15904829B908F24E5F8 /* MuseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922674B410164ED7298F5EC8 /* MuseApp.swift */; };
+		1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */; };
+		255350326DABA39066F27E05 /* MuseModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C83E6836170736275AE929F /* MuseModel.swift */; };
+		2783A710ADDD55AA49C26FED /* AVIFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42E24E9EFFF888CC486CD336 /* AVIFile.swift */; };
+		33805610CDCEE7EC31BDA936 /* DoPSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE6DE5BCD34019B436A57AD /* DoPSession.swift */; };
+		33F18E9F21F027D58C8D390E /* MediaFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F276CA53166A9494022D3497 /* MediaFile.swift */; };
+		3F55509F9C995AF33CD324D8 /* MediaTechnicalInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */; };
+		5C644782BCA0E860D3F8FB67 /* MatroskaFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C5C1C2F6F9202115957919 /* MatroskaFile.swift */; };
+		5D3283E2B3F549CC5B9AB7D9 /* DFFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343986A9AC216C762DFD2AD2 /* DFFFile.swift */; };
+		75F404DCCC2C05AE3C84C0E9 /* Muse.icns in Resources */ = {isa = PBXBuildFile; fileRef = 7A65133AAC4F2BD54F2BFBFB /* Muse.icns */; };
+		76E68F2B295C8C44FFD0E9C0 /* ID3v2File.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448E99072BEBEA5086E7F99F /* ID3v2File.swift */; };
+		7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40454937BA3DBBDEBBDB5291 /* PCMStream.swift */; };
+		92CF6A8FE31CD49C1C22019A /* tone.flac in Resources */ = {isa = PBXBuildFile; fileRef = 8AEF0169D0203C60E1510144 /* tone.flac */; };
+		950BCFECFA67EF72C912F7F7 /* AIFFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 060E655B44303C831976040F /* AIFFFile.swift */; };
+		99BA57FB2A8E3342BE426689 /* tone.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = C6261100DC5F5F19028AFEA6 /* tone.mp3 */; };
+		9AA8BFDC61F33E6358DB379E /* AudioOutputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C1F73BD118D2DCD11EC93BF /* AudioOutputs.swift */; };
+		9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04483D64A358B6C5D29E114F /* MusePlayback.swift */; };
+		A5221162B0E1AC2BE9A8626B /* DSFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 418261A9D2ED51549ED89267 /* DSFFile.swift */; };
+		A652CB16BEBC88C6099AB391 /* TechnicalInfoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97902E1D888F14EA6573E5C7 /* TechnicalInfoService.swift */; };
+		A7EA4DFE73C9D1F8767A0F13 /* MuseLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */; };
+		B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3AEAF7A5E21CFF59D448B01 /* MP4File.swift */; };
+		C7DB5A4E4E9599035620ABF1 /* IOStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B04B8E257172E314D0EED9B /* IOStreaming.swift */; };
+		CC1C7D3415264E1F6E31907E /* OutputMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D84145BDA944ECC69312F59 /* OutputMonitor.swift */; };
+		D71AC85B3E84C54575A1C581 /* MediaMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D869C72F2035D87D231046D /* MediaMetadata.swift */; };
+		D8C2F69C147F07D1EC44E393 /* MuseWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2FDF247260832C5B6D2860 /* MuseWindow.swift */; };
+		D9A88DABCBE7E1BF426CC67D /* MetadataService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A2237DF2350FCF5DF2F8DB /* MetadataService.swift */; };
+		E14B7DAE11D6F3E8D9427435 /* DoPBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D9D50B99511B5DCDDAF6F7 /* DoPBuffer.swift */; };
+		E3502E733A12763EB203E843 /* SACD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E333FC5337C3679FE173064 /* SACD.swift */; };
+		E5675ABA8F483363A3745684 /* DecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07A95EFF2D5A586025C605B1 /* DecoderTests.swift */; };
+		E8B5CBB3871F48792006E5DA /* SACDTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FFB1D13BE47E5C8237B2712 /* SACDTests.swift */; };
+		E94D7C4A4C0560C91C7DB6EC /* DSDSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = E35E077E58810428253E9097 /* DSDSource.swift */; };
+		F0F19D4F5684BE5F455C1ED6 /* FlacFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0A9C8F35650E642ED96258A /* FlacFile.swift */; };
+		F157D36A833977D4692E430C /* ImageFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */; };
+		F5D162D8C84A88B736B5E662 /* DoPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA85B04608D57D6BD4FD876 /* DoPTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		8D305D522CE996BFEC074973 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = DB5BA94CE8E25C2F08F4D843 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7A1B3CF64350E49F58B18BDD;
+			remoteInfo = Muse;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		04483D64A358B6C5D29E114F /* MusePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusePlayback.swift; sourceTree = "<group>"; };
+		060E655B44303C831976040F /* AIFFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIFFFile.swift; sourceTree = "<group>"; };
+		07A95EFF2D5A586025C605B1 /* DecoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecoderTests.swift; sourceTree = "<group>"; };
+		08D9D50B99511B5DCDDAF6F7 /* DoPBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPBuffer.swift; sourceTree = "<group>"; };
+		1C83E6836170736275AE929F /* MuseModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseModel.swift; sourceTree = "<group>"; };
+		1E333FC5337C3679FE173064 /* SACD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SACD.swift; sourceTree = "<group>"; };
+		1FFB1D13BE47E5C8237B2712 /* SACDTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SACDTests.swift; sourceTree = "<group>"; };
+		343986A9AC216C762DFD2AD2 /* DFFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DFFFile.swift; sourceTree = "<group>"; };
+		3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseLibrary.swift; sourceTree = "<group>"; };
+		40454937BA3DBBDEBBDB5291 /* PCMStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMStream.swift; sourceTree = "<group>"; };
+		418261A9D2ED51549ED89267 /* DSFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSFFile.swift; sourceTree = "<group>"; };
+		42E24E9EFFF888CC486CD336 /* AVIFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVIFile.swift; sourceTree = "<group>"; };
+		448E99072BEBEA5086E7F99F /* ID3v2File.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ID3v2File.swift; sourceTree = "<group>"; };
+		4B04B8E257172E314D0EED9B /* IOStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOStreaming.swift; sourceTree = "<group>"; };
+		4D84145BDA944ECC69312F59 /* OutputMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputMonitor.swift; sourceTree = "<group>"; };
+		58527BEF8CB2B350D5147A6D /* MuseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MuseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6C1F73BD118D2DCD11EC93BF /* AudioOutputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputs.swift; sourceTree = "<group>"; };
+		726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseBrowser.swift; sourceTree = "<group>"; };
+		7A65133AAC4F2BD54F2BFBFB /* Muse.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Muse.icns; sourceTree = "<group>"; };
+		882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTests.swift; sourceTree = "<group>"; };
+		8AEF0169D0203C60E1510144 /* tone.flac */ = {isa = PBXFileReference; path = tone.flac; sourceTree = "<group>"; };
+		8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTechnicalInfo.swift; sourceTree = "<group>"; };
+		8D869C72F2035D87D231046D /* MediaMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaMetadata.swift; sourceTree = "<group>"; };
+		922674B410164ED7298F5EC8 /* MuseApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseApp.swift; sourceTree = "<group>"; };
+		97902E1D888F14EA6573E5C7 /* TechnicalInfoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TechnicalInfoService.swift; sourceTree = "<group>"; };
+		9A7D32538DE2503E9CE1371E /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
+		9AE6DE5BCD34019B436A57AD /* DoPSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPSession.swift; sourceTree = "<group>"; };
+		A0A9C8F35650E642ED96258A /* FlacFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlacFile.swift; sourceTree = "<group>"; };
+		B3AEAF7A5E21CFF59D448B01 /* MP4File.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP4File.swift; sourceTree = "<group>"; };
+		B8C5C1C2F6F9202115957919 /* MatroskaFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatroskaFile.swift; sourceTree = "<group>"; };
+		BBA85B04608D57D6BD4FD876 /* DoPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPTests.swift; sourceTree = "<group>"; };
+		BC19E4BC618EC6F5DCBECB53 /* Muse.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Muse.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C6261100DC5F5F19028AFEA6 /* tone.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = tone.mp3; sourceTree = "<group>"; };
+		C7A2237DF2350FCF5DF2F8DB /* MetadataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataService.swift; sourceTree = "<group>"; };
+		D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageFile.swift; sourceTree = "<group>"; };
+		DA2FDF247260832C5B6D2860 /* MuseWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseWindow.swift; sourceTree = "<group>"; };
+		E35E077E58810428253E9097 /* DSDSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSDSource.swift; sourceTree = "<group>"; };
+		F276CA53166A9494022D3497 /* MediaFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFile.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		08DFA7B93E499EE19DFDDC0A /* Metadata */ = {
+			isa = PBXGroup;
+			children = (
+				060E655B44303C831976040F /* AIFFFile.swift */,
+				42E24E9EFFF888CC486CD336 /* AVIFile.swift */,
+				343986A9AC216C762DFD2AD2 /* DFFFile.swift */,
+				418261A9D2ED51549ED89267 /* DSFFile.swift */,
+				A0A9C8F35650E642ED96258A /* FlacFile.swift */,
+				448E99072BEBEA5086E7F99F /* ID3v2File.swift */,
+				D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */,
+				4B04B8E257172E314D0EED9B /* IOStreaming.swift */,
+				B8C5C1C2F6F9202115957919 /* MatroskaFile.swift */,
+				F276CA53166A9494022D3497 /* MediaFile.swift */,
+				8D869C72F2035D87D231046D /* MediaMetadata.swift */,
+				8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */,
+				C7A2237DF2350FCF5DF2F8DB /* MetadataService.swift */,
+				B3AEAF7A5E21CFF59D448B01 /* MP4File.swift */,
+				97902E1D888F14EA6573E5C7 /* TechnicalInfoService.swift */,
+			);
+			path = Metadata;
+			sourceTree = "<group>";
+		};
+		21C93B7261BEF964EBB6CF4D /* MuseTests */ = {
+			isa = PBXGroup;
+			children = (
+				07A95EFF2D5A586025C605B1 /* DecoderTests.swift */,
+				BBA85B04608D57D6BD4FD876 /* DoPTests.swift */,
+				882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */,
+				1FFB1D13BE47E5C8237B2712 /* SACDTests.swift */,
+				A9406866D8DBE272F93AA196 /* Fixtures */,
+			);
+			path = MuseTests;
+			sourceTree = "<group>";
+		};
+		22D6D14501CF74A791AA6C50 /* Muse */ = {
+			isa = PBXGroup;
+			children = (
+				922674B410164ED7298F5EC8 /* MuseApp.swift */,
+				1C83E6836170736275AE929F /* MuseModel.swift */,
+				76FF23E15E2D28631F6930C8 /* Audio */,
+				39E3BFA69FDE871B4D66E859 /* Library */,
+				08DFA7B93E499EE19DFDDC0A /* Metadata */,
+				E379BB37B4B92B20541DE8FC /* Playback */,
+				DE17E162502FC3AEBEA64E94 /* Resources */,
+				8C60B6072E469DB772A50BE1 /* SACD */,
+				429185B8017F2B44AC58C2B0 /* UI */,
+			);
+			path = Muse;
+			sourceTree = "<group>";
+		};
+		39E3BFA69FDE871B4D66E859 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				9A7D32538DE2503E9CE1371E /* Library.swift */,
+			);
+			path = Library;
+			sourceTree = "<group>";
+		};
+		429185B8017F2B44AC58C2B0 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */,
+				3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */,
+				04483D64A358B6C5D29E114F /* MusePlayback.swift */,
+				DA2FDF247260832C5B6D2860 /* MuseWindow.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		76FF23E15E2D28631F6930C8 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				6C1F73BD118D2DCD11EC93BF /* AudioOutputs.swift */,
+				08D9D50B99511B5DCDDAF6F7 /* DoPBuffer.swift */,
+				9AE6DE5BCD34019B436A57AD /* DoPSession.swift */,
+				E35E077E58810428253E9097 /* DSDSource.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		8C60B6072E469DB772A50BE1 /* SACD */ = {
+			isa = PBXGroup;
+			children = (
+				1E333FC5337C3679FE173064 /* SACD.swift */,
+			);
+			path = SACD;
+			sourceTree = "<group>";
+		};
+		A9406866D8DBE272F93AA196 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				8AEF0169D0203C60E1510144 /* tone.flac */,
+				C6261100DC5F5F19028AFEA6 /* tone.mp3 */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
+		D3B9079108E669B43AAD302F = {
+			isa = PBXGroup;
+			children = (
+				22D6D14501CF74A791AA6C50 /* Muse */,
+				21C93B7261BEF964EBB6CF4D /* MuseTests */,
+				FF2D9FB2135888FE5073E6D9 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DE17E162502FC3AEBEA64E94 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				7A65133AAC4F2BD54F2BFBFB /* Muse.icns */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		E379BB37B4B92B20541DE8FC /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				4D84145BDA944ECC69312F59 /* OutputMonitor.swift */,
+				40454937BA3DBBDEBBDB5291 /* PCMStream.swift */,
+			);
+			path = Playback;
+			sourceTree = "<group>";
+		};
+		FF2D9FB2135888FE5073E6D9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BC19E4BC618EC6F5DCBECB53 /* Muse.app */,
+				58527BEF8CB2B350D5147A6D /* MuseTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		747C1ED0C4D46A2CA2B3DDF3 /* MuseTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C2265790DF1BA087081E5E7D /* Build configuration list for PBXNativeTarget "MuseTests" */;
+			buildPhases = (
+				86A43331F4E5C9E5DDED8605 /* Sources */,
+				EE629632DBD0DE4F78489019 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7E4E0318ACEE3F79CECE6549 /* PBXTargetDependency */,
+			);
+			name = MuseTests;
+			packageProductDependencies = (
+			);
+			productName = MuseTests;
+			productReference = 58527BEF8CB2B350D5147A6D /* MuseTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		7A1B3CF64350E49F58B18BDD /* Muse */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7541B1243E60ECA620E9D36D /* Build configuration list for PBXNativeTarget "Muse" */;
+			buildPhases = (
+				372BEA2738D3B462EC02C25C /* Sources */,
+				94123EF6E967EA25B49BADE7 /* Resources */,
+				899B925FEEEFCBE9FC2388A4 /* Embed offline audio helpers */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Muse;
+			packageProductDependencies = (
+			);
+			productName = Muse;
+			productReference = BC19E4BC618EC6F5DCBECB53 /* Muse.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		DB5BA94CE8E25C2F08F4D843 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 655B220606E903B0FA3ED02E /* Build configuration list for PBXProject "Muse" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = D3B9079108E669B43AAD302F;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FF2D9FB2135888FE5073E6D9 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7A1B3CF64350E49F58B18BDD /* Muse */,
+				747C1ED0C4D46A2CA2B3DDF3 /* MuseTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		94123EF6E967EA25B49BADE7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				75F404DCCC2C05AE3C84C0E9 /* Muse.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EE629632DBD0DE4F78489019 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				92CF6A8FE31CD49C1C22019A /* tone.flac in Resources */,
+				99BA57FB2A8E3342BE426689 /* tone.mp3 in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		899B925FEEEFCBE9FC2388A4 /* Embed offline audio helpers */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed offline audio helpers";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nfor helper in muse-decoder sacd_extract; do\n  test -x \"$SRCROOT/Helpers/$helper\" || { echo \"error: Missing Helpers/$helper; see README.md\"; exit 1; }\n  install -m 755 \"$SRCROOT/Helpers/$helper\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\ndone\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\ncp -R \"$SRCROOT/Licenses/.\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		372BEA2738D3B462EC02C25C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				950BCFECFA67EF72C912F7F7 /* AIFFFile.swift in Sources */,
+				2783A710ADDD55AA49C26FED /* AVIFile.swift in Sources */,
+				9AA8BFDC61F33E6358DB379E /* AudioOutputs.swift in Sources */,
+				5D3283E2B3F549CC5B9AB7D9 /* DFFFile.swift in Sources */,
+				E94D7C4A4C0560C91C7DB6EC /* DSDSource.swift in Sources */,
+				A5221162B0E1AC2BE9A8626B /* DSFFile.swift in Sources */,
+				E14B7DAE11D6F3E8D9427435 /* DoPBuffer.swift in Sources */,
+				33805610CDCEE7EC31BDA936 /* DoPSession.swift in Sources */,
+				F0F19D4F5684BE5F455C1ED6 /* FlacFile.swift in Sources */,
+				76E68F2B295C8C44FFD0E9C0 /* ID3v2File.swift in Sources */,
+				C7DB5A4E4E9599035620ABF1 /* IOStreaming.swift in Sources */,
+				F157D36A833977D4692E430C /* ImageFile.swift in Sources */,
+				00778CCABD2A0A2AC8E9CBD8 /* Library.swift in Sources */,
+				B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */,
+				5C644782BCA0E860D3F8FB67 /* MatroskaFile.swift in Sources */,
+				33F18E9F21F027D58C8D390E /* MediaFile.swift in Sources */,
+				D71AC85B3E84C54575A1C581 /* MediaMetadata.swift in Sources */,
+				3F55509F9C995AF33CD324D8 /* MediaTechnicalInfo.swift in Sources */,
+				D9A88DABCBE7E1BF426CC67D /* MetadataService.swift in Sources */,
+				0E58A15904829B908F24E5F8 /* MuseApp.swift in Sources */,
+				0AD27D5533798C6B97229D78 /* MuseBrowser.swift in Sources */,
+				A7EA4DFE73C9D1F8767A0F13 /* MuseLibrary.swift in Sources */,
+				255350326DABA39066F27E05 /* MuseModel.swift in Sources */,
+				9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */,
+				D8C2F69C147F07D1EC44E393 /* MuseWindow.swift in Sources */,
+				CC1C7D3415264E1F6E31907E /* OutputMonitor.swift in Sources */,
+				7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */,
+				E3502E733A12763EB203E843 /* SACD.swift in Sources */,
+				A652CB16BEBC88C6099AB391 /* TechnicalInfoService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		86A43331F4E5C9E5DDED8605 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E5675ABA8F483363A3745684 /* DecoderTests.swift in Sources */,
+				F5D162D8C84A88B736B5E662 /* DoPTests.swift in Sources */,
+				1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */,
+				E8B5CBB3871F48792006E5DA /* SACDTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7E4E0318ACEE3F79CECE6549 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7A1B3CF64350E49F58B18BDD /* Muse */;
+			targetProxy = 8D305D522CE996BFEC074973 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1AB6118CAD1DC44E5BAB7653 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Muse;
+				INFOPLIST_KEY_CFBundleIconFile = Muse.icns;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "app.muse.local-player";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		373ECEE8608DFF8D555878E0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A869368A2D98C2AA390647DC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		B09C373F907A672547288F09 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "app.muse.local-player.tests";
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Muse.app/Contents/MacOS/Muse";
+			};
+			name = Debug;
+		};
+		C52D8AF89082EC9342F1FA96 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Muse;
+				INFOPLIST_KEY_CFBundleIconFile = Muse.icns;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "app.muse.local-player";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		FDDD6BDCFDC28F4947F8E43B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "app.muse.local-player.tests";
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Muse.app/Contents/MacOS/Muse";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		655B220606E903B0FA3ED02E /* Build configuration list for PBXProject "Muse" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				373ECEE8608DFF8D555878E0 /* Debug */,
+				A869368A2D98C2AA390647DC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		7541B1243E60ECA620E9D36D /* Build configuration list for PBXNativeTarget "Muse" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1AB6118CAD1DC44E5BAB7653 /* Debug */,
+				C52D8AF89082EC9342F1FA96 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C2265790DF1BA087081E5E7D /* Build configuration list for PBXNativeTarget "MuseTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B09C373F907A672547288F09 /* Debug */,
+				FDDD6BDCFDC28F4947F8E43B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = DB5BA94CE8E25C2F08F4D843 /* Project object */;
+}
