@@ -168,6 +168,12 @@ struct MuseOutputSettings: View {
                     Text("这些采样率仅表示设备可接收相应的 PCM 载波，不代表 DAC 支持 DoP。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Section("PCM 输出") {
+                    Toggle("USB DAC 采样率跟随曲目", isOn: Binding(get: { model.matchUSBRate },
+                                                               set: { model.setMatchUSBRate($0) }))
+                    Text("适用于 FLAC 和 MP3，不独占设备。切换采样率可能短暂影响使用同一设备的其他应用。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("信号路径") {
                     LabeledContent("当前信号", value: model.signal.isEmpty ? "暂无信号" : model.signal)
                     if !model.signalDetail.isEmpty {

@@ -19,6 +19,8 @@ Apple Silicon、macOS 14+ 的本地音乐播放器。界面使用 SwiftUI/AppKit
 
 曲库索引和缩略图位于 `~/Library/Application Support/Muse/`；可重新生成的 SACD 提取文件位于 `~/Library/Caches/Muse/SACD-v1/`。退出应用后可删除后者释放空间。不同采样率/输出模式之间，以及首次提取 ISO 曲目时，不保证无缝衔接。
 
+**USB DAC 播放 FLAC / MP3：** 默认在共享模式下请求设备匹配源采样率。例如从 192 kHz 自动切到 44.1 kHz 曲目时，Muse 会先请求新采样率，并读回设备设置。设备不支持、拒绝或超时，仍按当前设置播放；点底栏信号标记查看原因及设备报告的采样率。这不是逐位一致保证。切换会影响使用同一设备的其他应用；可在「音频输出 → PCM 输出」关闭「USB DAC 采样率跟随曲目」。关闭后不再请求切换，不会重设系统原采样率。内置输出和 DSD 两条路径不受此开关影响。
+
 ## 构建与验证
 
 **在 VS Code 中运行：** 用 VS Code 打开 Muse 仓库根目录，安装工作区推荐的 **CodeLLDB** 扩展，并确保 `xcodebuild` 使用完整的 Xcode。在「运行和调试」中选择 **Run Muse**，再点击 **运行 → 开始调试**（`F5`），或 **运行 → 以非调试模式运行**。两种方式都会先构建 Debug 版，再启动 Muse，无需先打开 Xcode。应用及测试在 Debug 和 Release 配置中均将 Swift、Clang 编译警告及链接器警告视为错误。

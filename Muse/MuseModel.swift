@@ -20,6 +20,11 @@ final class MuseModel: ObservableObject {
     @Published private(set) var devices: [MuseDevice] = []
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
+    @Published private(set) var matchUSBRate: Bool
+    private var matchingThisRoute = false
+    private var rateNote: String?
+    private var pcmDevice: MuseDevice?
+    private var nextRateRead = Date.distantPast
     @Published var volume: Double {
         didSet {
             preferences.set(volume, forKey: "volume")
@@ -46,6 +51,7 @@ final class MuseModel: ObservableObject {
         self.preferences = preferences; self.directory = directory
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
+        matchUSBRate = preferences.object(forKey: "matchUSBRate") as? Bool ?? true
         roots = (preferences.stringArray(forKey: "roots") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard activate else { return }
         refreshDevices()
@@ -147,6 +153,14 @@ final class MuseModel: ObservableObject {
         confirmedMultiplier = multiplier
         if playing, let current, current.isDSD { begin(current, at: position) }
     }
+    func setMatchUSBRate(_ enabled: Bool) {
+        guard enabled != matchUSBRate else { return }
+        matchUSBRate = enabled
+        preferences.set(enabled, forKey: "matchUSBRate")
+        if playing, let current, !current.isDSD, let device = effectiveDevice, HAL.usb(device.id) {
+            begin(current, at: position)
+        }
+    }
     private func deviceChanged() {
         refreshDevices()
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
@@ -193,6 +207,7 @@ final class MuseModel: ObservableObject {
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
+        matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         playing = false; isDoP = false; routeUID = nil
     }
@@ -208,7 +223,10 @@ final class MuseModel: ObservableObject {
     private func pcmDetail(_ song: Song, _ device: MuseDevice?) -> String {
         let output = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
         let rate = output.map { "\($0 / 1000) kHz" } ?? "采样率未知"
-        return "源文件 \(song.rate / 1000) kHz → 系统 PCM → \(device?.name ?? "未知设备")（\(rate)）"
+        let path = "源文件 \(song.rate / 1000) kHz → 系统 PCM → \(device?.name ?? "未知设备")（\(rate)）"
+        if let output, output == song.rate { return path }
+        let reason = rateNote ?? (matchingThisRoute ? "设备未保持源采样率" : "跟随设备当前设置")
+        return path + "\n" + reason
     }
     private func fail(_ message: String) {
         stopTransport(); signal = "播放失败"; signalDetail = message; notice = message
@@ -229,6 +247,15 @@ final class MuseModel: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.generation == token else { return }
                 if !song.isDSD {
+                    self.pcmDevice = device
+                    self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
+                    if self.matchingThisRoute {
+                        self.signalDetail = "正在匹配 USB 输出采样率…"
+                        let note = try await PCMRateMatch.configure(device, rate: song.rate)
+                        try Task.checkCancellation()
+                        guard self.generation == token, self.effectiveDevice?.uid == device.uid else { return }
+                        self.rateNote = note
+                    }
                     let item = AVPlayerItem(url: url), player = AVQueuePlayer()
                     player.audioOutputDeviceUniqueID = device.uid; player.volume = Float(self.volume)
                     player.insert(item, after: nil); self.native = player; self.playingItem = item
@@ -266,7 +293,8 @@ final class MuseModel: ObservableObject {
         guard let native, let playingItem, native.currentItem === playingItem else { return }
         if let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
-        guard let song = upcoming.first, !song.isDSD else { return }
+        guard let song = upcoming.first, !song.isDSD, let current,
+              PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
         let item = AVPlayerItem(url: song.url)
         if native.canInsert(item, after: playingItem) {
             native.insert(item, after: playingItem); prepared = (song, item)
@@ -295,6 +323,11 @@ final class MuseModel: ObservableObject {
             } else if dop.finished { next() } else { position = dop.position }
         } else if let streamed { position = streamed.position }
         else if let native {
+            if let current, Date() >= nextRateRead {
+                nextRateRead = Date().addingTimeInterval(1)
+                let detail = pcmDetail(current, pcmDevice)
+                if detail != signalDetail { signalDetail = detail }
+            }
             if let item = playingItem, item.status == .failed {
                 fail(item.error?.localizedDescription ?? "无法解码此音频"); return
             }
