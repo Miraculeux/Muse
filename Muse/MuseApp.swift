@@ -1,8 +1,20 @@
 import AppKit
 import SwiftUI
 
+private final class MuseAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let url = Bundle.main.url(forResource: "Muse", withExtension: "icns"),
+              let icon = NSImage(contentsOf: url), icon.isValid else {
+            NSLog("Could not load Muse.icns for the Dock")
+            return
+        }
+        NSApp.applicationIconImage = icon
+    }
+}
+
 @main
 struct MuseApp: App {
+    @NSApplicationDelegateAdaptor(MuseAppDelegate.self) private var appDelegate
     @StateObject private var model = MuseModel(activate: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
     var body: some Scene {
         Window("Muse", id: "library") {

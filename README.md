@@ -1,5 +1,7 @@
 # Muse
 
+<img src="./Docs/Muse-icon.png" width="96" height="96" alt="Muse 应用图标：唱片纹路上的 M 形波形">
+
 Apple Silicon、macOS 14+ 的本地音乐播放器。界面使用 SwiftUI/AppKit，曲库使用 MediaTagger 的标签读取代码，不会修改音乐文件。应用自带离线解码工具；使用时不需要安装 VLC、Homebrew 或 FFmpeg。
 
 ## 开始使用
