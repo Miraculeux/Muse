@@ -1,7 +1,28 @@
 import XCTest
+import Observation
 @testable import Muse
 
 final class LocalizationTests: XCTestCase {
+    @MainActor
+    func testSwitchRetranslatesExistingUIAndPlayerWithoutRelaunch() {
+        let current = L10n.current
+        let original = current.locale.identifier
+        defer { current.apply(.system, preferred: [original]) }
+        current.apply(.english, preferred: [])
+        let model = MuseModel(activate: false)
+        let changed = expectation(description: "UI strings invalidate when the language changes")
+        withObservationTracking {
+            XCTAssertEqual(L10n.text("settings.language"), "Interface language")
+            XCTAssertEqual(model.signal, L10n.bundle(for: "en").localizedString(forKey: "status.idle", value: nil, table: nil))
+        } onChange: { changed.fulfill() }
+        current.apply(.chinese, preferred: ["en"])
+        wait(for: [changed], timeout: 1)
+        XCTAssertEqual(L10n.text("settings.language"), "界面语言")
+        XCTAssertEqual(model.signal, L10n.bundle(for: "zh-Hans").localizedString(forKey: "status.idle", value: nil, table: nil))
+        current.apply(.system, preferred: ["en-GB"])
+        XCTAssertEqual(L10n.text("settings.language"), "Interface language")
+    }
+
     func testLanguageResolutionAndFallback() {
         XCTAssertEqual(LanguagePreference.system.resolve(preferred: ["zh-CN", "en"]), "zh-Hans")
         XCTAssertEqual(LanguagePreference.system.resolve(preferred: ["zh-Hant-TW"]), "zh-Hans")

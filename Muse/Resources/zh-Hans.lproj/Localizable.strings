@@ -2,7 +2,7 @@
 "settings.system" = "跟随系统";
 "settings.english" = "English";
 "settings.chinese" = "简体中文";
-"settings.restart" = "下次启动 Muse 时应用语言设置。";
+"settings.systemMenus" = "Muse 界面会立即更新。部分 macOS 系统菜单和对话框需重新打开 Muse 后才会更新。";
 "menu.add" = "添加音乐文件夹…";
 "menu.rescan" = "重新扫描曲库";
 "browser.albums" = "专辑墙";

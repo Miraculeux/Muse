@@ -8,15 +8,19 @@ import SwiftUI
 final class MuseModel: ObservableObject {
     @Published private(set) var tracks: [Song] = []
     @Published private(set) var roots: [URL] = []
-    @Published var busy: String?
-    @Published var notice: String?
+    @Published private var busyMessage: L10n.Message?
+    @Published private var noticeMessage: L10n.Message?
+    var busy: String? { busyMessage?.text }
+    var notice: String? { noticeMessage?.text }
     @Published private(set) var current: Song?
     @Published private(set) var upcoming: [Song] = []
     @Published private(set) var playing = false
     @Published private(set) var position = 0.0
     @Published private(set) var isDoP = false
-    @Published private(set) var signal = L10n.text("status.idle")
-    @Published private(set) var signalDetail = L10n.text("status.noRoute")
+    @Published private var signalMessage = L10n.Message.key("status.idle")
+    @Published private var detailMessage = L10n.Message.key("status.noRoute")
+    var signal: String { signalMessage.text }
+    var signalDetail: String { detailMessage.text }
     @Published private(set) var devices: [MuseDevice] = []
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
@@ -25,7 +29,7 @@ final class MuseModel: ObservableObject {
     @Published private(set) var preferExclusivePCM: Bool
     private var pcmLease: PCMExclusiveLease?
     private var exclusiveFile: ExclusiveFilePlayer?
-    private var accessNote = L10n.text("status.shared")
+    private var accessNote = L10n.Message.key("status.shared")
     private var matchingThisRoute = false
     private var rateNote: String?
     private var pcmDevice: MuseDevice?
@@ -74,7 +78,7 @@ final class MuseModel: ObservableObject {
             guard let item = n.object as? AVPlayerItem else { return }
             let message = (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
-                if self?.playingItem === item { self?.fail(message ?? L10n.text("status.failedAudio")) }
+                if self?.playingItem === item { self?.fail(message.map(L10n.Message.literal) ?? .key("status.failedAudio")) }
             }
         }
         rescan()
@@ -98,7 +102,7 @@ final class MuseModel: ObservableObject {
         let id = UUID(); scanID = id
         let roots = roots, directory = directory
         let cache = directory.appendingPathComponent("library-v1.json")
-        busy = L10n.text("scan.reading")
+        busyMessage = .key("scan.reading")
         scanTask = Task { [weak self] in
             let worker = Task.detached(priority: .utility) { [weak self] in
                 var previous: MusicLibrary.Index = [:]
@@ -106,12 +110,12 @@ final class MuseModel: ObservableObject {
                     do { previous = try JSONDecoder().decode(MusicLibrary.Index.self, from: Data(contentsOf: cache)) }
                     catch {
                         await MainActor.run { [weak self] in
-                            if self?.scanID == id { self?.notice = L10n.text("scan.cacheError", "\(error.localizedDescription)") }
+                            if self?.scanID == id { self?.noticeMessage = .key("scan.cacheError", .literal(error.localizedDescription)) }
                         }
                     }
                 }
                 return try await MusicLibrary.scan(roots: roots, old: previous, directory: directory) { [weak self] count in
-                    Task { @MainActor in if self?.scanID == id { self?.busy = L10n.text("scan.progress", "\(count)") } }
+                    Task { @MainActor in if self?.scanID == id { self?.busyMessage = .key("scan.progress", .literal("\(count)")) } }
                 }
             }
             do {
@@ -127,16 +131,16 @@ final class MuseModel: ObservableObject {
                     self.current = saved.current.flatMap { byID[$0] }
                     self.upcoming = saved.upcoming.compactMap { byID[$0] }
                     self.history = saved.history.compactMap { byID[$0] }
-                    if self.current != nil { self.position = saved.seconds; self.signal = L10n.text("status.paused") }
+                    if self.current != nil { self.position = saved.seconds; self.signalMessage = .key("status.paused") }
                 }
                 self.restoreOnScan = false
-                self.busy = nil
-                if let first = errors.first { self.notice = L10n.text("scan.issues", "\(errors.count)", "\(first)") }
+                self.busyMessage = nil
+                if let first = errors.first { self.noticeMessage = .key("scan.issues", .literal("\(errors.count)"), .literal(first)) }
                 let serialized = try JSONEncoder().encode(result)
                 try serialized.write(to: cache, options: .atomic)
             } catch {
                 guard self?.scanID == id, !Task.isCancelled else { return }
-                self?.busy = nil; self?.notice = error.localizedDescription
+                self?.busyMessage = nil; self?.noticeMessage = .literal(error.localizedDescription)
             }
         }
     }
@@ -184,13 +188,13 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: forcePCM)
         }
     }
-    private func configurePCMAccess(_ device: MuseDevice, sharedReason: String?) {
-        if let sharedReason { accessNote = L10n.text("status.sharedReason", "\(sharedReason)"); return }
+    private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) {
+        if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return }
         guard preferExclusivePCM, HAL.usb(device.id) else { return }
         do {
             pcmLease = try PCMExclusiveLease(device: device)
-            accessNote = L10n.text("status.exclusive")
-        } catch { accessNote = L10n.text("status.exclusiveFailed", "\(error.localizedDescription)") }
+            accessNote = .key("status.exclusive")
+        } catch { accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription)) }
     }
     private func deviceChanged() {
         refreshDevices()
@@ -198,7 +202,7 @@ final class MuseModel: ObservableObject {
         if effectiveDevice == nil {
             // Do not redirect any frames from the old exclusive stream.
             stopTransport(); playing = false; isDoP = false
-            signal = L10n.text("status.disconnected"); signalDetail = L10n.text("status.chooseOutput"); notice = signalDetail
+            signalMessage = .key("status.disconnected"); detailMessage = .key("status.chooseOutput"); noticeMessage = detailMessage
         } else { begin(song, at: position, pcmOnly: true) }
     }
     func play(_ songs: [Song], from song: Song) {
@@ -213,7 +217,7 @@ final class MuseModel: ObservableObject {
     func removeQueued(at offsets: IndexSet) { upcoming.remove(atOffsets: offsets); prepareNext() }
     func moveQueued(from source: IndexSet, to dest: Int) { upcoming.move(fromOffsets: source, toOffset: dest); prepareNext() }
     func next() {
-        guard !upcoming.isEmpty else { stopTransport(); current = nil; position = 0; signal = L10n.text("status.idle"); signalDetail = L10n.text("status.queueEnd"); return }
+        guard !upcoming.isEmpty else { stopTransport(); current = nil; position = 0; signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd"); return }
         if let current { history.append(current) }
         begin(upcoming.removeFirst())
     }
@@ -224,7 +228,7 @@ final class MuseModel: ObservableObject {
         begin(previous)
     }
     func toggle() {
-        if playing { updateClock(); stopTransport(); signal = L10n.text("status.paused"); signalDetail = L10n.text("status.resumeCheck") }
+        if playing { updateClock(); stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
         else if let current { begin(current, at: position) }
         else if !upcoming.isEmpty { next() }
     }
@@ -241,7 +245,7 @@ final class MuseModel: ObservableObject {
         matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         exclusiveFile?.stop(); exclusiveFile = nil
-        pcmLease?.release(); pcmLease = nil; accessNote = L10n.text("status.shared")
+        pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared")
         playing = false; isDoP = false; routeUID = nil
     }
     func shutdown() {
@@ -253,24 +257,25 @@ final class MuseModel: ObservableObject {
         }
         stopTransport()
     }
-    private func pcmDetail(_ song: Song, _ device: MuseDevice?) -> String {
+    private func pcmDetail(_ song: Song, _ device: MuseDevice?) -> L10n.Message {
         let output = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
-        let rate = output.map { "\($0 / 1000) kHz" } ?? L10n.text("rate.unknown")
-        let path = L10n.text("signal.pcmPath", "\(song.rate / 1000)", "\(device?.name ?? L10n.text("output.unknownDevice"))", "\(rate)", "\(accessNote)")
+        let rate = output.map { L10n.Message.literal("\($0 / 1000) kHz") } ?? .key("rate.unknown")
+        let path = L10n.Message.key("signal.pcmPath", .literal("\(song.rate / 1000)"),
+                                    device.map { .literal($0.name) } ?? .key("output.unknownDevice"), rate, accessNote)
         if let output, output == song.rate { return path }
-        let reason = rateNote ?? (matchingThisRoute ? L10n.text("rate.changed") : L10n.text("rate.current"))
-        return path + "\n" + reason
+        let reason = rateNote.map(L10n.Message.literal) ?? .key(matchingThisRoute ? "rate.changed" : "rate.current")
+        return .lines([path, reason])
     }
-    private func fail(_ message: String) {
-        stopTransport(); signal = L10n.text("status.failed"); signalDetail = message; notice = message
+    private func fail(_ message: L10n.Message) {
+        stopTransport(); signalMessage = .key("status.failed"); detailMessage = message; noticeMessage = message
     }
-    private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: String? = nil) {
+    private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
         stopTransport()
         let token = generation
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
-        signal = L10n.text("status.preparing"); signalDetail = song.sacd == nil ? L10n.text("status.opening") : L10n.text("status.readSACD")
+        signalMessage = .key("status.preparing"); detailMessage = .key(song.sacd == nil ? "status.opening" : "status.readSACD")
         refreshDevices()
-        guard let device = effectiveDevice else { fail(L10n.text("output.unavailable")); return }
+        guard let device = effectiveDevice else { fail(.key("output.unavailable")); return }
         routeUID = device.uid
         transportTask = Task { [weak self] in
             do {
@@ -284,7 +289,7 @@ final class MuseModel: ObservableObject {
                     self.pcmDevice = device
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
                     if self.matchingThisRoute {
-                        self.signalDetail = L10n.text("rate.matching")
+                        self.detailMessage = .key("rate.matching")
                         let note = try await PCMRateMatch.configure(device, rate: song.rate)
                         try Task.checkCancellation()
                         guard self.generation == token, self.effectiveDevice?.uid == device.uid else { return }
@@ -295,8 +300,8 @@ final class MuseModel: ObservableObject {
                             guard let self, self.generation == token, self.exclusiveFile != nil else { return }
                             self.next()
                         }
-                        self.signal = "\(url.pathExtension.uppercased()) · PCM"
-                        self.signalDetail = self.pcmDetail(song, device)
+                        self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
+                        self.detailMessage = self.pcmDetail(song, device)
                         return
                     }
                     let item = AVPlayerItem(url: url), player = AVQueuePlayer()
@@ -305,25 +310,25 @@ final class MuseModel: ObservableObject {
                     if seconds > 0 { await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 44100),
                                                        toleranceBefore: .zero, toleranceAfter: .zero) }
                     guard self.generation == token else { return }
-                    self.signal = "\(url.pathExtension.uppercased()) · PCM"
-                    self.signalDetail = self.pcmDetail(song, device)
+                    self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
+                    self.detailMessage = self.pcmDetail(song, device)
                     self.prepareNext(); player.play(); return
                 }
                 let label = song.rate > 0 ? "DSD\(Int((song.rate / 44100).rounded()))" : "DSD"
-                var reason = L10n.text("dop.pcmReason")
-                if pcmOnly { reason = L10n.text("dop.routeChanged") }
+                var reason = L10n.Message.key("dop.pcmReason")
+                if pcmOnly { reason = .key("dop.routeChanged") }
                 else if self.confirmedMultiplier > 0 {
                     do {
                         let session = try DoPSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
                         try session.start()
-                        self.dop = session; self.isDoP = true; self.signal = "\(label) · DoP"
-                        self.signalDetail = L10n.text("signal.dop", "\(label)", "\(song.rate / 16000)", "\(device.name)")
+                        self.dop = session; self.isDoP = true; self.signalMessage = .literal("\(label) · DoP")
+                        self.detailMessage = .key("signal.dop", .literal(label), .literal("\(song.rate / 16000)"), .literal(device.name))
                         return
-                    } catch { reason = error.localizedDescription }
+                    } catch { reason = .literal(error.localizedDescription) }
                 }
                 self.configurePCMAccess(device, sharedReason: sharedReason)
                 if self.preferDSDPCMRate, HAL.usb(device.id) {
-                    self.signalDetail = L10n.text("rate.choosing")
+                    self.detailMessage = .key("rate.choosing")
                     let failures = try await PCMRateMatch.preferDSDConversionRates { rate in
                         try await PCMRateMatch.configure(device, rate: rate)
                     }
@@ -332,19 +337,20 @@ final class MuseModel: ObservableObject {
                     guard self.effectiveDevice?.uid == device.uid, HAL.uid(device.id) == device.uid else {
                         throw MuseError.message(L10n.text("output.usbChanged"))
                     }
-                    for message in failures { reason += "\n\(message)" }
+                    if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
                 let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume) { [weak self] message in
                     guard let self, self.generation == token else { return }
-                    if let message { self.fail(message) } else { self.next() }
+                    if let message { self.fail(.literal(message)) } else { self.next() }
                 }
-                self.streamed = stream; self.signal = "\(label) → PCM"
-                self.signalDetail = L10n.text("signal.converted", "\(label)", "\(stream.sampleRate / 1000)", "\(device.name)", "\(self.accessNote)", "\(reason)")
+                self.streamed = stream; self.signalMessage = .literal("\(label) → PCM")
+                self.detailMessage = .key("signal.converted", .literal(label), .literal("\(stream.sampleRate / 1000)"),
+                                          .literal(device.name), self.accessNote, reason)
             } catch {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.pcmLease != nil {
-                    self.begin(song, at: seconds, pcmOnly: song.isDSD, sharedReason: L10n.text("exclusive.startFailed", "\(error.localizedDescription)"))
-                } else { self.fail(L10n.text("common.errorPair", "\(self.accessNote)", "\(error.localizedDescription)")) }
+                    self.begin(song, at: seconds, pcmOnly: song.isDSD, sharedReason: .key("exclusive.startFailed", .literal(error.localizedDescription)))
+                } else { self.fail(.key("common.errorPair", self.accessNote, .literal(error.localizedDescription))) }
             }
         }
     }
@@ -365,15 +371,15 @@ final class MuseModel: ObservableObject {
             if let current { history.append(current) }
             current = upcoming.removeFirst(); self.prepared = nil
             playingItem = prepared.item; position = 0
-            signal = "\(prepared.song.url.pathExtension.uppercased()) · PCM"
-            signalDetail = pcmDetail(prepared.song, effectiveDevice)
+            signalMessage = .literal("\(prepared.song.url.pathExtension.uppercased()) · PCM")
+            detailMessage = pcmDetail(prepared.song, effectiveDevice)
             prepareNext()
         } else { next() }
     }
     private func updateClock() {
         guard playing else { return }
         if let pcmLease, !pcmLease.held, let current {
-            begin(current, at: position, pcmOnly: current.isDSD, sharedReason: L10n.text("exclusive.lost"))
+            begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return
         }
         if let exclusiveFile { position = exclusiveFile.position; return }
@@ -381,19 +387,19 @@ final class MuseModel: ObservableObject {
             if let failure = dop.failure {
                 let seconds = dop.position
                 if let song = current, effectiveDevice != nil {
-                    notice = L10n.text("dop.interrupted", "\(failure)")
+                    noticeMessage = .key("dop.interrupted", .literal(failure))
                     begin(song, at: seconds, pcmOnly: true)
-                } else { fail(failure) }
+                } else { fail(.literal(failure)) }
             } else if dop.finished { next() } else { position = dop.position }
         } else if let streamed { position = streamed.position }
         else if let native {
             if let current, Date() >= nextRateRead {
                 nextRateRead = Date().addingTimeInterval(1)
                 let detail = pcmDetail(current, pcmDevice)
-                if detail != signalDetail { signalDetail = detail }
+                if detail != detailMessage { detailMessage = detail }
             }
             if let item = playingItem, item.status == .failed {
-                fail(item.error?.localizedDescription ?? L10n.text("audio.decodeFailed")); return
+                fail(item.error.map { .literal($0.localizedDescription) } ?? .key("audio.decodeFailed")); return
             }
             let t = native.currentTime().seconds
             if t.isFinite { position = t }

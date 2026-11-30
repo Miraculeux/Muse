@@ -38,8 +38,8 @@ func museReveal(_ songs: [Song]) {
 struct MuseAlbum: Identifiable, Equatable {
     let id: String
     let songs: [Song]
-    let title: String
-    let artist: String
+    var title: String { songs.first?.museAlbum ?? L10n.text("library.unknownAlbum") }
+    var artist: String { songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist") }
     let cover: URL?
     let areas: [String]
 
@@ -51,8 +51,6 @@ struct MuseAlbum: Identifiable, Equatable {
             let order = $0.museTitle.localizedStandardCompare($1.museTitle)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-        title = self.songs.first?.museAlbum ?? L10n.text("library.unknownAlbum")
-        artist = self.songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist")
         cover = self.songs.lazy.compactMap(\.cover).first
         let stereo = ["stereo", "2ch", "立体声", "双声道"]
         areas = Set(songs.map { $0.area ?? "" }).sorted { a, b in

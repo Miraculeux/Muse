@@ -50,7 +50,7 @@ struct MuseWindow: View {
                         }.font(.callout).padding(10)
                         Divider()
                     }
-                    MuseBrowserSnapshot(page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
+                    MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
                                         tracks: model.tracks, currentID: model.current?.id,
                                         busy: model.busy != nil) { browser }
                         .equatable()
@@ -215,6 +215,7 @@ struct MuseWindow: View {
 
 // Position updates drive the transport, not directory filtering or table sorting.
 private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
+    let locale: Locale
     let page: MusePage?
     let albumID: String?
     let area: String?
@@ -226,7 +227,7 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
     @ViewBuilder let content: () -> Content
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
+        lhs.locale == rhs.locale && lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
         && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
         && lhs.tracks == rhs.tracks && lhs.albums == rhs.albums
     }

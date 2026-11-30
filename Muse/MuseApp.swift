@@ -17,9 +17,11 @@ struct MuseApp: App {
     @NSApplicationDelegateAdaptor(MuseAppDelegate.self) private var appDelegate
     @StateObject private var model = MuseModel(activate: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
     var body: some Scene {
+        let locale = L10n.current.locale
+        let add = L10n.text("menu.add"), rescan = L10n.text("menu.rescan")
         Window("Muse", id: "library") {
             MuseWindow().environmentObject(model)
-                .environment(\.locale, L10n.locale)
+                .environment(\.locale, locale)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.shutdown()
                 }
@@ -27,11 +29,11 @@ struct MuseApp: App {
         .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button(L10n.text("menu.add")) { model.addFolder() }.keyboardShortcut("o")
-                Button(L10n.text("menu.rescan")) { model.rescan() }.keyboardShortcut("r")
+                Button(add) { model.addFolder() }.keyboardShortcut("o")
+                Button(rescan) { model.rescan() }.keyboardShortcut("r")
             }
         }
-        Settings { LanguageSettings().environment(\.locale, L10n.locale) }
+        Settings { LanguageSettings().environment(\.locale, locale) }
     }
 
     private struct LanguageSettings: View {
@@ -42,12 +44,13 @@ struct MuseApp: App {
                 Picker(L10n.text("settings.language"), selection: Binding(get: { preference }, set: {
                     guard let choice = LanguagePreference(rawValue: $0) else { return }
                     choice.save(to: .standard)
+                    L10n.current.apply(choice, preferred: L10n.systemLanguages)
                 })) {
                     Text(L10n.text("settings.system")).tag(LanguagePreference.system.rawValue)
                     Text(L10n.text("settings.english")).tag(LanguagePreference.english.rawValue)
                     Text(L10n.text("settings.chinese")).tag(LanguagePreference.chinese.rawValue)
                 }
-                Text(L10n.text("settings.restart")).font(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("settings.systemMenus")).font(.callout).foregroundStyle(.secondary)
             }.padding(20).frame(width: 420)
         }
     }

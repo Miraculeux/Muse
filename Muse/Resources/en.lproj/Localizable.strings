@@ -2,7 +2,7 @@
 "settings.system" = "Follow System";
 "settings.english" = "English";
 "settings.chinese" = "简体中文";
-"settings.restart" = "Your language preference takes effect the next time you open Muse.";
+"settings.systemMenus" = "Muse updates immediately. Some macOS menus and dialogs update the next time you open Muse.";
 "menu.add" = "Add Music Folder…";
 "menu.rescan" = "Rescan Library";
 "browser.albums" = "Albums";
