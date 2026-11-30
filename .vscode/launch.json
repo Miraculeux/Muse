@@ -1,0 +1,14 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run Muse",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/.build/Xcode/Build/Products/Debug/Muse.app/Contents/MacOS/Muse",
+            "cwd": "${workspaceFolder}",
+            "terminal": "console",
+            "preLaunchTask": "Muse: Build Debug"
+        }
+    ]
+}

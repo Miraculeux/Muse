@@ -1,0 +1,33 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Muse: Build Debug",
+			"type": "process",
+			"command": "xcodebuild",
+			"args": [
+				"-project",
+				"Muse.xcodeproj",
+				"-scheme",
+				"Muse",
+				"-configuration",
+				"Debug",
+				"-destination",
+				"platform=macOS,arch=arm64",
+				"-derivedDataPath",
+				".build/Xcode",
+				"build"
+			],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": {
+				"owner": "xcodebuild",
+				"fileLocation": "absolute",
+				"pattern": {
+					"regexp": "^(.+?):(\\d+):(\\d+):\\s+(warning|error):\\s+(.*)$",
+					"file": 1, "line": 2, "column": 3, "severity": 4, "message": 5
+				}
+			},
+			"group": { "kind": "build", "isDefault": true }
+		}
+	]
+}

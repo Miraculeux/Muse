@@ -13,11 +13,13 @@ Apple Silicon、macOS 14+ 的本地音乐播放器。界面使用 SwiftUI/AppKit
 - **PCM 回退**支持 DSD64/128/256/512。播放器流式解码，输出设备当前采样率的双声道浮点 PCM；多声道源在 PCM 路径混为双声道。信号面板显示回退原因。程序不实现厂商专用 Native DSD USB 协议。普通 FLAC/MP3 使用 AVFoundation，连续 PCM 曲目会预排到系统播放队列。
 - **SACD ISO** 以专辑和区域曲目呈现。首次播放选定曲目时将其解压/提取到本机 DSF 缓存，不预提取整张碟；大曲目首次播放会等待。源文件改变后缓存失效。支持 DST；不处理物理光盘抓轨、加密镜像或网络播放器协议。单独的 DST 压缩 DFF 不直接进入 DoP 封装器。
 
-**第一次连接 DX5 II 或 mini-i Pro 3：** 先选 PCM 确认设备和声道正确。按对应 USB 输入的 DoP 规格确认倍率，调低硬件音量，从双声道 DSD64 开始。对照 Muse 信号详情和 DAC 面板是否切换到 DSD，再试更高倍率；未锁定立即暂停、回到 PCM。两台设备的 USB 规格均区分 Native DSD512 与 DoP256，不要把 Native 上限填入 DoP 设置。测试 DSD512 时应看到 PCM 回退，而不是 DoP512。请验证暂停、跳转、切歌、拔线：定向输出断开时应停止，不能在扬声器听到 DoP 载体。
+**首次连接 USB DAC：** 先用 PCM 确认设备和声道正确，再按说明书中该输入的 **DoP 上限**设置倍率，不要使用 Native DSD 上限。调低硬件音量，从双声道 DSD64 开始，对照 Muse 信号详情和 DAC 面板确认已切换到 DSD；未锁定就暂停并切回 PCM。播放超出 DoP 上限的文件时，信号详情应显示 PCM 回退。播放中拔线时，原设备的 DoP 数据不应转到内置扬声器。
 
 曲库索引和缩略图位于 `~/Library/Application Support/Muse/`；可重新生成的 SACD 提取文件位于 `~/Library/Caches/Muse/SACD-v1/`。退出应用后可删除后者释放空间。不同采样率/输出模式之间，以及首次提取 ISO 曲目时，不保证无缝衔接。
 
 ## 构建与验证
+
+**在 VS Code 中运行：** 用 VS Code 打开 Muse 仓库根目录，安装工作区推荐的 **CodeLLDB** 扩展，并确保 `xcodebuild` 使用完整的 Xcode。在「运行和调试」中选择 **Run Muse**，再点击 **运行 → 开始调试**（`F5`），或 **运行 → 以非调试模式运行**。两种方式都会先构建 Debug 版，再启动 Muse，无需先打开 Xcode。应用及测试在 Debug 和 Release 配置中均将 Swift、Clang 编译警告及链接器警告视为错误。
 
 工程含已生成的 [Muse.xcodeproj](./Muse.xcodeproj) 和两个本地辅助可执行文件。打开工程运行 `Muse` scheme，或在本目录：
 
