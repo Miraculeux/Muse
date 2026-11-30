@@ -2,6 +2,17 @@ import XCTest
 @testable import Muse
 
 final class PCMRateMatchTests: XCTestCase {
+    @MainActor func testDSDConversionRatePriorityAndFallback() async throws {
+        for accepted in [176_400.0, 88_200.0, 0.0] {
+            var attempted: [Double] = []
+            let failures = try await PCMRateMatch.preferDSDConversionRates { rate in
+                attempted.append(rate)
+                return rate == accepted ? nil : "未确认"
+            }
+            XCTAssertEqual(attempted, accepted == 176_400 ? [176_400] : [176_400, 88_200])
+            XCTAssertEqual(failures.count, accepted == 0 ? 2 : attempted.count - 1)
+        }
+    }
     @MainActor func testSwitchBothDirectionsWaitsForDeviceReadback() async throws {
         var actual = 44_100.0
         for target in [192_000.0, 44_100.0] {

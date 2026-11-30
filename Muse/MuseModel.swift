@@ -21,6 +21,11 @@ final class MuseModel: ObservableObject {
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
     @Published private(set) var matchUSBRate: Bool
+    @Published private(set) var preferDSDPCMRate: Bool
+    @Published private(set) var preferExclusivePCM: Bool
+    private var pcmLease: PCMExclusiveLease?
+    private var exclusiveFile: ExclusiveFilePlayer?
+    private var accessNote = "共享输出"
     private var matchingThisRoute = false
     private var rateNote: String?
     private var pcmDevice: MuseDevice?
@@ -29,6 +34,7 @@ final class MuseModel: ObservableObject {
         didSet {
             preferences.set(volume, forKey: "volume")
             native?.volume = Float(volume); streamed?.node.volume = Float(volume)
+            exclusiveFile?.node.volume = Float(volume)
         }
     }
     private let preferences: UserDefaults, directory: URL
@@ -52,6 +58,8 @@ final class MuseModel: ObservableObject {
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
         matchUSBRate = preferences.object(forKey: "matchUSBRate") as? Bool ?? true
+        preferDSDPCMRate = preferences.object(forKey: "preferDSDPCMRate") as? Bool ?? true
+        preferExclusivePCM = preferences.object(forKey: "preferExclusivePCM") as? Bool ?? true
         roots = (preferences.stringArray(forKey: "roots") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard activate else { return }
         refreshDevices()
@@ -161,6 +169,29 @@ final class MuseModel: ObservableObject {
             begin(current, at: position)
         }
     }
+    func setPreferDSDPCMRate(_ enabled: Bool) {
+        guard enabled != preferDSDPCMRate else { return }
+        preferDSDPCMRate = enabled
+        preferences.set(enabled, forKey: "preferDSDPCMRate")
+        if playing, !isDoP, let current, current.isDSD, let device = effectiveDevice, HAL.usb(device.id) {
+            begin(current, at: position, pcmOnly: forcePCM)
+        }
+    }
+    func setPreferExclusivePCM(_ enabled: Bool) {
+        guard enabled != preferExclusivePCM else { return }
+        preferExclusivePCM = enabled; preferences.set(enabled, forKey: "preferExclusivePCM")
+        if playing, !isDoP, let current, let device = effectiveDevice, HAL.usb(device.id) {
+            begin(current, at: position, pcmOnly: forcePCM)
+        }
+    }
+    private func configurePCMAccess(_ device: MuseDevice, sharedReason: String?) {
+        if let sharedReason { accessNote = "共享输出：\(sharedReason)"; return }
+        guard preferExclusivePCM, HAL.usb(device.id) else { return }
+        do {
+            pcmLease = try PCMExclusiveLease(device: device)
+            accessNote = "独占输出（Core Audio）"
+        } catch { accessNote = "共享输出：无法取得独占，\(error.localizedDescription)" }
+    }
     private func deviceChanged() {
         refreshDevices()
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
@@ -209,6 +240,8 @@ final class MuseModel: ObservableObject {
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
         matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
+        exclusiveFile?.stop(); exclusiveFile = nil
+        pcmLease?.release(); pcmLease = nil; accessNote = "共享输出"
         playing = false; isDoP = false; routeUID = nil
     }
     func shutdown() {
@@ -223,7 +256,7 @@ final class MuseModel: ObservableObject {
     private func pcmDetail(_ song: Song, _ device: MuseDevice?) -> String {
         let output = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
         let rate = output.map { "\($0 / 1000) kHz" } ?? "采样率未知"
-        let path = "源文件 \(song.rate / 1000) kHz → 系统 PCM → \(device?.name ?? "未知设备")（\(rate)）"
+        let path = "源文件 \(song.rate / 1000) kHz → PCM → \(device?.name ?? "未知设备")（\(rate)）\n\(accessNote)"
         if let output, output == song.rate { return path }
         let reason = rateNote ?? (matchingThisRoute ? "设备未保持源采样率" : "跟随设备当前设置")
         return path + "\n" + reason
@@ -231,7 +264,7 @@ final class MuseModel: ObservableObject {
     private func fail(_ message: String) {
         stopTransport(); signal = "播放失败"; signalDetail = message; notice = message
     }
-    private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false) {
+    private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: String? = nil) {
         stopTransport()
         let token = generation
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
@@ -247,6 +280,7 @@ final class MuseModel: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, self.generation == token else { return }
                 if !song.isDSD {
+                    self.configurePCMAccess(device, sharedReason: sharedReason)
                     self.pcmDevice = device
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
                     if self.matchingThisRoute {
@@ -255,6 +289,15 @@ final class MuseModel: ObservableObject {
                         try Task.checkCancellation()
                         guard self.generation == token, self.effectiveDevice?.uid == device.uid else { return }
                         self.rateNote = note
+                    }
+                    if self.pcmLease != nil {
+                        self.exclusiveFile = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume) { [weak self] in
+                            guard let self, self.generation == token, self.exclusiveFile != nil else { return }
+                            self.next()
+                        }
+                        self.signal = "\(url.pathExtension.uppercased()) · PCM"
+                        self.signalDetail = self.pcmDetail(song, device)
+                        return
                     }
                     let item = AVPlayerItem(url: url), player = AVQueuePlayer()
                     player.audioOutputDeviceUniqueID = device.uid; player.volume = Float(self.volume)
@@ -278,14 +321,30 @@ final class MuseModel: ObservableObject {
                         return
                     } catch { reason = error.localizedDescription }
                 }
+                self.configurePCMAccess(device, sharedReason: sharedReason)
+                if self.preferDSDPCMRate, HAL.usb(device.id) {
+                    self.signalDetail = "正在选择 DSD 转 PCM 的输出采样率…"
+                    let failures = try await PCMRateMatch.preferDSDConversionRates { rate in
+                        try await PCMRateMatch.configure(device, rate: rate)
+                    }
+                    try Task.checkCancellation()
+                    guard self.generation == token else { return }
+                    guard self.effectiveDevice?.uid == device.uid, HAL.uid(device.id) == device.uid else {
+                        throw MuseError.message("USB 输出已更改")
+                    }
+                    for message in failures { reason += "\n\(message)" }
+                }
                 let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(message) } else { self.next() }
                 }
                 self.streamed = stream; self.signal = "\(label) → PCM"
-                self.signalDetail = "\(label) → 双声道 PCM \(stream.sampleRate / 1000) kHz → \(device.name)\n\(reason)"
+                self.signalDetail = "\(label) → 双声道 PCM \(stream.sampleRate / 1000) kHz → \(device.name)\n\(self.accessNote)\n\(reason)"
             } catch {
-                if self?.generation == token, !Task.isCancelled { self?.fail(error.localizedDescription) }
+                guard let self, self.generation == token, !Task.isCancelled else { return }
+                if self.pcmLease != nil {
+                    self.begin(song, at: seconds, pcmOnly: song.isDSD, sharedReason: "独占启动失败：\(error.localizedDescription)")
+                } else { self.fail("\(self.accessNote)：\(error.localizedDescription)") }
             }
         }
     }
@@ -313,6 +372,11 @@ final class MuseModel: ObservableObject {
     }
     private func updateClock() {
         guard playing else { return }
+        if let pcmLease, !pcmLease.held, let current {
+            begin(current, at: position, pcmOnly: current.isDSD, sharedReason: "设备不再授予独占权限")
+            return
+        }
+        if let exclusiveFile { position = exclusiveFile.position; return }
         if let dop {
             if let failure = dop.failure {
                 let seconds = dop.position

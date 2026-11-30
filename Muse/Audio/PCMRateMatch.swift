@@ -2,6 +2,17 @@ import CoreAudio
 import Foundation
 
 enum PCMRateMatch {
+    @MainActor static func preferDSDConversionRates(
+        attempt: (Double) async throws -> String?
+    ) async throws -> [String] {
+        var failures: [String] = []
+        for rate in [176_400.0, 88_200.0] {
+            try Task.checkCancellation()
+            guard let reason = try await attempt(rate) else { break }
+            failures.append("\(rate / 1000) kHz：\(reason)")
+        }
+        return failures
+    }
     static func canPrequeue(current: Double, next: Double, matching: Bool) -> Bool {
         !matching || (current > 0 && current == next)
     }
@@ -25,13 +36,13 @@ enum PCMRateMatch {
         try Task.checkCancellation()
         guard rate.isFinite, rate > 0 else { return "源文件采样率未知，使用设备当前设置" }
         if current() == rate { return nil }
-        guard supports() else { return "设备未报告支持源采样率，使用设备当前设置" }
+        guard supports() else { return "设备未报告支持目标采样率" }
         do { try request() }
         catch { return "未能切换设备采样率：\(error.localizedDescription)" }
         for _ in 0..<20 {
             if current() == rate { return nil }
             try await wait()
         }
-        return current() == rate ? nil : "设备未在一秒内确认目标采样率，使用设备当前设置"
+        return current() == rate ? nil : "设备未在一秒内确认目标采样率"
     }
 }

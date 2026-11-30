@@ -169,9 +169,17 @@ struct MuseOutputSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("PCM 输出") {
+                    Toggle("优先独占 USB DAC", isOn: Binding(get: { model.preferExclusivePCM },
+                                                          set: { model.setPreferExclusivePCM($0) }))
+                    Text("适用于 FLAC、MP3 和 DSD 转 PCM。不能独占时尝试共享播放，实际模式见信号路径。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("USB DAC 采样率跟随曲目", isOn: Binding(get: { model.matchUSBRate },
                                                                set: { model.setMatchUSBRate($0) }))
-                    Text("适用于 FLAC 和 MP3，不独占设备。切换采样率可能短暂影响使用同一设备的其他应用。")
+                    Text("适用于 FLAC 和 MP3。切换采样率可能短暂影响使用同一设备的其他应用。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("DSD 转 PCM 时优先使用 176.4 kHz", isOn: Binding(get: { model.preferDSDPCMRate },
+                                                                        set: { model.setPreferDSDPCMRate($0) }))
+                    Text("仅对 USB 输出生效。不能使用 176.4 kHz 时尝试 88.2 kHz，再回退到设备当前采样率。不影响 DoP。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("信号路径") {
