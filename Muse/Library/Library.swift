@@ -19,8 +19,20 @@ struct Song: Identifiable, Hashable, Codable {
     }
     var albumID: String {
         if sacd != nil { return url.absoluteString }
-        return albumArtist.lowercased() + "\u{1f}" + album.lowercased()
-            + (albumArtist.isEmpty ? "\u{1f}" + url.deletingLastPathComponent().path : "")
+        return albumDirectory.absoluteString + "\u{1f}" + album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    var albumDirectory: URL {
+        let parent = url.deletingLastPathComponent()
+        return sacd == nil && Self.folderDisc(parent) != nil ? parent.deletingLastPathComponent() : parent
+    }
+    var albumDisc: Int { disc > 0 ? disc : Self.folderDisc(url.deletingLastPathComponent()) ?? 0 }
+
+    private static func folderDisc(_ directory: URL) -> Int? {
+        let name = directory.lastPathComponent.lowercased()
+        guard let prefix = ["cd", "disc", "disk"].first(where: { name.hasPrefix($0) }) else { return nil }
+        let digits = name.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        guard !digits.isEmpty, digits.allSatisfy(\.isNumber), let number = Int(digits), number > 0 else { return nil }
+        return number
     }
     var isDSD: Bool { ["dsf", "dff", "iso"].contains(url.pathExtension.lowercased()) }
 }
@@ -39,44 +51,84 @@ enum MusicLibrary {
         let modified: Date
         let bytes: Int
         let songs: [Song]
+        var rootPaths: Set<String>?
     }
     typealias Index = [String: Entry]
+    struct ScanProblem {
+        let url: URL
+        let message: String
+    }
+    struct ScanResult {
+        let visible: Index
+        let cache: Index
+        let problems: [ScanProblem]
+    }
+
+    struct ScanBatch {
+        let filesScanned: Int
+        let songs: [Song]
+    }
+
     static func scan(roots: [URL], old: Index, directory: URL,
-                     progress: @escaping @Sendable (Int) -> Void) async throws -> (Index, [String]) {
+                     progress: @escaping @Sendable (ScanBatch) async -> Void) async throws -> ScanResult {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        var index: Index = [:], problems: [String] = []
+        var index: Index = [:], offline: Index = [:], problems: [ScanProblem] = []
+        var pending: [Song] = []
+        var lastDelivery: ContinuousClock.Instant?
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         for root in roots {
             try Task.checkCancellation()
-            guard fm.isReadableFile(atPath: root.path) else {
-                problems.append(L10n.text("scan.offline", "\(root.lastPathComponent)"))
-                index.merge(old.filter { $0.key.hasPrefix(root.path + "/") }) { existing, _ in existing }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue,
+                  fm.isReadableFile(atPath: root.path) else {
+                problems.append(ScanProblem(url: root, message: L10n.text("scan.offline", "\(root.lastPathComponent)")))
+                let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+                // Older caches predate explicit root membership.
+                offline.merge(old.filter { $0.value.rootPaths?.contains(root.path) ?? $0.key.hasPrefix(prefix) }) { existing, _ in existing }
                 continue
             }
             guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: keys,
                 options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
-                    problems.append(L10n.text("common.errorPair", "\(url.lastPathComponent)", "\(error.localizedDescription)")); return true
-                }) else { throw MuseError.message(L10n.text("scan.readFailed", "\(root.path)")) }
+                    problems.append(ScanProblem(url: url, message: L10n.text("common.errorPair", "\(url.lastPathComponent)", "\(error.localizedDescription)"))); return true
+                }) else {
+                    problems.append(ScanProblem(url: root, message: L10n.text("scan.readFailed", "\(root.path)")))
+                    offline.merge(old.filter { $0.value.rootPaths?.contains(root.path) ?? $0.key.hasPrefix(root.path + "/") }) { existing, _ in existing }
+                    continue
+                }
             while let file = walker.nextObject() as? URL {
                 try Task.checkCancellation()
                 let ext = file.pathExtension.lowercased()
-                guard ["flac", "mp3", "dsf", "dff", "iso"].contains(ext), index[file.path] == nil else { continue }
+                guard ["flac", "mp3", "dsf", "dff", "iso"].contains(ext) else { continue }
+                if index[file.path] != nil {
+                    index[file.path]?.rootPaths?.insert(root.path)
+                    continue
+                }
                 do {
                     let v = try file.resourceValues(forKeys: Set(keys))
                     guard v.isRegularFile == true, let date = v.contentModificationDate, let size = v.fileSize else { continue }
-                    if let cached = old[file.path], cached.modified == date, cached.bytes == size {
-                        index[file.path] = cached
+                    let entry: Entry
+                    if var cached = old[file.path], cached.modified == date, cached.bytes == size {
+                        cached.rootPaths = [root.path]
+                        entry = cached
                     } else {
                         let songs = try await read(url: file, directory: directory)
-                        index[file.path] = Entry(modified: date, bytes: size, songs: songs)
+                        entry = Entry(modified: date, bytes: size, songs: songs, rootPaths: [root.path])
+                    }
+                    index[file.path] = entry
+                    pending.append(contentsOf: entry.songs)
+                    if lastDelivery.map({ $0.duration(to: .now) >= .milliseconds(350) }) ?? true {
+                        await progress(ScanBatch(filesScanned: index.count, songs: pending))
+                        pending.removeAll(keepingCapacity: true)
+                        lastDelivery = .now
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { problems.append(L10n.text("common.errorPair", "\(file.lastPathComponent)", "\(error.localizedDescription)")) }
-                if index.count % 25 == 0 { progress(index.count) }
+                catch { problems.append(ScanProblem(url: file, message: L10n.text("common.errorPair", "\(file.lastPathComponent)", "\(error.localizedDescription)"))) }
             }
         }
-        return (index, problems)
+        try Task.checkCancellation()
+        if !pending.isEmpty { await progress(ScanBatch(filesScanned: index.count, songs: pending)) }
+        return ScanResult(visible: index, cache: index.merging(offline) { online, _ in online }, problems: problems)
     }
 
     static func read(url: URL, directory: URL) async throws -> [Song] {

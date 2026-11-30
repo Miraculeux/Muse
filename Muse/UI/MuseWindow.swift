@@ -25,6 +25,7 @@ struct MuseWindow: View {
     @State private var hiddenNotice: String?
     @State private var folders: [MuseFolder] = []
     @State private var albums: [MuseAlbum] = []
+    @AppStorage("albumWallSort") private var albumSort = MuseAlbumSort.title
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -44,6 +45,18 @@ struct MuseWindow: View {
                         HStack(alignment: .firstTextBaseline) {
                             Image(systemName: "info.circle")
                             Text(message).textSelection(.enabled)
+                            if let first = model.scanProblems.first {
+                                if model.scanProblems.count == 1 {
+                                    Button(L10n.text("seeker.open")) { museOpenInSeeker(first.url) }
+                                        .buttonStyle(.link).help(first.url.path)
+                                } else {
+                                    Menu(L10n.text("seeker.open")) {
+                                        ForEach(Array(model.scanProblems.enumerated()), id: \.offset) { _, problem in
+                                            Button(problem.url.path) { museOpenInSeeker(problem.url) }
+                                        }
+                                    }.fixedSize()
+                                }
+                            }
                             Spacer()
                             Button { hiddenNotice = message } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.plain).accessibilityLabel(L10n.text("common.dismiss"))
@@ -51,7 +64,7 @@ struct MuseWindow: View {
                         Divider()
                     }
                     MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
-                                        tracks: model.tracks, currentID: model.current?.id,
+                                        albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
                                         busy: model.busy != nil) { browser }
                         .equatable()
                 }
@@ -92,15 +105,12 @@ struct MuseWindow: View {
             Text(L10n.text("folder.remove.detail", "\(url.path)"))
         }
         .onChange(of: model.tracks, initial: true) { _, tracks in
-            albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted {
-                let order = $0.title.localizedStandardCompare($1.title)
-                if order != .orderedSame { return order == .orderedAscending }
-                let artist = $0.artist.localizedStandardCompare($1.artist)
-                return artist == .orderedSame ? $0.id < $1.id : artist == .orderedAscending
-            }
+            albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted(by: albumSort.precedes)
             if let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
             folders = MuseFolder.tree(roots: model.roots, tracks: tracks)
         }
+        .onChange(of: albumSort) { _, sort in albums.sort(by: sort.precedes) }
+        .onChange(of: L10n.current.locale) { _, _ in albums.sort(by: albumSort.precedes) }
         .onChange(of: model.roots) { _, roots in
             folders = MuseFolder.tree(roots: roots, tracks: model.tracks)
             if case let .folder(url) = page,
@@ -132,7 +142,7 @@ struct MuseWindow: View {
                                 .lineLimit(1).help(folder.id.path)
                                 .tag(MusePage.folder(folder.id))
                                 .contextMenu {
-                                    Button(L10n.text("finder.reveal")) { NSWorkspace.shared.activateFileViewerSelecting([folder.id]) }
+                                    Button(L10n.text("seeker.open")) { museOpenInSeeker(folder.id) }
                                     if model.roots.contains(folder.id) {
                                         Divider()
                                         Button(L10n.text("folder.remove"), role: .destructive) { pendingRemoval = folder.id }
@@ -192,6 +202,11 @@ struct MuseWindow: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(L10n.text("browser.albums")).font(.largeTitle.bold())
                         Spacer()
+                        Picker(L10n.text("album.sort"), selection: $albumSort) {
+                            ForEach(MuseAlbumSort.allCases, id: \.self) { sort in
+                                Text(L10n.text("album.sort.\(sort.rawValue)")).tag(sort)
+                            }
+                        }.pickerStyle(.menu).fixedSize()
                         Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
                     }.padding(.horizontal, 20).padding(.top, 16)
                     MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
@@ -205,6 +220,7 @@ struct MuseWindow: View {
             if rows.isEmpty && query.isEmpty {
                 ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
                                        description: Text(L10n.text("folder.empty.help")))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty { MuseNoResults() }
             else { MuseTrackTable(rows, model: model).id(page) }
         }
@@ -221,6 +237,7 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
     let area: String?
     let query: String
     let albums: [MuseAlbum]
+    let albumSort: MuseAlbumSort
     let tracks: [Song]
     let currentID: String?
     let busy: Bool
@@ -228,7 +245,7 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.locale == rhs.locale && lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
-        && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
+        && lhs.albumSort == rhs.albumSort && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
         && lhs.tracks == rhs.tracks && lhs.albums == rhs.albums
     }
 

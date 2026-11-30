@@ -18,7 +18,8 @@
 "common.remove" = "Remove";
 "folder.remove.detail" = "Muse will stop scanning “%1$@”. Your music files will stay on disk.";
 "folder.section" = "Music Folders";
-"finder.reveal" = "Show in Finder";
+"seeker.open" = "Open in Seeker";
+"seeker.openFailed" = "Could not open Seeker. Make sure Seeker is installed.";
 "folder.remove" = "Remove Folder…";
 "search.hint" = "Search tracks, artists, or albums";
 "search.clear" = "Clear search";
@@ -56,6 +57,12 @@
 "search.empty" = "No matching tracks";
 "search.empty.help" = "Try another track, artist, or album name.";
 "library.unknownArtist" = "Unknown Artist";
+"library.variousArtists" = "Various Artists";
+"album.sort" = "Sort by";
+"player.seekFailed" = "Could not seek within the current track.";
+"album.sort.title" = "Album Title";
+"album.sort.directory" = "Folder Name";
+"album.sort.artist" = "Album Artist";
 "library.unknownAlbum" = "Unknown Album";
 "audio.channels" = "Channels: %1$@";
 "player.showAlbum" = "Show current album";

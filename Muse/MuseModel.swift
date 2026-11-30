@@ -5,17 +5,29 @@ import CoreAudio
 import SwiftUI
 
 @MainActor
+final class MusePlaybackClock: ObservableObject {
+    @Published fileprivate(set) var seconds = 0.0
+}
+
+@MainActor
 final class MuseModel: ObservableObject {
     @Published private(set) var tracks: [Song] = []
     @Published private(set) var roots: [URL] = []
     @Published private var busyMessage: L10n.Message?
-    @Published private var noticeMessage: L10n.Message?
+    @Published private var noticeMessage: L10n.Message? {
+        didSet { scanProblems = [] }
+    }
+    private(set) var scanProblems: [MusicLibrary.ScanProblem] = []
     var busy: String? { busyMessage?.text }
     var notice: String? { noticeMessage?.text }
     @Published private(set) var current: Song?
     @Published private(set) var upcoming: [Song] = []
     @Published private(set) var playing = false
-    @Published private(set) var position = 0.0
+    let playbackClock = MusePlaybackClock()
+    private(set) var position: Double {
+        get { playbackClock.seconds }
+        set { playbackClock.seconds = newValue }
+    }
     @Published private(set) var isDoP = false
     @Published private var signalMessage = L10n.Message.key("status.idle")
     @Published private var detailMessage = L10n.Message.key("status.noRoute")
@@ -42,13 +54,13 @@ final class MuseModel: ObservableObject {
         }
     }
     private let preferences: UserDefaults, directory: URL
-    private var index: MusicLibrary.Index = [:]
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?
     private var history: [Song] = []
     private var generation = UUID(), scanID = UUID()
     private var native: AVQueuePlayer?, dop: DoPSession?, streamed: PCMStream?
     private var prepared: (song: Song, item: AVPlayerItem)?
     private var playingItem: AVPlayerItem?
+    private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
     private var routeUID: String?, endObserver: NSObjectProtocol?, failedObserver: NSObjectProtocol?
     private var forcePCM = false
@@ -104,6 +116,13 @@ final class MuseModel: ObservableObject {
         let cache = directory.appendingPathComponent("library-v1.json")
         busyMessage = .key("scan.reading")
         scanTask = Task { [weak self] in
+            var displayed = Set(self?.tracks.map(\.id) ?? [])
+            let publish: @MainActor @Sendable (MusicLibrary.ScanBatch) -> Void = { [weak self] batch in
+                guard let self, self.scanID == id, !Task.isCancelled else { return }
+                let added = batch.songs.filter { displayed.insert($0.id).inserted }
+                if !added.isEmpty { self.tracks.append(contentsOf: added) }
+                self.busyMessage = .key("scan.progress", .literal("\(batch.filesScanned)"))
+            }
             let worker = Task.detached(priority: .utility) { [weak self] in
                 var previous: MusicLibrary.Index = [:]
                 if FileManager.default.fileExists(atPath: cache.path) {
@@ -114,16 +133,13 @@ final class MuseModel: ObservableObject {
                         }
                     }
                 }
-                return try await MusicLibrary.scan(roots: roots, old: previous, directory: directory) { [weak self] count in
-                    Task { @MainActor in if self?.scanID == id { self?.busyMessage = .key("scan.progress", .literal("\(count)")) } }
-                }
+                return try await MusicLibrary.scan(roots: roots, old: previous, directory: directory, progress: publish)
             }
             do {
-                let (result, errors) = try await withTaskCancellationHandler(operation: { try await worker.value },
+                let result = try await withTaskCancellationHandler(operation: { try await worker.value },
                                                                               onCancel: { worker.cancel() })
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
-                self.index = result
-                self.tracks = result.values.flatMap(\.songs).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+                self.tracks = result.visible.values.flatMap(\.songs).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
                 if self.restoreOnScan, self.current == nil, self.upcoming.isEmpty,
                    let data = self.preferences.data(forKey: "lastQueue"),
                    let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
@@ -135,8 +151,13 @@ final class MuseModel: ObservableObject {
                 }
                 self.restoreOnScan = false
                 self.busyMessage = nil
-                if let first = errors.first { self.noticeMessage = .key("scan.issues", .literal("\(errors.count)"), .literal(first)) }
-                let serialized = try JSONEncoder().encode(result)
+                if let first = result.problems.first {
+                    self.noticeMessage = .key("scan.issues", .literal("\(result.problems.count)"), .literal(first.message))
+                    self.scanProblems = result.problems
+                } else if !self.scanProblems.isEmpty {
+                    self.noticeMessage = nil
+                }
+                let serialized = try JSONEncoder().encode(result.cache)
                 try serialized.write(to: cache, options: .atomic)
             } catch {
                 guard self?.scanID == id, !Task.isCancelled else { return }
@@ -229,16 +250,62 @@ final class MuseModel: ObservableObject {
     }
     func toggle() {
         if playing { updateClock(); stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
-        else if let current { begin(current, at: position) }
+        else if let current { begin(current, at: current.duration > 0 && position >= current.duration ? 0 : position) }
         else if !upcoming.isEmpty { next() }
     }
     func seek(_ seconds: Double) {
         guard let current, seconds.isFinite else { return }
         let t = max(0, current.duration > 0 ? min(seconds, current.duration) : seconds)
-        if playing { begin(current, at: t, pcmOnly: forcePCM) } else { position = t }
+        if current.duration > 0, t == current.duration {
+            stopTransport(); position = t; signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
+        } else if playing, let native, let playingItem, native.currentItem === playingItem {
+            finishScrub(beginScrub(), at: t)
+        } else if playing { begin(current, at: t, pcmOnly: forcePCM) } else { position = t }
+    }
+
+    struct Scrub {
+        fileprivate let token: UUID
+        fileprivate let resume: Bool
+        fileprivate let nativeID: UUID?
+    }
+    func beginScrub() -> Scrub {
+        let resume = playing
+        if resume, let native, let playingItem, native.currentItem === playingItem {
+            let id = UUID()
+            nativeScrubID = id
+            native.pause()
+            playingItem.cancelPendingSeeks()
+            if let prepared { native.remove(prepared.item); self.prepared = nil }
+            return Scrub(token: generation, resume: true, nativeID: id)
+        }
+        // Invalidate queued end callbacks before the drag, without polling for natural completion.
+        if resume { stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
+        return Scrub(token: generation, resume: resume, nativeID: nil)
+    }
+    func finishScrub(_ scrub: Scrub, at seconds: Double) {
+        guard generation == scrub.token, let current, seconds.isFinite else { return }
+        if let id = scrub.nativeID {
+            guard nativeScrubID == id, let native, let item = playingItem else { return }
+            let target = max(0, min(seconds, current.duration))
+            if target == current.duration { seek(target); return }
+            position = target
+            item.seek(to: CMTime(seconds: target, preferredTimescale: 44100), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+                Task { @MainActor in
+                    guard let self, self.nativeScrubID == id, self.playingItem === item else { return }
+                    self.nativeScrubID = nil
+                    guard finished, native.currentItem === item else { self.fail(.key("player.seekFailed")); return }
+                    self.prepareNext()
+                    native.play()
+                }
+            }
+            return
+        }
+        seek(seconds)
+        if scrub.resume, position < current.duration { begin(current, at: position, pcmOnly: forcePCM) }
     }
 
     private func stopTransport() {
+        nativeScrubID = nil
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
@@ -355,7 +422,7 @@ final class MuseModel: ObservableObject {
         }
     }
     private func prepareNext() {
-        guard let native, let playingItem, native.currentItem === playingItem else { return }
+        guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
         if let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
         guard let song = upcoming.first, !song.isDSD, let current,
@@ -366,7 +433,7 @@ final class MuseModel: ObservableObject {
         }
     }
     private func didEnd(_ item: AVPlayerItem) {
-        guard playingItem === item else { return }
+        guard nativeScrubID == nil, playingItem === item else { return }
         if let prepared, prepared.song.id == upcoming.first?.id {
             if let current { history.append(current) }
             current = upcoming.removeFirst(); self.prepared = nil
@@ -377,7 +444,7 @@ final class MuseModel: ObservableObject {
         } else { next() }
     }
     private func updateClock() {
-        guard playing else { return }
+        guard playing, nativeScrubID == nil else { return }
         if let pcmLease, !pcmLease.held, let current {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return

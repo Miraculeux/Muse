@@ -66,19 +66,25 @@ final class PCMStream {
             try? errors.fileHandleForWriting.close()
             throw error
         }
-        node.play()
+        // Size by playback time, not pipe packet size, including at high DAC rates.
+        let blockBytes = Int(sampleRate / 20) * 8
         let process = self.process
         let permits = AsyncStream<Void>.makeStream()
-        for _ in 0..<6 { permits.continuation.yield(()) }
+        for _ in 0..<12 { permits.continuation.yield(()) }
         reader = Task.detached(priority: .userInitiated) { [weak self] in
             let input = pipe.fileHandleForReading
             var available = permits.stream.makeAsyncIterator()
             defer { permits.continuation.finish(); try? input.close() }
             var leftover = Data()
             do {
-                while !Task.isCancelled {
-                    guard let chunk = try input.read(upToCount: 32_768), !chunk.isEmpty else { break }
-                    leftover.append(chunk)
+                var atEnd = false
+                while !Task.isCancelled && !atEnd {
+                    while leftover.count < blockBytes && !Task.isCancelled {
+                        guard let chunk = try input.read(upToCount: blockBytes - leftover.count), !chunk.isEmpty else {
+                            atEnd = true; break
+                        }
+                        leftover.append(chunk)
+                    }
                     let frames = leftover.count / 8
                     guard frames > 0 else { continue }
                     guard await available.next() != nil, !Task.isCancelled,
@@ -117,8 +123,13 @@ final class PCMStream {
                 if self.pending == 0 && self.eof { self.end(nil) }
             }
         }
+        if pending >= 6 && !node.isPlaying { node.play() }
     }
-    private func drained() { eof = true; if pending == 0 { end(nil) } }
+    private func drained() {
+        eof = true
+        if pending == 0 { end(nil) }
+        else if active && !node.isPlaying { node.play() }
+    }
     private func end(_ error: String?) { guard active else { return }; onEnd?(error) }
     func stop() {
         active = false; onEnd = nil

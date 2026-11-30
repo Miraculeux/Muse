@@ -5,13 +5,7 @@ struct MusePlayer: View {
     let showOutput: () -> Void
     let openAlbum: (Song) -> Void
     let canOpenAlbum: Bool
-    @State private var draft: Double?
-
     var body: some View {
-        let duration = model.current?.duration ?? 0
-        let canSeek = duration.isFinite && duration > 0
-        let end = canSeek ? duration : 1
-        let position = min(end, max(0, draft ?? model.position))
         HStack(spacing: 16) {
             HStack(spacing: 10) {
                 Button {
@@ -29,7 +23,7 @@ struct MusePlayer: View {
                 .contextMenu {
                     if let song = model.current {
                         Text(song.museFormat)
-                        Button(L10n.text("finder.reveal")) { museReveal([song]) }
+                        Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) }
                     }
                 }
             HStack(spacing: 12) {
@@ -38,19 +32,8 @@ struct MusePlayer: View {
                     .font(.title)
                 transport(L10n.text("player.next"), "forward.end.fill", model.next)
             }.disabled(model.current == nil && model.upcoming.isEmpty)
-            VStack(spacing: 2) {
-                Slider(value: Binding(get: { position }, set: { draft = $0 }), in: 0...end) { editing in
-                    if !editing, let draft {
-                        if canSeek { model.seek(draft) }
-                        self.draft = nil
-                    }
-                }.accessibilityLabel(L10n.text("player.progress")).disabled(!canSeek)
-                HStack {
-                    Text(museTime(position))
-                    Spacer()
-                    Text(canSeek ? museTime(duration) : "—")
-                }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            }.frame(minWidth: 105)
+            MuseTimeline(model: model, clock: model.playbackClock)
+                .id(model.current?.id).frame(minWidth: 105)
             HStack(spacing: 5) {
                 Image(systemName: model.isDoP ? "lock.fill" : "speaker.wave.2")
                 Slider(value: $model.volume, in: 0...1).frame(width: 74).accessibilityLabel(L10n.text("player.volume"))
@@ -65,12 +48,76 @@ struct MusePlayer: View {
             }.buttonStyle(.plain).help(L10n.text("output.show"))
         }
         .padding(.horizontal, 18).padding(.vertical, 12).background(.bar)
-        .onChange(of: model.current?.id) { _, _ in draft = nil }
     }
 
     private func transport(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
             .buttonStyle(.plain).help(title).accessibilityLabel(title)
+    }
+}
+
+private struct MuseTimeline: View {
+    let model: MuseModel
+    @ObservedObject var clock: MusePlaybackClock
+    @FocusState private var timelineFocused: Bool
+    @State private var draft: Double?
+    @State private var scrub: MuseModel.Scrub?
+
+    var body: some View {
+        let duration = model.current?.duration ?? 0
+        let canSeek = duration.isFinite && duration > 0
+        let end = canSeek ? duration : 1
+        let position = min(end, max(0, draft ?? clock.seconds))
+        VStack(spacing: 2) {
+            GeometryReader { geometry in
+                let inset: CGFloat = 6
+                let width = max(1, geometry.size.width - 2 * inset)
+                let x = width * position / end
+                let time = { (location: CGFloat) in end * min(1, max(0, (location - inset) / width)) }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary).frame(height: 4)
+                    Capsule().fill(Color.accentColor).frame(width: x, height: 4)
+                    Circle().fill(.primary).frame(width: 2 * inset)
+                        .overlay {
+                            if timelineFocused {
+                                Circle().strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
+                        }
+                        .offset(x: x - inset)
+                }
+                .padding(.horizontal, inset)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { event in
+                        if scrub == nil { scrub = model.beginScrub() }
+                        draft = time(event.location.x)
+                    }
+                    .onEnded { event in
+                        if let scrub { model.finishScrub(scrub, at: time(event.location.x)) }
+                        scrub = nil; draft = nil
+                    })
+            }
+            .frame(height: 20)
+            .focusable()
+            .focused($timelineFocused)
+            .focusEffectDisabled()
+            .onMoveCommand { direction in
+                if direction == .left { model.seek(max(0, position - 5)) }
+                if direction == .right { model.seek(min(end, position + 5)) }
+            }
+            .accessibilityRepresentation {
+                Slider(value: Binding(get: { position }, set: { model.seek($0) }), in: 0...end) {
+                    Text(L10n.text("player.progress"))
+                }
+            }
+            .disabled(!canSeek)
+            HStack {
+                Text(museTime(position))
+                Spacer()
+                Text(canSeek ? museTime(duration) : "—")
+            }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -114,7 +161,7 @@ struct MuseQueue: View {
                                     Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2) }
                                         .disabled(i + 1 == model.upcoming.count)
                                     Divider()
-                                    Button(L10n.text("finder.reveal")) { museReveal([song]) }
+                                    Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) }
                                     Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i)) }
                                 } label: { Image(systemName: "ellipsis.circle") }
                                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))

@@ -31,22 +31,56 @@ func museTime(_ value: Double) -> String {
     return String(format: "%d:%02d", s / 60, s % 60)
 }
 
-func museReveal(_ songs: [Song]) {
-    NSWorkspace.shared.activateFileViewerSelecting(Array(Set(songs.map(\.url))))
+@MainActor func museOpenInSeeker(_ url: URL) {
+    var link = URLComponents()
+    link.scheme = "seeker"
+    link.host = "reveal"
+    link.queryItems = [URLQueryItem(name: "path", value: url.path)]
+    guard let target = link.url, NSWorkspace.shared.urlForApplication(toOpen: target) != nil,
+          NSWorkspace.shared.open(target) else {
+        let alert = NSAlert()
+        alert.messageText = L10n.text("seeker.openFailed")
+        alert.runModal()
+        return
+    }
+}
+
+enum MuseAlbumSort: String, CaseIterable {
+    case title, directory, artist
+
+    func precedes(_ lhs: MuseAlbum, _ rhs: MuseAlbum) -> Bool {
+        let primary: ComparisonResult
+        switch self {
+        case .title: primary = .orderedSame
+        case .directory: primary = lhs.directoryName.localizedStandardCompare(rhs.directoryName)
+        case .artist: primary = lhs.artist.localizedStandardCompare(rhs.artist)
+        }
+        if primary != .orderedSame { return primary == .orderedAscending }
+        let title = lhs.title.localizedStandardCompare(rhs.title)
+        if title != .orderedSame { return title == .orderedAscending }
+        let artist = lhs.artist.localizedStandardCompare(rhs.artist)
+        return artist == .orderedSame ? lhs.id < rhs.id : artist == .orderedAscending
+    }
 }
 
 struct MuseAlbum: Identifiable, Equatable {
     let id: String
     let songs: [Song]
     var title: String { songs.first?.museAlbum ?? L10n.text("library.unknownAlbum") }
-    var artist: String { songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist") }
+    private let multipleArtists: Bool
+    var artist: String { multipleArtists ? L10n.text("library.variousArtists") : songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist") }
     let cover: URL?
+    let directoryName: String
     let areas: [String]
 
     init(id: String, songs: [Song]) {
         self.id = id
+        directoryName = songs.first?.albumDirectory.lastPathComponent ?? ""
+        let credits = songs.map { ($0.albumArtist.isEmpty ? $0.artist : $0.albumArtist).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        multipleArtists = Set(credits.filter { !$0.isEmpty }).count > 1
         self.songs = songs.sorted {
-            if $0.disc != $1.disc { return $0.disc < $1.disc }
+            let lhs = $0.albumDisc, rhs = $1.albumDisc
+            if lhs != rhs { return lhs < rhs }
             if $0.number != $1.number { return $0.number < $1.number }
             let order = $0.museTitle.localizedStandardCompare($1.museTitle)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending

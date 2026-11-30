@@ -18,7 +18,8 @@
 "common.remove" = "移除";
 "folder.remove.detail" = "「%1$@」将不再纳入扫描。磁盘上的音乐文件不会被删除。";
 "folder.section" = "音乐文件夹";
-"finder.reveal" = "在访达中显示";
+"seeker.open" = "在 Seeker 中打开";
+"seeker.openFailed" = "无法打开 Seeker，请确认已安装 Seeker。";
 "folder.remove" = "移除文件夹…";
 "search.hint" = "搜索曲目、艺术家或专辑";
 "search.clear" = "清除搜索";
@@ -56,6 +57,12 @@
 "search.empty" = "没有匹配的曲目";
 "search.empty.help" = "试试其他曲名、艺术家或专辑名称。";
 "library.unknownArtist" = "未知艺术家";
+"library.variousArtists" = "多位艺术家";
+"album.sort" = "排序";
+"player.seekFailed" = "无法定位到当前曲目的指定时间。";
+"album.sort.title" = "专辑名";
+"album.sort.directory" = "目录名";
+"album.sort.artist" = "专辑艺术家";
 "library.unknownAlbum" = "未知专辑";
 "audio.channels" = "%1$@ 声道";
 "player.showAlbum" = "查看当前专辑";

@@ -48,7 +48,7 @@ struct MuseTrackTable: View {
                 }.width(min: 140, ideal: 220)
                 TableColumn(L10n.text("tracks.artist"), value: \.museArtist).width(min: 75, ideal: 140)
                 TableColumn(L10n.text("tracks.album"), value: \.museAlbum).width(min: 75, ideal: 150)
-                TableColumn(L10n.text("tracks.disc"), value: \.disc) { Text($0.disc > 0 ? "\($0.disc)" : "—") }
+                TableColumn(L10n.text("tracks.disc"), value: \.albumDisc) { Text($0.albumDisc > 0 ? "\($0.albumDisc)" : "—") }
                     .width(32)
                 TableColumn(L10n.text("tracks.number"), value: \.number) { Text($0.number > 0 ? "\($0.number)" : "—") }
                     .width(42)
@@ -64,7 +64,7 @@ struct MuseTrackTable: View {
                     Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
                     Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
                     Divider()
-                    Button(L10n.text("finder.reveal")) { museReveal(picked) }
+                    Button(L10n.text("seeker.open")) { museOpenInSeeker(first.url) }
                 }
             } primaryAction: { ids in
                 if let first = rows.first(where: { ids.contains($0.id) }) {

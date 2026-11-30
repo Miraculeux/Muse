@@ -24,6 +24,97 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.current, songs[2])
     }
 
+    @MainActor func testScrubbingPreservesTrackAndQueueAndIgnoresStaleRelease() {
+        let model = MuseModel(preferences: UserDefaults(suiteName: UUID().uuidString)!, activate: false)
+        defer { model.shutdown() }
+        let songs = (1...3).map(song)
+        model.play(songs, from: songs[0])
+        let midpoint = model.beginScrub()
+        model.finishScrub(midpoint, at: 5)
+        XCTAssertEqual(model.current, songs[0]); XCTAssertEqual(model.position, 5)
+        XCTAssertEqual(model.upcoming, Array(songs.dropFirst()))
+        model.finishScrub(model.beginScrub(), at: 10)
+        XCTAssertFalse(model.playing); XCTAssertEqual(model.current, songs[0]); XCTAssertEqual(model.position, 10)
+        model.finishScrub(model.beginScrub(), at: 2)
+        XCTAssertFalse(model.playing); XCTAssertEqual(model.position, 2)
+        let stale = model.beginScrub()
+        model.next()
+        model.finishScrub(stale, at: 8)
+        XCTAssertEqual(model.current, songs[1]); XCTAssertEqual(model.position, 0)
+    }
+
+    @MainActor func testLiveSharedPCMSeeksKeepQueuedTrack() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let url: URL
+        if let path = ProcessInfo.processInfo.environment["MUSE_SEEK_TEST_FILE"] {
+            url = URL(fileURLWithPath: path)
+        } else {
+            url = tmp.appendingPathComponent("seek.caf")
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+            buffer.frameLength = 44100
+            for _ in 0..<12 { try file.write(from: buffer) }
+        }
+        let file = try AVAudioFile(forReading: url)
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        let first = Song(url: url, title: "Seek", artist: "", album: "", albumArtist: "", disc: 1, number: 1,
+                         duration: duration, rate: file.processingFormat.sampleRate, channels: 2, cover: nil, sacd: nil)
+        let next = song(2), prefs = UserDefaults(suiteName: UUID().uuidString)!
+        prefs.set(0.0, forKey: "volume"); prefs.set(false, forKey: "preferExclusivePCM"); prefs.set(false, forKey: "matchUSBRate")
+        let model = MuseModel(preferences: prefs, directory: tmp)
+        defer { model.shutdown() }
+        guard model.effectiveDevice != nil else { throw XCTSkip("No PCM output available") }
+        model.play([first, next], from: first)
+        func waitForPlayback(after seconds: Double) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while model.position <= seconds + 0.1, model.current == first, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertGreaterThan(model.position, seconds + 0.1)
+            XCTAssertLessThan(model.position, seconds + 3)
+            XCTAssertEqual(model.current, first)
+            XCTAssertEqual(model.upcoming, [next])
+        }
+        try await waitForPlayback(after: 0)
+        for fraction in [0.5, 0.8, 0.25] {
+            let target = duration * fraction
+            model.finishScrub(model.beginScrub(), at: target)
+            try await waitForPlayback(after: target)
+        }
+    }
+
+    func testAlbumWallSortUsesAlbumDirectoryAndAlbumArtist() {
+        func album(_ title: String, _ path: String, _ credit: String) -> MuseAlbum {
+            let song = Song(url: URL(fileURLWithPath: "/Music/\(path)/1.flac"), title: "Track", artist: "Performer",
+                            album: title, albumArtist: credit, disc: 1, number: 1, duration: 10, rate: 44100,
+                            channels: 2, cover: nil, sacd: nil)
+            return MuseAlbum(id: song.albumID, songs: [song])
+        }
+        let albums = [album("B", "Set 1/CD3", "Z"), album("A", "Set 10/CD1", "Y"), album("C", "Set 2/CD2", "X")]
+        XCTAssertEqual(albums.sorted(by: MuseAlbumSort.title.precedes).map(\.title), ["A", "B", "C"])
+        XCTAssertEqual(albums.sorted(by: MuseAlbumSort.directory.precedes).map(\.title), ["B", "C", "A"])
+        XCTAssertEqual(albums.sorted(by: MuseAlbumSort.artist.precedes).map(\.title), ["C", "A", "B"])
+    }
+
+    func testCompilationGroupsPerformersAndDiscsButSeparatesEditions() {
+        func track(_ path: String, _ performer: String, album: String = "Classics") -> Song {
+            Song(url: URL(fileURLWithPath: path), title: performer, artist: performer, album: album,
+                 albumArtist: performer, disc: 0, number: 1, duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        }
+        let a = track("/Music/Edition/CD1/A.flac", "A"), b = track("/Music/Edition/Disc 2/B.flac", "B")
+        let c = track("/Music/Edition/C.flac", "C")
+        XCTAssertEqual(a.albumID, b.albumID)
+        XCTAssertEqual(a.albumID, c.albumID)
+        XCTAssertNotEqual(a.albumID, track("/Music/Other/CD1/A.flac", "A").albumID)
+        XCTAssertNotEqual(a.albumID, track("/Music/Edition/CD1/D.flac", "A", album: "Encore").albumID)
+        let album = MuseAlbum(id: a.albumID, songs: [b, a])
+        XCTAssertEqual(album.songs.map(\.artist), ["A", "B"])
+        XCTAssertEqual(album.artist, L10n.text("library.variousArtists"))
+    }
+
     func testScanReusesMetadataAndDeduplicatesOverlappingRoots() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -37,15 +128,84 @@ final class LibraryTests: XCTestCase {
         let fields = (UInt64(44100) << 44) | (1 << 41) | (15 << 36) | 44100
         withUnsafeBytes(of: fields.bigEndian) { header.replaceSubrange(10..<18, with: $0) }
         flac.append(header); try flac.write(to: url)
-        let (first, warnings) = try await MusicLibrary.scan(roots: [tmp,library], old: [:], directory: cache) { _ in }
-        XCTAssertTrue(warnings.isEmpty)
-        XCTAssertEqual(first.count, 1)
-        let s = try XCTUnwrap(first.values.first?.songs.first)
+        let first = try await MusicLibrary.scan(roots: [tmp,library], old: [:], directory: cache) { _ in }
+        XCTAssertTrue(first.problems.isEmpty)
+        XCTAssertEqual(first.visible.count, 1)
+        let s = try XCTUnwrap(first.visible.values.first?.songs.first)
         XCTAssertEqual(s.url.resolvingSymlinksInPath().path, url.resolvingSymlinksInPath().path)
         XCTAssertEqual(s.rate, 44100); XCTAssertEqual(s.duration, 1)
         XCTAssertEqual(s.album, "Album")
-        let (second, _) = try await MusicLibrary.scan(roots: [library], old: first, directory: cache) { _ in }
-        XCTAssertEqual(second.values.first?.songs, [s])
+        let second = try await MusicLibrary.scan(roots: [library], old: first.cache, directory: cache) { _ in }
+        XCTAssertEqual(second.visible.values.first?.songs, [s])
+    }
+
+    func testOfflineRootHiddenUntilReconnected() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: tmp) }
+        let external = tmp.appendingPathComponent("Music"), local = tmp.appendingPathComponent("MusicLocal")
+        let cache = tmp.appendingPathComponent("Cache"), detached = tmp.appendingPathComponent("Detached")
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        for root in [external, local] {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try fm.copyItem(at: fixture, to: root.appendingPathComponent("tone.flac"))
+        }
+        func scan(_ old: MusicLibrary.Index) async throws -> MusicLibrary.ScanResult {
+            try await MusicLibrary.scan(roots: [external, local], old: old, directory: cache) { _ in }
+        }
+        let first = try await scan([:])
+        XCTAssertEqual(first.visible.count, 2)
+        try fm.moveItem(at: external, to: detached)
+        let offline = try await scan(first.cache)
+        XCTAssertEqual(offline.visible.keys.sorted(), first.visible.keys.filter { $0.contains("/MusicLocal/") })
+        XCTAssertEqual(offline.cache.count, 2)
+        XCTAssertEqual(offline.problems.count, 1)
+        XCTAssertEqual(offline.problems.first?.url, external)
+        try fm.moveItem(at: detached, to: external)
+        try fm.removeItem(at: local.appendingPathComponent("tone.flac"))
+        let restored = try await scan(offline.cache)
+        XCTAssertEqual(restored.visible.keys.sorted(), first.visible.keys.filter { $0.contains("/Music/") })
+        XCTAssertEqual(restored.cache.count, 1)
+        XCTAssertTrue(restored.problems.isEmpty)
+    }
+
+    func testScanNoticesKeepDistinctFileTargets() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: tmp) }
+        let roots = ["A", "B"].map { tmp.appendingPathComponent($0) }
+        let name = "坏 #1 & 2%20.dsf"
+        for root in roots {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("invalid".utf8).write(to: root.appendingPathComponent(name))
+        }
+        let scan = try await MusicLibrary.scan(roots: roots, old: [:], directory: tmp) { _ in }
+        XCTAssertEqual(scan.problems.map { $0.url.resolvingSymlinksInPath().path },
+                       roots.map { $0.appendingPathComponent(name).resolvingSymlinksInPath().path })
+    }
+
+    @MainActor func testModelPublishesPlayableTracksBeforeScanFinishes() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: tmp) }
+        let root = tmp.appendingPathComponent("Music")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        for n in 1...4 { try fm.copyItem(at: fixture, to: root.appendingPathComponent("\(n).flac")) }
+        let prefs = UserDefaults(suiteName: UUID().uuidString)!
+        prefs.set([root.path], forKey: "roots")
+        let model = MuseModel(preferences: prefs, directory: tmp, activate: false)
+        let partial = expectation(description: "First track visible while scan is active")
+        let complete = expectation(description: "All four distinct tracks visible")
+        let first = model.$tracks.first { !$0.isEmpty }.sink { rows in
+            XCTAssertNotNil(model.busy)
+            XCTAssertEqual(rows.map(\.title), ["Signal A"])
+            partial.fulfill()
+        }
+        let all = model.$tracks.first { Set($0.map(\.id)).count == 4 }.sink { _ in complete.fulfill() }
+        defer { first.cancel(); all.cancel(); model.shutdown() }
+        model.rescan()
+        wait(for: [partial, complete], timeout: 10, enforceOrder: true)
     }
 
     func testRealFLACAndMP3NativeDecodeAndTags() async throws {
