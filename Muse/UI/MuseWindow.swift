@@ -5,8 +5,8 @@ private enum MusePage: Hashable {
 
     var title: String {
         switch self {
-        case .albums: return "专辑墙"
-        case .tracks: return "全部曲目"
+        case .albums: return L10n.text("browser.albums")
+        case .tracks: return L10n.text("browser.tracks")
         case .folder(let url): return url.lastPathComponent
         }
     }
@@ -36,7 +36,7 @@ struct MuseWindow: View {
                     if let message = model.busy {
                         HStack {
                             ProgressView().controlSize(.small)
-                            Text(message.isEmpty ? "正在处理…" : message)
+                            Text(message.isEmpty ? L10n.text("common.busy") : message)
                         }.font(.callout).padding(10)
                         Divider()
                     }
@@ -46,7 +46,7 @@ struct MuseWindow: View {
                             Text(message).textSelection(.enabled)
                             Spacer()
                             Button { hiddenNotice = message } label: { Image(systemName: "xmark") }
-                                .buttonStyle(.plain).accessibilityLabel("关闭提示")
+                                .buttonStyle(.plain).accessibilityLabel(L10n.text("common.dismiss"))
                         }.font(.callout).padding(10)
                         Divider()
                     }
@@ -55,16 +55,16 @@ struct MuseWindow: View {
                                         busy: model.busy != nil) { browser }
                         .equatable()
                 }
-                .navigationTitle(page?.title ?? "资料库")
+                .navigationTitle(page?.title ?? L10n.text("browser.library"))
                 .toolbar { toolbar }
             }
             .inspector(isPresented: $queueOpen) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("播放队列").font(.title3.bold())
+                        Text(L10n.text("queue.title")).font(.title3.bold())
                         Spacer()
                         Button { queueOpen = false } label: { Image(systemName: "sidebar.right") }
-                            .buttonStyle(.plain).accessibilityLabel("收起播放队列").help("收起播放队列")
+                            .buttonStyle(.plain).accessibilityLabel(L10n.text("queue.hide")).help(L10n.text("queue.hide"))
                     }.padding(16)
                     Divider()
                     MuseQueue()
@@ -83,13 +83,13 @@ struct MuseWindow: View {
         }
         .frame(minWidth: 850, minHeight: 520)
         .sheet(isPresented: $outputOpen) { MuseOutputSettings().environmentObject(model) }
-        .alert("移除资料库文件夹？",
+        .alert(L10n.text("folder.confirm"),
                isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                presenting: pendingRemoval) { url in
-            Button("取消", role: .cancel) {}
-            Button("移除", role: .destructive) { model.removeFolder(url) }
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+            Button(L10n.text("common.remove"), role: .destructive) { model.removeFolder(url) }
         } message: { url in
-            Text("「\(url.path)」将不再纳入扫描。磁盘上的音乐文件不会被删除。")
+            Text(L10n.text("folder.remove.detail", "\(url.path)"))
         }
         .onChange(of: model.tracks, initial: true) { _, tracks in
             albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted {
@@ -121,21 +121,21 @@ struct MuseWindow: View {
                 guard newPage != page else { return }
                 page = newPage; query = ""; albumID = nil; chosenArea = nil; wallQuery = ""
             })) {
-                Section("资料库") {
-                    Label("专辑墙", systemImage: "square.grid.2x2").tag(MusePage.albums)
-                    Label("全部曲目", systemImage: "music.note.list").tag(MusePage.tracks)
+                Section(L10n.text("browser.library")) {
+                    Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
+                    Label(L10n.text("browser.tracks"), systemImage: "music.note.list").tag(MusePage.tracks)
                 }
-                Section("音乐文件夹") {
+                Section(L10n.text("folder.section")) {
                     ForEach(folders) { root in
                         OutlineGroup(root, children: \.children) { folder in
                             Label(folder.id.lastPathComponent, systemImage: "folder")
                                 .lineLimit(1).help(folder.id.path)
                                 .tag(MusePage.folder(folder.id))
                                 .contextMenu {
-                                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([folder.id]) }
+                                    Button(L10n.text("finder.reveal")) { NSWorkspace.shared.activateFileViewerSelecting([folder.id]) }
                                     if model.roots.contains(folder.id) {
                                         Divider()
-                                        Button("移除文件夹…", role: .destructive) { pendingRemoval = folder.id }
+                                        Button(L10n.text("folder.remove"), role: .destructive) { pendingRemoval = folder.id }
                                     }
                                 }
                         }
@@ -143,7 +143,7 @@ struct MuseWindow: View {
                 }
             }.listStyle(.sidebar)
             Divider()
-            Button { model.addFolder() } label: { Label("添加音乐文件夹…", systemImage: "folder.badge.plus") }
+            Button { model.addFolder() } label: { Label(L10n.text("menu.add"), systemImage: "folder.badge.plus") }
                 .buttonStyle(.plain).padding(14).disabled(model.busy != nil)
         }
     }
@@ -153,33 +153,33 @@ struct MuseWindow: View {
             Group {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜索曲目、艺术家或专辑", text: $query).textFieldStyle(.plain)
+                    TextField(L10n.text("search.hint"), text: $query).textFieldStyle(.plain)
                         .focused($searching).frame(width: 158)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                            .buttonStyle(.plain).accessibilityLabel(L10n.text("search.clear"))
                     }
                 }.padding(.horizontal, 8).padding(.vertical, 5)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
-                    .background { Button("搜索") { searching = true }.keyboardShortcut("f").hidden() }
+                    .background { Button(L10n.text("search.title")) { searching = true }.keyboardShortcut("f").hidden() }
             }
-            Button { model.rescan() } label: { Label("重新扫描", systemImage: "arrow.clockwise") }
-                .disabled(model.busy != nil || model.roots.isEmpty).help("重新扫描资料库")
-            Button { outputOpen = true } label: { Label("音频输出", systemImage: "hifispeaker.2") }
-                .help("信号路径与输出设置")
-            Toggle(isOn: $queueOpen) { Label("播放队列", systemImage: "sidebar.right") }
-                .help(queueOpen ? "收起播放队列" : "显示播放队列")
+            Button { model.rescan() } label: { Label(L10n.text("library.rescan"), systemImage: "arrow.clockwise") }
+                .disabled(model.busy != nil || model.roots.isEmpty).help(L10n.text("library.rescan.help"))
+            Button { outputOpen = true } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
+                .help(L10n.text("output.settings.help"))
+            Toggle(isOn: $queueOpen) { Label(L10n.text("queue.title"), systemImage: "sidebar.right") }
+                .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
         }
     }
 
     @ViewBuilder private var browser: some View {
         if model.tracks.isEmpty && (page == .albums || page == .tracks || page == nil) {
             ContentUnavailableView {
-                Label("资料库还没有音乐", systemImage: "opticaldisc")
+                Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
-                Text("添加音乐所在的文件夹，Muse 将按专辑整理曲目。")
+                Text(L10n.text("library.empty.help"))
             } actions: {
-                Button("添加音乐文件夹…") { model.addFolder() }
+                Button(L10n.text("menu.add")) { model.addFolder() }
                     .buttonStyle(.borderedProminent).disabled(model.busy != nil)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if page == .albums || page == nil {
@@ -190,9 +190,9 @@ struct MuseWindow: View {
                 if matches.isEmpty { MuseNoResults() }
                 else {
                     HStack(alignment: .firstTextBaseline) {
-                        Text("专辑墙").font(.largeTitle.bold())
+                        Text(L10n.text("browser.albums")).font(.largeTitle.bold())
                         Spacer()
-                        Text("\(matches.count) 张专辑").foregroundStyle(.secondary)
+                        Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
                     }.padding(.horizontal, 20).padding(.top, 16)
                     MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
                 }
@@ -203,8 +203,8 @@ struct MuseWindow: View {
                 return query.isEmpty || song.museMatches(query)
             }
             if rows.isEmpty && query.isEmpty {
-                ContentUnavailableView("文件夹中没有曲目", systemImage: "folder",
-                                       description: Text("重新扫描以查找此文件夹及子文件夹中的音乐。"))
+                ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
+                                       description: Text(L10n.text("folder.empty.help")))
             } else if rows.isEmpty { MuseNoResults() }
             else { MuseTrackTable(rows, model: model).id(page) }
         }

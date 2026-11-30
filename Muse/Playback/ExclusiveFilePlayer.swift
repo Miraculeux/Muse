@@ -17,7 +17,7 @@ import AudioToolbox
         guard let unit = engine.outputNode.audioUnit,
               AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                    &id, UInt32(MemoryLayout.size(ofValue: id))) == noErr else {
-            throw MuseError.message("无法打开独占 PCM 输出")
+            throw MuseError.message(L10n.text("exclusive.openFailed"))
         }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
@@ -28,7 +28,7 @@ import AudioToolbox
         } else if let remaining = AVAudioFrameCount(exactly: file.length - frame), remaining > 0 {
             node.scheduleSegment(file, startingFrame: frame, frameCount: remaining, at: nil,
                                  completionCallbackType: .dataPlayedBack, completionHandler: done)
-        } else { throw MuseError.message("独占播放无法从此位置开始") }
+        } else { throw MuseError.message(L10n.text("exclusive.seekFailed")) }
         node.volume = Float(volume)
         try engine.start(); node.play()
     }

@@ -63,11 +63,11 @@ final class DoPSession {
     }
     private func waitFor(_ condition: () -> Bool) throws {
         while DispatchTime.now().uptimeNanoseconds < changeDeadline {
-            guard owns, HAL.outputs(id) == [stream] else { throw DoPError.unsafeRoute("device or exclusive access lost") }
+            guard owns, HAL.outputs(id) == [stream] else { throw DoPError.unsafeRoute(L10n.text("dop.lostDevice")) }
             if condition() { return }
             Thread.sleep(forTimeInterval:0.01)
         }
-        throw DoPError.unsafeRoute("HAL did not confirm the requested configuration")
+        throw DoPError.unsafeRoute(L10n.text("dop.noAck"))
     }
     private func setFormat(_ property: UInt32, _ target: AudioStreamBasicDescription) throws {
         try waitFor { true }
@@ -98,7 +98,7 @@ final class DoPSession {
 
     func start() throws {
         try synchronized {
-            guard !used else { throw DoPError.unsafeRoute("session already used") }
+            guard !used else { throw DoPError.unsafeRoute(L10n.text("dop.reused")) }
             used = true
             if origin == source.frames { ended = true; return }
             do { try open() }
@@ -108,18 +108,18 @@ final class DoPSession {
 
     private func open() throws {
         guard let live = AudioOutputs.list().first(where:{ $0.id == id && $0.uid == device.uid }), sameDevice else {
-            throw DoPError.unsafeRoute("selected USB output disconnected")
+            throw DoPError.unsafeRoute(L10n.text("dop.unplug"))
         }
         try AudioOutputs.authorize(live,rate:rate,confirmed:confirmed)
         let streams = HAL.outputs(id)
         guard streams.count == 1, HAL.value(id,kAudioDevicePropertyHogMode,zero:pid_t(-1)) == -1 else {
-            throw DoPError.unsafeRoute("ambiguous stream or exclusive access unavailable")
+            throw DoPError.unsafeRoute(L10n.text("dop.busy"))
         }
         stream = streams[0]
         try HAL.set(id,kAudioDevicePropertyHogMode,getpid())
         hogged = true
         guard owns, let previousRate = nominal(), let physical = format(kAudioStreamPropertyPhysicalFormat),
-              let virtual = format(kAudioStreamPropertyVirtualFormat) else { throw DoPError.unsafeRoute("cannot snapshot exclusive device") }
+              let virtual = format(kAudioStreamPropertyVirtualFormat) else { throw DoPError.unsafeRoute(L10n.text("dop.noSnapshot")) }
         oldRate = previousRate; oldPhysical = physical; oldVirtual = virtual
         let candidates = HAL.formats(stream,kAudioStreamPropertyAvailablePhysicalFormats).compactMap { HAL.candidate($0,rate:rate) }
         let virtuals = HAL.formats(stream,kAudioStreamPropertyAvailableVirtualFormats).compactMap { HAL.candidate($0,rate:rate) }
@@ -129,7 +129,7 @@ final class DoPSession {
         let choices = matching.isEmpty ? candidates : matching
         guard let target = choices.first(where:{ identical(physical,$0) }) ??
                 choices.first(where:{ $0.mFormatFlags & kAudioFormatFlagIsNonMixable != 0 }) ?? choices.first,
-              let layout = HAL.layout(target) else { throw DoPError.unsafeRoute("no advertised stereo integer format") }
+              let layout = HAL.layout(target) else { throw DoPError.unsafeRoute(L10n.text("dop.noInt")) }
         configured = true
         changeDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
         try setRate(rate)
@@ -139,7 +139,7 @@ final class DoPSession {
         } else {
             let virtuals = HAL.formats(stream,kAudioStreamPropertyAvailableVirtualFormats).compactMap { HAL.candidate($0,rate:rate) }
             guard let v = virtuals.first(where:{ compatible($0,target) }) else {
-                throw DoPError.unsafeRoute("HAL client stream would require PCM conversion")
+                throw DoPError.unsafeRoute(L10n.text("dop.conversion"))
             }
             try setFormat(kAudioStreamPropertyVirtualFormat,v)
         }
@@ -149,7 +149,7 @@ final class DoPSession {
         // The block owns the buffer, never the session. A late notification/callback after
         // disconnection cannot dereference a released client refCon or follow the default route.
         guard AudioDeviceCreateIOProcIDWithBlock(&proc,id,nil,{ _,_,_,out,_ in r.render(out) }) == noErr,
-              let proc else { throw DoPError.io("cannot create IOProc") }
+              let proc else { throw DoPError.io(L10n.text("dop.noProc")) }
         for (obj,selector,scope) in [
             (id,kAudioDevicePropertyDeviceIsAlive,kAudioObjectPropertyScopeGlobal),
             (id,kAudioDevicePropertyHogMode,kAudioObjectPropertyScopeGlobal),
@@ -161,13 +161,13 @@ final class DoPSession {
             var a = HAL.address(selector,scope)
             let listener: AudioObjectPropertyListenerBlock = { _,_ in r.invalidate(3) }
             guard AudioObjectAddPropertyListenerBlock(obj,&a,Self.notifications,listener) == noErr else {
-                throw DoPError.unsafeRoute("cannot monitor live route")
+                throw DoPError.unsafeRoute(L10n.text("dop.monitor"))
             }
             listeners.append((obj,a,listener))
         }
-        guard verified(r), r.fault == 0 else { throw DoPError.unsafeRoute("route changed during setup") }
+        guard verified(r), r.fault == 0 else { throw DoPError.unsafeRoute(L10n.text("dop.changed")) }
         let status = AudioDeviceStart(id,proc)
-        guard status == noErr else { throw DoPError.io("starting IOProc: \(status)") }
+        guard status == noErr else { throw DoPError.io(L10n.text("dop.startError", "\(status)")) }
         let t = DispatchSource.makeTimerSource(queue:Self.control)
         t.schedule(deadline:.now(),repeating:.milliseconds(8),leeway:.milliseconds(1))
         t.setEventHandler { [weak self] in self?.pump() }
@@ -178,7 +178,7 @@ final class DoPSession {
         var space = r.capacity - Int(r.produced-r.consumed)
         while space > 0 && r.produced < r.total && r.fault == 0 {
             let packet = try source.packet(frame:origin+UInt64(r.produced),origin:origin,limit:space,layout:r.layout)
-            guard !packet.isEmpty else { throw DoPError.io("unexpected end of stream") }
+            guard !packet.isEmpty else { throw DoPError.io(L10n.text("dop.unexpectedEOF")) }
             r.append(packet)
             space -= packet.count/(2*r.layout.bytes)
         }
@@ -188,17 +188,17 @@ final class DoPSession {
         do {
             switch r.fault {
             case 0: break
-            case 2: throw DoPError.io("output underrun")
-            default: throw DoPError.unsafeRoute("output configuration changed or device disconnected")
+            case 2: throw DoPError.io(L10n.text("dop.underrun"))
+            default: throw DoPError.unsafeRoute(L10n.text("dop.disconnected"))
             }
             let now = DispatchTime.now().uptimeNanoseconds
             if now >= nextCheck {
-                guard verified(r) else { throw DoPError.unsafeRoute("lost exclusive device or exact integer format") }
+                guard verified(r) else { throw DoPError.unsafeRoute(L10n.text("dop.lost")) }
                 nextCheck = now + 250_000_000
             }
             if r.drained { ended = true; close(); return }
             if lastProgress != r.consumed { lastProgress = r.consumed; lastProgressTime = now }
-            if now - lastProgressTime > 2_000_000_000 { throw DoPError.io("device stopped consuming audio") }
+            if now - lastProgressTime > 2_000_000_000 { throw DoPError.io(L10n.text("dop.stalled")) }
             try fill(r)
         } catch { errorText = error.localizedDescription; close() }
     }

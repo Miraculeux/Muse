@@ -19,24 +19,24 @@ struct MusePlayer: View {
                 } label: {
                     MuseCover(url: model.current?.cover, radius: 5).frame(width: 46)
                 }.buttonStyle(.plain).disabled(!canOpenAlbum)
-                    .accessibilityLabel("查看当前专辑").help("查看当前曲目的专辑")
+                    .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.current?.museTitle ?? "尚未播放").font(.headline).lineLimit(1)
-                    Text(model.current?.museArtist ?? "从资料库选择一首曲目")
+                    Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
+                    Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }.frame(minWidth: 105, idealWidth: 190, maxWidth: 220, alignment: .leading)
                 .contextMenu {
                     if let song = model.current {
                         Text(song.museFormat)
-                        Button("在访达中显示") { museReveal([song]) }
+                        Button(L10n.text("finder.reveal")) { museReveal([song]) }
                     }
                 }
             HStack(spacing: 12) {
-                transport("上一首", "backward.end.fill", model.previous)
-                transport(model.playing ? "暂停" : "播放", model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
+                transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
+                transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"), model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
                     .font(.title)
-                transport("下一首", "forward.end.fill", model.next)
+                transport(L10n.text("player.next"), "forward.end.fill", model.next)
             }.disabled(model.current == nil && model.upcoming.isEmpty)
             VStack(spacing: 2) {
                 Slider(value: Binding(get: { position }, set: { draft = $0 }), in: 0...end) { editing in
@@ -44,7 +44,7 @@ struct MusePlayer: View {
                         if canSeek { model.seek(draft) }
                         self.draft = nil
                     }
-                }.accessibilityLabel("播放进度").disabled(!canSeek)
+                }.accessibilityLabel(L10n.text("player.progress")).disabled(!canSeek)
                 HStack {
                     Text(museTime(position))
                     Spacer()
@@ -53,16 +53,16 @@ struct MusePlayer: View {
             }.frame(minWidth: 105)
             HStack(spacing: 5) {
                 Image(systemName: model.isDoP ? "lock.fill" : "speaker.wave.2")
-                Slider(value: $model.volume, in: 0...1).frame(width: 74).accessibilityLabel("音量")
+                Slider(value: $model.volume, in: 0...1).frame(width: 74).accessibilityLabel(L10n.text("player.volume"))
             }.foregroundStyle(.secondary).disabled(model.isDoP)
-                .help(model.isDoP ? "DoP 直通时请使用硬件调节音量" : "播放音量")
+                .help(model.isDoP ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))
             Button(action: showOutput) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(model.signal.isEmpty ? "暂无信号" : model.signal, systemImage: "waveform.path.ecg")
+                    Label(model.signal.isEmpty ? L10n.text("signal.none") : model.signal, systemImage: "waveform.path.ecg")
                         .font(.caption.bold()).foregroundStyle(Color.accentColor)
-                    Text(model.effectiveDevice?.name ?? "无可用输出").font(.caption).foregroundStyle(.secondary)
+                    Text(model.effectiveDevice?.name ?? L10n.text("output.none")).font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1).frame(minWidth: 86, idealWidth: 150, maxWidth: 190, alignment: .leading)
-            }.buttonStyle(.plain).help("查看信号路径与输出设备")
+            }.buttonStyle(.plain).help(L10n.text("output.show"))
         }
         .padding(.horizontal, 18).padding(.vertical, 12).background(.bar)
         .onChange(of: model.current?.id) { _, _ in draft = nil }
@@ -83,7 +83,7 @@ struct MuseQueue: View {
                 HStack(spacing: 12) {
                     MuseCover(url: current.cover, radius: 5).frame(width: 52)
                     VStack(alignment: .leading, spacing: 3) {
-                        Label(model.playing ? "正在播放" : "当前曲目", systemImage: "waveform")
+                        Label(model.playing ? L10n.text("player.now") : L10n.text("tracks.current"), systemImage: "waveform")
                             .font(.caption).foregroundStyle(Color.accentColor)
                         Text(current.museTitle).font(.headline)
                         Text(current.museArtist).foregroundStyle(.secondary).font(.caption)
@@ -92,12 +92,12 @@ struct MuseQueue: View {
                 Divider()
             }
             if model.upcoming.isEmpty {
-                ContentUnavailableView("队列为空", systemImage: "text.line.first.and.arrowtriangle.forward",
-                                       description: Text("在曲目上点按右键，选择「下一首播放」或「加入队尾」。"))
+                ContentUnavailableView(L10n.text("queue.empty"), systemImage: "text.line.first.and.arrowtriangle.forward",
+                                       description: Text(L10n.text("queue.empty.help")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    Section("接下来 · \(model.upcoming.count) 首") {
+                    Section(L10n.text("queue.upcoming", "\(model.upcoming.count)")) {
                         ForEach(Array(model.upcoming.enumerated()), id: \.offset) { i, song in
                             HStack(spacing: 12) {
                                 Text("\(i + 1)").font(.caption.monospacedDigit())
@@ -109,15 +109,15 @@ struct MuseQueue: View {
                                 Spacer()
                                 Text(museTime(song.duration)).monospacedDigit().foregroundStyle(.secondary)
                                 Menu {
-                                    Button("上移") { model.moveQueued(from: IndexSet(integer: i), to: i - 1) }
+                                    Button(L10n.text("queue.up")) { model.moveQueued(from: IndexSet(integer: i), to: i - 1) }
                                         .disabled(i == 0)
-                                    Button("下移") { model.moveQueued(from: IndexSet(integer: i), to: i + 2) }
+                                    Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2) }
                                         .disabled(i + 1 == model.upcoming.count)
                                     Divider()
-                                    Button("在访达中显示") { museReveal([song]) }
-                                    Button("从队列移除", role: .destructive) { model.removeQueued(at: IndexSet(integer: i)) }
+                                    Button(L10n.text("finder.reveal")) { museReveal([song]) }
+                                    Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i)) }
                                 } label: { Image(systemName: "ellipsis.circle") }
-                                .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("曲目操作")
+                                .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))
                             }.padding(.vertical, 3)
                         }
                         .onMove { model.moveQueued(from: $0, to: $1) }
@@ -135,82 +135,82 @@ struct MuseOutputSettings: View {
     @State private var pending: Int?
     @State private var pendingUID = ""
     private var deviceName: String {
-        model.effectiveDevice?.name ?? "无可用输出"
+        model.effectiveDevice?.name ?? L10n.text("output.none")
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("音频输出", systemImage: "hifispeaker.2").font(.title2.bold())
+                Label(L10n.text("output.title"), systemImage: "hifispeaker.2").font(.title2.bold())
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button(L10n.text("common.done")) { dismiss() }.keyboardShortcut(.defaultAction)
             }.padding(20)
             Divider()
             Form {
-                Section("输出设备") {
-                    Picker("设备", selection: Binding(get: { model.selectedUID }, set: { model.chooseDevice($0) })) {
-                        Text("跟随系统默认").tag("")
+                Section(L10n.text("output.deviceSection")) {
+                    Picker(L10n.text("output.device"), selection: Binding(get: { model.selectedUID }, set: { model.chooseDevice($0) })) {
+                        Text(L10n.text("output.follow")).tag("")
                         ForEach(model.devices.filter { !$0.uid.isEmpty }, id: \.uid) { Text($0.name).tag($0.uid) }
                         if !model.selectedUID.isEmpty && !model.devices.contains(where: { $0.uid == model.selectedUID }) {
-                            Text("未连接的设备").tag(model.selectedUID)
+                            Text(L10n.text("output.offline")).tag(model.selectedUID)
                         }
                     }
                     HStack {
                         Text(deviceName).font(.headline)
                             .font(.callout).foregroundStyle(.secondary)
                         Spacer()
-                        Button("刷新设备") { model.refreshDevices() }
+                        Button(L10n.text("output.refresh")) { model.refreshDevices() }
                     }
                     let rates = (model.effectiveDevice?.rates ?? []).sorted().map {
                         ($0 / 1000).formatted(.number.precision(.fractionLength(0...3))) + " kHz"
                     }
-                    LabeledContent("设备报告的载波采样率", value: rates.isEmpty ? "未报告" : rates.joined(separator: "、"))
-                    Text("这些采样率仅表示设备可接收相应的 PCM 载波，不代表 DAC 支持 DoP。")
+                    LabeledContent(L10n.text("output.carriers"), value: rates.isEmpty ? L10n.text("output.unknown") : rates.joined(separator: L10n.text("common.listSeparator")))
+                    Text(L10n.text("output.carriers.help"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("PCM 输出") {
-                    Toggle("优先独占 USB DAC", isOn: Binding(get: { model.preferExclusivePCM },
+                Section(L10n.text("output.pcm")) {
+                    Toggle(L10n.text("output.exclusive"), isOn: Binding(get: { model.preferExclusivePCM },
                                                           set: { model.setPreferExclusivePCM($0) }))
-                    Text("适用于 FLAC、MP3 和 DSD 转 PCM。不能独占时尝试共享播放，实际模式见信号路径。")
+                    Text(L10n.text("output.exclusive.help"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Toggle("USB DAC 采样率跟随曲目", isOn: Binding(get: { model.matchUSBRate },
+                    Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate },
                                                                set: { model.setMatchUSBRate($0) }))
-                    Text("适用于 FLAC 和 MP3。切换采样率可能短暂影响使用同一设备的其他应用。")
+                    Text(L10n.text("output.match.help"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Toggle("DSD 转 PCM 时优先使用 176.4 kHz", isOn: Binding(get: { model.preferDSDPCMRate },
+                    Toggle(L10n.text("output.dsdRate"), isOn: Binding(get: { model.preferDSDPCMRate },
                                                                         set: { model.setPreferDSDPCMRate($0) }))
-                    Text("仅对 USB 输出生效。不能使用 176.4 kHz 时尝试 88.2 kHz，再回退到设备当前采样率。不影响 DoP。")
+                    Text(L10n.text("output.dsdRate.help"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("信号路径") {
-                    LabeledContent("当前信号", value: model.signal.isEmpty ? "暂无信号" : model.signal)
+                Section(L10n.text("signal.path")) {
+                    LabeledContent(L10n.text("signal.current"), value: model.signal.isEmpty ? L10n.text("signal.none") : model.signal)
                     if !model.signalDetail.isEmpty {
                         Text(model.signalDetail).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
-                Section("DAC 能力确认") {
-                    Picker("已确认的 DoP 上限", selection: Binding(get: { model.confirmedMultiplier }, set: { value in
+                Section(L10n.text("dop.capability")) {
+                    Picker(L10n.text("dop.limit"), selection: Binding(get: { model.confirmedMultiplier }, set: { value in
                         if value == 0 { model.confirmDoP(0) }
                         else if let device = model.effectiveDevice { pendingUID = device.uid; pending = value }
                     })) {
-                        Text("未确认 / PCM").tag(0)
+                        Text(L10n.text("dop.unknown")).tag(0)
                         ForEach([64, 128, 256, 512], id: \.self) { Text("DSD\($0, format: .number.grouping(.never))").tag($0) }
                     }.disabled(model.effectiveDevice == nil)
-                    Text("仅在 DAC 明确支持相应倍率的 DoP 输入时确认；原生 DSD 与 DoP 支持并不等同。")
+                    Text(L10n.text("dop.caution"))
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }.formStyle(.grouped)
         }
         .frame(width: 500, height: 525)
         .onAppear { model.refreshDevices() }
-        .alert("确认设备支持 DoP？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        .alert(L10n.text("dop.confirm"), isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { value in
-            Button("取消", role: .cancel) {}
-            Button("确认支持 DSD\(value)") {
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+            Button(L10n.text("dop.confirm.rate", "\(value)")) {
                 if model.effectiveDevice?.uid == pendingUID { model.confirmDoP(value) }
             }
         } message: { value in
-            Text("请查阅「\(deviceName)」的规格，确认其支持通过 DoP 接收 DSD\(value)。不支持的设备可能播放噪声；不确定时请选择 PCM。")
+            Text(L10n.text("dop.confirm.help", "\(deviceName)", "\(value)"))
         }
     }
 }

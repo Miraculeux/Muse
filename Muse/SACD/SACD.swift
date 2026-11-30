@@ -34,12 +34,12 @@ private enum SACDError: LocalizedError {
     case noHelper, invalidSource, changed, invalidTrack, decode, damaged
     var errorDescription: String? {
         switch self {
-        case .noHelper: return "The bundled SACD extraction helper is missing."
-        case .invalidSource: return "Select a local, regular SACD image file."
-        case .changed: return "The SACD image changed while it was being read."
-        case .invalidTrack: return "Invalid SACD area or track number."
-        case .decode: return "The SACD helper could not read this image or decode the selected track."
-        case .damaged: return "The extracted DSF is incomplete."
+        case .noHelper: return L10n.text("sacd.missing")
+        case .invalidSource: return L10n.text("sacd.invalid")
+        case .changed: return L10n.text("sacd.changed")
+        case .invalidTrack: return L10n.text("sacd.area")
+        case .decode: return L10n.text("sacd.decode")
+        case .damaged: return L10n.text("sacd.damaged")
         }
     }
 }

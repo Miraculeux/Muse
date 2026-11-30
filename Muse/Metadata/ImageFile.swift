@@ -173,7 +173,7 @@ struct ImageFile {
         }
         if let arr = any as? [Any] {
             let parts = arr.compactMap { stringValue(from: $0) }
-            return parts.joined(separator: ", ")
+            return parts.joined(separator: L10n.text("common.listSeparator"))
         }
         if let date = any as? Date {
             let fmt = ISO8601DateFormatter()
@@ -234,7 +234,7 @@ struct ImageFile {
         "ExposureBiasValue", "SubjectDistance",
         "Latitude", "Longitude", "Altitude",
         "DestLatitude", "DestLongitude",
-        "Speed", "Track", "ImgDirection",
+        "Speed", L10n.text("tracks.title"), "ImgDirection",
     ]
 
     private static func formatName(forUTI uti: String) -> String? {

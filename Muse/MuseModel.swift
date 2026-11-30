@@ -15,8 +15,8 @@ final class MuseModel: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var position = 0.0
     @Published private(set) var isDoP = false
-    @Published private(set) var signal = "未播放"
-    @Published private(set) var signalDetail = "尚未建立输出链路"
+    @Published private(set) var signal = L10n.text("status.idle")
+    @Published private(set) var signalDetail = L10n.text("status.noRoute")
     @Published private(set) var devices: [MuseDevice] = []
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
@@ -25,7 +25,7 @@ final class MuseModel: ObservableObject {
     @Published private(set) var preferExclusivePCM: Bool
     private var pcmLease: PCMExclusiveLease?
     private var exclusiveFile: ExclusiveFilePlayer?
-    private var accessNote = "共享输出"
+    private var accessNote = L10n.text("status.shared")
     private var matchingThisRoute = false
     private var rateNote: String?
     private var pcmDevice: MuseDevice?
@@ -74,7 +74,7 @@ final class MuseModel: ObservableObject {
             guard let item = n.object as? AVPlayerItem else { return }
             let message = (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
-                if self?.playingItem === item { self?.fail(message ?? "音频播放失败") }
+                if self?.playingItem === item { self?.fail(message ?? L10n.text("status.failedAudio")) }
             }
         }
         rescan()
@@ -86,7 +86,7 @@ final class MuseModel: ObservableObject {
     func addFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = true
-        panel.prompt = "加入音乐库"
+        panel.prompt = L10n.text("folder.addPrompt")
         guard panel.runModal() == .OK else { return }
         for url in panel.urls where !roots.contains(url.standardizedFileURL) { roots.append(url.standardizedFileURL) }
         saveRoots()
@@ -98,7 +98,7 @@ final class MuseModel: ObservableObject {
         let id = UUID(); scanID = id
         let roots = roots, directory = directory
         let cache = directory.appendingPathComponent("library-v1.json")
-        busy = "正在读取曲库…"
+        busy = L10n.text("scan.reading")
         scanTask = Task { [weak self] in
             let worker = Task.detached(priority: .utility) { [weak self] in
                 var previous: MusicLibrary.Index = [:]
@@ -106,12 +106,12 @@ final class MuseModel: ObservableObject {
                     do { previous = try JSONDecoder().decode(MusicLibrary.Index.self, from: Data(contentsOf: cache)) }
                     catch {
                         await MainActor.run { [weak self] in
-                            if self?.scanID == id { self?.notice = "曲库索引无法读取，将重新扫描：\(error.localizedDescription)" }
+                            if self?.scanID == id { self?.notice = L10n.text("scan.cacheError", "\(error.localizedDescription)") }
                         }
                     }
                 }
                 return try await MusicLibrary.scan(roots: roots, old: previous, directory: directory) { [weak self] count in
-                    Task { @MainActor in if self?.scanID == id { self?.busy = "已扫描 \(count) 个文件…" } }
+                    Task { @MainActor in if self?.scanID == id { self?.busy = L10n.text("scan.progress", "\(count)") } }
                 }
             }
             do {
@@ -127,11 +127,11 @@ final class MuseModel: ObservableObject {
                     self.current = saved.current.flatMap { byID[$0] }
                     self.upcoming = saved.upcoming.compactMap { byID[$0] }
                     self.history = saved.history.compactMap { byID[$0] }
-                    if self.current != nil { self.position = saved.seconds; self.signal = "已暂停" }
+                    if self.current != nil { self.position = saved.seconds; self.signal = L10n.text("status.paused") }
                 }
                 self.restoreOnScan = false
                 self.busy = nil
-                if let first = errors.first { self.notice = "\(errors.count) 项扫描提示：\(first)" }
+                if let first = errors.first { self.notice = L10n.text("scan.issues", "\(errors.count)", "\(first)") }
                 let serialized = try JSONEncoder().encode(result)
                 try serialized.write(to: cache, options: .atomic)
             } catch {
@@ -185,12 +185,12 @@ final class MuseModel: ObservableObject {
         }
     }
     private func configurePCMAccess(_ device: MuseDevice, sharedReason: String?) {
-        if let sharedReason { accessNote = "共享输出：\(sharedReason)"; return }
+        if let sharedReason { accessNote = L10n.text("status.sharedReason", "\(sharedReason)"); return }
         guard preferExclusivePCM, HAL.usb(device.id) else { return }
         do {
             pcmLease = try PCMExclusiveLease(device: device)
-            accessNote = "独占输出（Core Audio）"
-        } catch { accessNote = "共享输出：无法取得独占，\(error.localizedDescription)" }
+            accessNote = L10n.text("status.exclusive")
+        } catch { accessNote = L10n.text("status.exclusiveFailed", "\(error.localizedDescription)") }
     }
     private func deviceChanged() {
         refreshDevices()
@@ -198,7 +198,7 @@ final class MuseModel: ObservableObject {
         if effectiveDevice == nil {
             // Do not redirect any frames from the old exclusive stream.
             stopTransport(); playing = false; isDoP = false
-            signal = "输出已断开"; signalDetail = "选择可用输出后可继续播放"; notice = signalDetail
+            signal = L10n.text("status.disconnected"); signalDetail = L10n.text("status.chooseOutput"); notice = signalDetail
         } else { begin(song, at: position, pcmOnly: true) }
     }
     func play(_ songs: [Song], from song: Song) {
@@ -213,7 +213,7 @@ final class MuseModel: ObservableObject {
     func removeQueued(at offsets: IndexSet) { upcoming.remove(atOffsets: offsets); prepareNext() }
     func moveQueued(from source: IndexSet, to dest: Int) { upcoming.move(fromOffsets: source, toOffset: dest); prepareNext() }
     func next() {
-        guard !upcoming.isEmpty else { stopTransport(); current = nil; position = 0; signal = "未播放"; signalDetail = "播放队列已结束"; return }
+        guard !upcoming.isEmpty else { stopTransport(); current = nil; position = 0; signal = L10n.text("status.idle"); signalDetail = L10n.text("status.queueEnd"); return }
         if let current { history.append(current) }
         begin(upcoming.removeFirst())
     }
@@ -224,7 +224,7 @@ final class MuseModel: ObservableObject {
         begin(previous)
     }
     func toggle() {
-        if playing { updateClock(); stopTransport(); signal = "已暂停"; signalDetail = "继续播放时重新检查输出设备" }
+        if playing { updateClock(); stopTransport(); signal = L10n.text("status.paused"); signalDetail = L10n.text("status.resumeCheck") }
         else if let current { begin(current, at: position) }
         else if !upcoming.isEmpty { next() }
     }
@@ -241,7 +241,7 @@ final class MuseModel: ObservableObject {
         matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         exclusiveFile?.stop(); exclusiveFile = nil
-        pcmLease?.release(); pcmLease = nil; accessNote = "共享输出"
+        pcmLease?.release(); pcmLease = nil; accessNote = L10n.text("status.shared")
         playing = false; isDoP = false; routeUID = nil
     }
     func shutdown() {
@@ -255,22 +255,22 @@ final class MuseModel: ObservableObject {
     }
     private func pcmDetail(_ song: Song, _ device: MuseDevice?) -> String {
         let output = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
-        let rate = output.map { "\($0 / 1000) kHz" } ?? "采样率未知"
-        let path = "源文件 \(song.rate / 1000) kHz → PCM → \(device?.name ?? "未知设备")（\(rate)）\n\(accessNote)"
+        let rate = output.map { "\($0 / 1000) kHz" } ?? L10n.text("rate.unknown")
+        let path = L10n.text("signal.pcmPath", "\(song.rate / 1000)", "\(device?.name ?? L10n.text("output.unknownDevice"))", "\(rate)", "\(accessNote)")
         if let output, output == song.rate { return path }
-        let reason = rateNote ?? (matchingThisRoute ? "设备未保持源采样率" : "跟随设备当前设置")
+        let reason = rateNote ?? (matchingThisRoute ? L10n.text("rate.changed") : L10n.text("rate.current"))
         return path + "\n" + reason
     }
     private func fail(_ message: String) {
-        stopTransport(); signal = "播放失败"; signalDetail = message; notice = message
+        stopTransport(); signal = L10n.text("status.failed"); signalDetail = message; notice = message
     }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: String? = nil) {
         stopTransport()
         let token = generation
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
-        signal = "准备中"; signalDetail = song.sacd == nil ? "正在打开音频" : "正在读取 SACD 曲目…"
+        signal = L10n.text("status.preparing"); signalDetail = song.sacd == nil ? L10n.text("status.opening") : L10n.text("status.readSACD")
         refreshDevices()
-        guard let device = effectiveDevice else { fail("当前没有可用的目标输出设备"); return }
+        guard let device = effectiveDevice else { fail(L10n.text("output.unavailable")); return }
         routeUID = device.uid
         transportTask = Task { [weak self] in
             do {
@@ -284,7 +284,7 @@ final class MuseModel: ObservableObject {
                     self.pcmDevice = device
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
                     if self.matchingThisRoute {
-                        self.signalDetail = "正在匹配 USB 输出采样率…"
+                        self.signalDetail = L10n.text("rate.matching")
                         let note = try await PCMRateMatch.configure(device, rate: song.rate)
                         try Task.checkCancellation()
                         guard self.generation == token, self.effectiveDevice?.uid == device.uid else { return }
@@ -310,27 +310,27 @@ final class MuseModel: ObservableObject {
                     self.prepareNext(); player.play(); return
                 }
                 let label = song.rate > 0 ? "DSD\(Int((song.rate / 44100).rounded()))" : "DSD"
-                var reason = "设备的 DoP 能力未经确认，或已选择 PCM"
-                if pcmOnly { reason = "输出链路改变，已安全切换至 PCM" }
+                var reason = L10n.text("dop.pcmReason")
+                if pcmOnly { reason = L10n.text("dop.routeChanged") }
                 else if self.confirmedMultiplier > 0 {
                     do {
                         let session = try DoPSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
                         try session.start()
                         self.dop = session; self.isDoP = true; self.signal = "\(label) · DoP"
-                        self.signalDetail = "\(label) → DoP 载体 \(song.rate / 16000) kHz → \(device.name)（未读取 DAC 锁定状态）"
+                        self.signalDetail = L10n.text("signal.dop", "\(label)", "\(song.rate / 16000)", "\(device.name)")
                         return
                     } catch { reason = error.localizedDescription }
                 }
                 self.configurePCMAccess(device, sharedReason: sharedReason)
                 if self.preferDSDPCMRate, HAL.usb(device.id) {
-                    self.signalDetail = "正在选择 DSD 转 PCM 的输出采样率…"
+                    self.signalDetail = L10n.text("rate.choosing")
                     let failures = try await PCMRateMatch.preferDSDConversionRates { rate in
                         try await PCMRateMatch.configure(device, rate: rate)
                     }
                     try Task.checkCancellation()
                     guard self.generation == token else { return }
                     guard self.effectiveDevice?.uid == device.uid, HAL.uid(device.id) == device.uid else {
-                        throw MuseError.message("USB 输出已更改")
+                        throw MuseError.message(L10n.text("output.usbChanged"))
                     }
                     for message in failures { reason += "\n\(message)" }
                 }
@@ -339,12 +339,12 @@ final class MuseModel: ObservableObject {
                     if let message { self.fail(message) } else { self.next() }
                 }
                 self.streamed = stream; self.signal = "\(label) → PCM"
-                self.signalDetail = "\(label) → 双声道 PCM \(stream.sampleRate / 1000) kHz → \(device.name)\n\(self.accessNote)\n\(reason)"
+                self.signalDetail = L10n.text("signal.converted", "\(label)", "\(stream.sampleRate / 1000)", "\(device.name)", "\(self.accessNote)", "\(reason)")
             } catch {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.pcmLease != nil {
-                    self.begin(song, at: seconds, pcmOnly: song.isDSD, sharedReason: "独占启动失败：\(error.localizedDescription)")
-                } else { self.fail("\(self.accessNote)：\(error.localizedDescription)") }
+                    self.begin(song, at: seconds, pcmOnly: song.isDSD, sharedReason: L10n.text("exclusive.startFailed", "\(error.localizedDescription)"))
+                } else { self.fail(L10n.text("common.errorPair", "\(self.accessNote)", "\(error.localizedDescription)")) }
             }
         }
     }
@@ -373,7 +373,7 @@ final class MuseModel: ObservableObject {
     private func updateClock() {
         guard playing else { return }
         if let pcmLease, !pcmLease.held, let current {
-            begin(current, at: position, pcmOnly: current.isDSD, sharedReason: "设备不再授予独占权限")
+            begin(current, at: position, pcmOnly: current.isDSD, sharedReason: L10n.text("exclusive.lost"))
             return
         }
         if let exclusiveFile { position = exclusiveFile.position; return }
@@ -381,7 +381,7 @@ final class MuseModel: ObservableObject {
             if let failure = dop.failure {
                 let seconds = dop.position
                 if let song = current, effectiveDevice != nil {
-                    notice = "DoP 输出中断：\(failure)"
+                    notice = L10n.text("dop.interrupted", "\(failure)")
                     begin(song, at: seconds, pcmOnly: true)
                 } else { fail(failure) }
             } else if dop.finished { next() } else { position = dop.position }
@@ -393,7 +393,7 @@ final class MuseModel: ObservableObject {
                 if detail != signalDetail { signalDetail = detail }
             }
             if let item = playingItem, item.status == .failed {
-                fail(item.error?.localizedDescription ?? "无法解码此音频"); return
+                fail(item.error?.localizedDescription ?? L10n.text("audio.decodeFailed")); return
             }
             let t = native.currentTime().seconds
             if t.isFinite { position = t }

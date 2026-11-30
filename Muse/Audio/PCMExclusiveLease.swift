@@ -16,11 +16,11 @@ final class PCMExclusiveLease {
 
     init(owner: @escaping () -> pid_t?, setOwner: @escaping (pid_t) throws -> Void) throws {
         self.owner = owner; self.setOwner = setOwner
-        guard let pid = owner() else { throw MuseError.message("设备未报告独占能力") }
-        guard pid == -1 else { throw MuseError.message("设备已有独占会话") }
+        guard let pid = owner() else { throw MuseError.message(L10n.text("exclusive.unreported")) }
+        guard pid == -1 else { throw MuseError.message(L10n.text("exclusive.busy")) }
         try setOwner(getpid())
         acquired = true
-        guard held else { throw MuseError.message("驱动未确认独占权限") }
+        guard held else { throw MuseError.message(L10n.text("exclusive.unconfirmed")) }
     }
     func release() {
         guard held else { acquired = false; return }

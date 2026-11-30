@@ -18,8 +18,8 @@ enum DFFError: Error, LocalizedError {
     case truncated
     var errorDescription: String? {
         switch self {
-        case .notDFF:    return "File is not a valid DSDIFF (DFF) container"
-        case .truncated: return "DFF file is truncated"
+        case .notDFF:    return L10n.text("file.dffInvalid")
+        case .truncated: return L10n.text("file.dffShort")
         }
     }
 }

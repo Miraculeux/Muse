@@ -5,10 +5,10 @@ enum DoPError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .malformed(let s): return "Invalid DSD file: \(s)"
-        case .unsupported(let s): return "Unsupported DSD: \(s)"
-        case .unsafeRoute(let s): return "DoP unavailable: \(s)"
-        case .io(let s): return "DoP I/O: \(s)"
+        case .malformed(let s): return L10n.text("dsd.invalid", "\(s)")
+        case .unsupported(let s): return L10n.text("dsd.unsupported", "\(s)")
+        case .unsafeRoute(let s): return L10n.text("dop.unavailable", "\(s)")
+        case .io(let s): return L10n.text("dop.io", "\(s)")
         }
     }
 }
@@ -51,7 +51,7 @@ final class DSDSource {
     var duration: Double { Double(samples) / Double(sampleRate) }
 
     init(url: URL) throws {
-        guard url.isFileURL else { throw DoPError.unsupported("local files only") }
+        guard url.isFileURL else { throw DoPError.unsupported(L10n.text("dsd.localOnly")) }
         do {
             file = try FileHandle(forReadingFrom: url)
             length = try file.seekToEnd()
@@ -59,18 +59,18 @@ final class DSDSource {
         switch try read(0, 4).tag(0) {
         case "DSD ": try parseDSF()
         case "FRM8": try parseDFF()
-        default: throw DoPError.unsupported("not DSF or DSDIFF")
+        default: throw DoPError.unsupported(L10n.text("dsd.notContainer"))
         }
         guard [64,128,256,512].map({ 44100 * $0 }).contains(sampleRate) else {
-            throw DoPError.unsupported("sample rate \(sampleRate)")
+            throw DoPError.unsupported(L10n.text("dsd.rate", "\(sampleRate)"))
         }
     }
 
     private func read(_ pos: UInt64, _ count: Int) throws -> Data {
-        guard pos <= length, UInt64(count) <= length - pos else { throw DoPError.malformed("truncated chunk") }
+        guard pos <= length, UInt64(count) <= length - pos else { throw DoPError.malformed(L10n.text("dsd.shortChunk")) }
         do {
             try file.seek(toOffset: pos)
-            guard let d = try file.read(upToCount: count), d.count == count else { throw DoPError.io("short read") }
+            guard let d = try file.read(upToCount: count), d.count == count else { throw DoPError.io(L10n.text("dsd.shortRead")) }
             return d
         } catch { throw DoPError.io(error.localizedDescription) }
     }
@@ -79,12 +79,12 @@ final class DSDSource {
         let h = try read(0, 92)
         guard h.number(4,8,little:true) == 28, h.number(12,8,little:true) == length,
               h.tag(28) == "fmt ", h.number(32,8,little:true) == 52, h.tag(80) == "data"
-        else { throw DoPError.malformed("DSF chunk headers") }
+        else { throw DoPError.malformed(L10n.text("dsd.header")) }
         guard h.number(40,4,little:true) == 1, h.number(44,4,little:true) == 0,
               h.number(48,4,little:true) == 2, h.number(52,4,little:true) == 2
-        else { throw DoPError.unsupported("DSF version, encoding or channel layout") }
+        else { throw DoPError.unsupported(L10n.text("dsd.layout")) }
         let bits = h.number(60,4,little:true)
-        guard bits == 1 || bits == 8 else { throw DoPError.unsupported("DSF bit order") }
+        guard bits == 1 || bits == 8 else { throw DoPError.unsupported(L10n.text("dsd.bitOrder")) }
         lsb = bits == 1
         sampleRate = Int(h.number(56,4,little:true))
         samples = h.number(64,8,little:true)
@@ -93,7 +93,7 @@ final class DSDSource {
         let size = h.number(84,8,little:true)
         guard block == 4096, samples > 0, size >= 12, size - 12 <= length - payload,
               ((samples - 1) / UInt64(block * 8) + 1) * UInt64(block * 2) == size - 12
-        else { throw DoPError.malformed("DSF block count") }
+        else { throw DoPError.malformed(L10n.text("dsd.blocks")) }
     }
 
     private func parseDFF() throws {
@@ -103,9 +103,9 @@ final class DSDSource {
         func walk(_ start: UInt64, _ end: UInt64, _ properties: Bool) throws {
             var pos = start
             while pos < end {
-                guard end - pos >= 12 else { throw DoPError.malformed("short DFF header") }
+                guard end - pos >= 12 else { throw DoPError.malformed(L10n.text("dff.header")) }
                 let c = try read(pos,12), n = c.number(4,8), data = pos + 12
-                guard n <= end - data, n % 2 <= end - data - n else { throw DoPError.malformed("DFF chunk size") }
+                guard n <= end - data, n % 2 <= end - data - n else { throw DoPError.malformed(L10n.text("dff.chunkSize")) }
                 switch (properties,c.tag(0)) {
                 case (false,"PROP"):
                     guard !prop, n >= 4, try read(data,4).tag(0) == "SND " else { throw DoPError.malformed("PROP") }
@@ -115,19 +115,19 @@ final class DSDSource {
                     guard sampleRate == 0, n == 4 else { throw DoPError.malformed("FS") }
                     sampleRate = Int(try read(data,4).number(0,4))
                 case (true,"CHNL"):
-                    guard !stereo, n == 10 else { throw DoPError.unsupported("not stereo DFF") }
+                    guard !stereo, n == 10 else { throw DoPError.unsupported(L10n.text("dff.stereo")) }
                     let ch = try read(data,10)
                     guard ch.number(0,2) == 2, ["SLFT","MLFT"].contains(ch.tag(2)),
-                          ["SRGT","MRGT"].contains(ch.tag(6)) else { throw DoPError.unsupported("DFF channel order") }
+                          ["SRGT","MRGT"].contains(ch.tag(6)) else { throw DoPError.unsupported(L10n.text("dff.channels")) }
                     stereo = true
                 case (true,"CMPR"):
                     guard !raw, n >= 5 else { throw DoPError.malformed("CMPR") }
                     let codec = try read(data,4).tag(0)
-                    guard codec == "DSD " else { throw DoPError.unsupported("compression \(codec)") }
+                    guard codec == "DSD " else { throw DoPError.unsupported(L10n.text("dff.compression", "\(codec)")) }
                     raw = true
                 case (false,"DST "): throw DoPError.unsupported("DST")
                 case (false,"DSD "):
-                    guard payload == 0, n > 0, n % 2 == 0, n <= UInt64.max / 4 else { throw DoPError.malformed("DSD data") }
+                    guard payload == 0, n > 0, n % 2 == 0, n <= UInt64.max / 4 else { throw DoPError.malformed(L10n.text("dff.data")) }
                     payload = data
                     samples = n * 4
                 default: break
@@ -136,7 +136,7 @@ final class DSDSource {
             }
         }
         try walk(16,length,false)
-        guard prop, stereo, raw, sampleRate > 0, payload > 0 else { throw DoPError.malformed("missing DFF properties/data") }
+        guard prop, stereo, raw, sampleRate > 0, payload > 0 else { throw DoPError.malformed(L10n.text("dff.missing")) }
     }
 
     static private let reversed: [UInt8] = (0..<256).map { v in
@@ -144,7 +144,7 @@ final class DSDSource {
     }
 
     func seekFrame(_ seconds: Double) throws -> UInt64 {
-        guard seconds.isFinite else { throw DoPError.malformed("non-finite seek") }
+        guard seconds.isFinite else { throw DoPError.malformed(L10n.text("dsd.seek")) }
         if seconds >= duration { return frames }
         return UInt64(max(0, seconds) * carrier)
     }

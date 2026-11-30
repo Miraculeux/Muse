@@ -30,7 +30,7 @@ enum AudioOutputs {
                 }
             } else { rates = [] }
             return MuseDevice(id:id, uid:uid, name:name,
-                              detail:usb ? "USB output" : "System audio output", rates:rates)
+                              detail:usb ? L10n.text("output.usb") : L10n.text("output.system"), rates:rates)
         }.sorted { ($0.name,$0.uid) < ($1.name,$1.uid) }
     }
 
@@ -43,7 +43,7 @@ enum AudioOutputs {
     static func authorize(_ device: MuseDevice, rate: Double, confirmed: Int) throws {
         guard [64,128,256,512].contains(confirmed), carriers.contains(rate),
               rate <= Double(confirmed)*44100/16, device.rates.contains(rate), !device.uid.isEmpty else {
-            throw DoPError.unsafeRoute("carrier is not both advertised and explicitly confirmed for this DAC")
+            throw DoPError.unsafeRoute(L10n.text("dop.noCarrier"))
         }
     }
 }
@@ -122,11 +122,11 @@ enum HAL {
     static func set<T>(_ obj: UInt32, _ selector: UInt32, _ newValue: T) throws {
         var a = address(selector), v = newValue, writable: DarwinBoolean = false
         guard AudioObjectIsPropertySettable(obj,&a,&writable) == noErr, writable.boolValue else {
-            throw DoPError.unsafeRoute("HAL property \(selector) is not settable")
+            throw DoPError.unsafeRoute(L10n.text("dop.notSettable", "\(selector)"))
         }
         let status = withUnsafeMutableBytes(of:&v) {
             AudioObjectSetPropertyData(obj,&a,0,nil,UInt32($0.count),$0.baseAddress!)
         }
-        guard status == noErr else { throw DoPError.io("setting HAL property \(selector): \(status)") }
+        guard status == noErr else { throw DoPError.io(L10n.text("dop.setError", "\(selector)", "\(status)")) }
     }
 }

@@ -20,8 +20,8 @@ enum DSFError: Error, LocalizedError {
     case truncated
     var errorDescription: String? {
         switch self {
-        case .notDSF:     return "File is not a valid DSF container"
-        case .truncated:  return "DSF file is truncated"
+        case .notDSF:     return L10n.text("file.dsfInvalid")
+        case .truncated:  return L10n.text("file.dsfShort")
         }
     }
 }

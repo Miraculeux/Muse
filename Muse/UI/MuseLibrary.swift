@@ -4,15 +4,15 @@ import SwiftUI
 
 extension Song {
     var museTitle: String { title.isEmpty ? url.deletingPathExtension().lastPathComponent : title }
-    var museArtist: String { artist.isEmpty ? "未知艺术家" : artist }
-    var museAlbum: String { album.isEmpty ? "未知专辑" : album }
+    var museArtist: String { artist.isEmpty ? L10n.text("library.unknownArtist") : artist }
+    var museAlbum: String { album.isEmpty ? L10n.text("library.unknownAlbum") : album }
     var museAlbumArtist: String { albumArtist.isEmpty ? museArtist : albumArtist }
     var museFormat: String {
         var fields = [url.pathExtension.uppercased()]
         if rate.isFinite && rate > 0 {
             fields.append("\((rate / 1000).formatted(.number.precision(.fractionLength(0...3)))) kHz")
         }
-        if channels > 0 { fields.append("\(channels) 声道") }
+        if channels > 0 { fields.append(L10n.text("audio.channels", "\(channels)")) }
         return fields.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -51,8 +51,8 @@ struct MuseAlbum: Identifiable, Equatable {
             let order = $0.museTitle.localizedStandardCompare($1.museTitle)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
-        title = self.songs.first?.museAlbum ?? "未知专辑"
-        artist = self.songs.first?.museAlbumArtist ?? "未知艺术家"
+        title = self.songs.first?.museAlbum ?? L10n.text("library.unknownAlbum")
+        artist = self.songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist")
         cover = self.songs.lazy.compactMap(\.cover).first
         let stereo = ["stereo", "2ch", "立体声", "双声道"]
         areas = Set(songs.map { $0.area ?? "" }).sorted { a, b in

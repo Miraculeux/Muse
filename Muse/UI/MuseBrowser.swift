@@ -20,25 +20,25 @@ struct MuseTrackTable: View {
             HStack {
                 Button {
                     if let first = rows.first { model.play(rows, from: first) }
-                } label: { Label("播放全部", systemImage: "play.fill") }
+                } label: { Label(L10n.text("tracks.playAll"), systemImage: "play.fill") }
                 .buttonStyle(.borderedProminent)
                 Menu {
-                    Button("插播全部") { model.enqueue(rows, next: true) }
-                    Button("全部加入队尾") { model.enqueue(rows, next: false) }
-                } label: { Label("加入队列", systemImage: "text.badge.plus") }
+                    Button(L10n.text("tracks.nextAll")) { model.enqueue(rows, next: true) }
+                    Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
+                } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
                 .fixedSize()
                 Spacer()
-                Text("\(rows.count) 首曲目").font(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("tracks.count", "\(rows.count)")).font(.callout).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 18).padding(.vertical, 10)
             .disabled(rows.isEmpty)
             Divider()
             Table(rows, selection: $selection, sortOrder: $order) {
-                TableColumn("曲目", value: \.museTitle) { song in
+                TableColumn(L10n.text("tracks.title"), value: \.museTitle) { song in
                     HStack(spacing: 7) {
                         if currentID == song.id {
                             Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor)
-                                .accessibilityLabel("当前曲目")
+                                .accessibilityLabel(L10n.text("tracks.current"))
                         }
                         Text(song.museTitle).lineLimit(1)
                         if let area = song.area, !area.isEmpty {
@@ -46,25 +46,25 @@ struct MuseTrackTable: View {
                         }
                     }.help([song.museFormat, song.url.path].joined(separator: "\n"))
                 }.width(min: 140, ideal: 220)
-                TableColumn("艺术家", value: \.museArtist).width(min: 75, ideal: 140)
-                TableColumn("专辑", value: \.museAlbum).width(min: 75, ideal: 150)
-                TableColumn("碟", value: \.disc) { Text($0.disc > 0 ? "\($0.disc)" : "—") }
+                TableColumn(L10n.text("tracks.artist"), value: \.museArtist).width(min: 75, ideal: 140)
+                TableColumn(L10n.text("tracks.album"), value: \.museAlbum).width(min: 75, ideal: 150)
+                TableColumn(L10n.text("tracks.disc"), value: \.disc) { Text($0.disc > 0 ? "\($0.disc)" : "—") }
                     .width(32)
-                TableColumn("音轨", value: \.number) { Text($0.number > 0 ? "\($0.number)" : "—") }
+                TableColumn(L10n.text("tracks.number"), value: \.number) { Text($0.number > 0 ? "\($0.number)" : "—") }
                     .width(42)
-                TableColumn("时长", value: \.duration) { Text(museTime($0.duration)).monospacedDigit() }
+                TableColumn(L10n.text("tracks.duration"), value: \.duration) { Text(museTime($0.duration)).monospacedDigit() }
                     .width(58)
             }
             .contextMenu(forSelectionType: String.self) { ids in
                 let picked = rows.filter { ids.contains($0.id) }
                 if let first = picked.first {
-                    Button(picked.count == 1 ? "从此曲播放" : "播放所选曲目") {
+                    Button(picked.count == 1 ? L10n.text("tracks.playFrom") : L10n.text("tracks.playSelection")) {
                         model.play(picked.count == 1 ? rows : picked, from: first)
                     }
-                    Button("下一首播放") { model.enqueue(picked, next: true) }
-                    Button("加入队尾") { model.enqueue(picked, next: false) }
+                    Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
+                    Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
                     Divider()
-                    Button("在访达中显示") { museReveal(picked) }
+                    Button(L10n.text("finder.reveal")) { museReveal(picked) }
                 }
             } primaryAction: { ids in
                 if let first = rows.first(where: { ids.contains($0.id) }) {
@@ -93,7 +93,7 @@ struct MuseAlbumWall: View {
                     }
                     .buttonStyle(.plain)
                     .help("\(album.title) · \(album.artist)")
-                    .accessibilityLabel("\(album.title)，\(album.artist)")
+                    .accessibilityLabel(L10n.text("common.itemArtist", "\(album.title)", "\(album.artist)"))
                 }
             }.padding(20)
         }
@@ -116,18 +116,18 @@ struct MuseAlbumDetail: View {
             HStack(spacing: 18) {
                 MuseCover(url: album.cover).frame(width: 106)
                 VStack(alignment: .leading, spacing: 6) {
-                    Button(action: back) { Label("专辑墙", systemImage: "chevron.left") }
+                    Button(action: back) { Label(L10n.text("browser.albums"), systemImage: "chevron.left") }
                         .buttonStyle(.link)
                     Text(album.title).font(.title.bold()).lineLimit(2)
                     Text(album.artist).font(.headline).foregroundStyle(.secondary)
-                    Text("\(edition.count) 首曲目 · \(museTime(edition.reduce(0) { $0 + $1.duration }))")
+                    Text(L10n.text("album.countDuration", "\(edition.count)", "\(museTime(edition.reduce(0) { $0 + $1.duration }))"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
             .padding(20)
             if areas.count > 1 || !area.isEmpty {
-                Picker("音区", selection: Binding(get: { area }, set: { chosenArea = $0 })) {
+                Picker(L10n.text("album.area"), selection: Binding(get: { area }, set: { chosenArea = $0 })) {
                     ForEach(areas, id: \.self) { Text(museAreaName($0)).tag($0) }
                 }.pickerStyle(.segmented).fixedSize().padding(.horizontal, 20).padding(.bottom, 14)
             }
@@ -143,17 +143,17 @@ struct MuseAlbumDetail: View {
 
 private func museAreaName(_ value: String) -> String {
     switch value.lowercased() {
-    case "stereo", "2ch": return "立体声"
-    case "multichannel", "multi-channel", "multi", "mch": return "多声道"
-    case "": return "其他音轨"
+    case "stereo", "2ch": return L10n.text("album.stereo")
+    case "multichannel", "multi-channel", "multi", "mch": return L10n.text("album.multi")
+    case "": return L10n.text("album.other")
     default: return value
     }
 }
 
 struct MuseNoResults: View {
     var body: some View {
-        ContentUnavailableView("没有匹配的曲目", systemImage: "magnifyingglass",
-                               description: Text("试试其他曲名、艺术家或专辑名称。"))
+        ContentUnavailableView(L10n.text("search.empty"), systemImage: "magnifyingglass",
+                               description: Text(L10n.text("search.empty.help")))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

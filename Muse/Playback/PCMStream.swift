@@ -28,17 +28,17 @@ final class PCMStream {
     init(url: URL, device: MuseDevice, start: Double, volume: Double, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
-        guard let executable = Self.decoder else { throw MuseError.message("缺少随应用分发的 DSD 转换器 muse-decoder") }
+        guard let executable = Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
         var target = AudioDeviceID(device.id)
         let output = engine.outputNode
-        guard let unit = output.audioUnit else { throw MuseError.message("无法打开 PCM 输出") }
+        guard let unit = output.audioUnit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
         let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                           &target, UInt32(MemoryLayout.size(ofValue: target)))
-        guard status == noErr else { throw MuseError.message("无法使用指定设备（Core Audio \(status)）") }
+        guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
         sampleRate = output.outputFormat(forBus: 0).sampleRate
         guard (8_000...768_000).contains(sampleRate),
               let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)
-        else { throw MuseError.message("PCM 输出采样率不可用") }
+        else { throw MuseError.message(L10n.text("pcm.noRate")) }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         node.volume = Float(volume)
@@ -98,7 +98,7 @@ final class PCMStream {
                 process.waitUntilExit()
                 let message = await diagnostic.value
                 if process.terminationStatus != 0 || !leftover.isEmpty {
-                    throw MuseError.message("DSD 解码失败：\(message.isEmpty ? "输出不完整" : message)")
+                    throw MuseError.message(L10n.text("decoder.failed", "\(message.isEmpty ? L10n.text("decoder.incomplete") : message)"))
                 }
                 await self?.drained()
             } catch {

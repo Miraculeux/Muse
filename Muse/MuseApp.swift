@@ -19,6 +19,7 @@ struct MuseApp: App {
     var body: some Scene {
         Window("Muse", id: "library") {
             MuseWindow().environmentObject(model)
+                .environment(\.locale, L10n.locale)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.shutdown()
                 }
@@ -26,9 +27,28 @@ struct MuseApp: App {
         .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("添加音乐文件夹…") { model.addFolder() }.keyboardShortcut("o")
-                Button("重新扫描曲库") { model.rescan() }.keyboardShortcut("r")
+                Button(L10n.text("menu.add")) { model.addFolder() }.keyboardShortcut("o")
+                Button(L10n.text("menu.rescan")) { model.rescan() }.keyboardShortcut("r")
             }
+        }
+        Settings { LanguageSettings().environment(\.locale, L10n.locale) }
+    }
+
+    private struct LanguageSettings: View {
+        @AppStorage(LanguagePreference.key) private var preference = LanguagePreference.system.rawValue
+
+        var body: some View {
+            Form {
+                Picker(L10n.text("settings.language"), selection: Binding(get: { preference }, set: {
+                    guard let choice = LanguagePreference(rawValue: $0) else { return }
+                    choice.save(to: .standard)
+                })) {
+                    Text(L10n.text("settings.system")).tag(LanguagePreference.system.rawValue)
+                    Text(L10n.text("settings.english")).tag(LanguagePreference.english.rawValue)
+                    Text(L10n.text("settings.chinese")).tag(LanguagePreference.chinese.rawValue)
+                }
+                Text(L10n.text("settings.restart")).font(.callout).foregroundStyle(.secondary)
+            }.padding(20).frame(width: 420)
         }
     }
 }

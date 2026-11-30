@@ -25,7 +25,7 @@ enum PCMRateMatch {
                 .contains { HAL.includes($0, rate) }
         }, request: {
             guard HAL.uid(device.id) == device.uid, HAL.alive(device.id), HAL.usb(device.id) else {
-                throw MuseError.message("USB 输出已更改")
+                throw MuseError.message(L10n.text("output.usbChanged"))
             }
             try HAL.set(device.id, kAudioDevicePropertyNominalSampleRate, rate)
         }, wait: { try await Task.sleep(for: .milliseconds(50)) })
@@ -34,15 +34,15 @@ enum PCMRateMatch {
     @MainActor static func negotiate(rate: Double, current: () -> Double?, supports: () -> Bool,
                                      request: () throws -> Void, wait: () async throws -> Void) async throws -> String? {
         try Task.checkCancellation()
-        guard rate.isFinite, rate > 0 else { return "源文件采样率未知，使用设备当前设置" }
+        guard rate.isFinite, rate > 0 else { return L10n.text("rate.noSource") }
         if current() == rate { return nil }
-        guard supports() else { return "设备未报告支持目标采样率" }
+        guard supports() else { return L10n.text("rate.unsupported") }
         do { try request() }
-        catch { return "未能切换设备采样率：\(error.localizedDescription)" }
+        catch { return L10n.text("rate.switchFailed", "\(error.localizedDescription)") }
         for _ in 0..<20 {
             if current() == rate { return nil }
             try await wait()
         }
-        return current() == rate ? nil : "设备未在一秒内确认目标采样率"
+        return current() == rate ? nil : L10n.text("rate.timeout")
     }
 }

@@ -50,14 +50,14 @@ enum MusicLibrary {
         for root in roots {
             try Task.checkCancellation()
             guard fm.isReadableFile(atPath: root.path) else {
-                problems.append("\(root.lastPathComponent)：目录离线或不可读")
+                problems.append(L10n.text("scan.offline", "\(root.lastPathComponent)"))
                 index.merge(old.filter { $0.key.hasPrefix(root.path + "/") }) { existing, _ in existing }
                 continue
             }
             guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: keys,
                 options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
-                    problems.append("\(url.lastPathComponent)：\(error.localizedDescription)"); return true
-                }) else { throw MuseError.message("无法读取 \(root.path)") }
+                    problems.append(L10n.text("common.errorPair", "\(url.lastPathComponent)", "\(error.localizedDescription)")); return true
+                }) else { throw MuseError.message(L10n.text("scan.readFailed", "\(root.path)")) }
             while let file = walker.nextObject() as? URL {
                 try Task.checkCancellation()
                 let ext = file.pathExtension.lowercased()
@@ -72,7 +72,7 @@ enum MusicLibrary {
                         index[file.path] = Entry(modified: date, bytes: size, songs: songs)
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { problems.append("\(file.lastPathComponent)：\(error.localizedDescription)") }
+                catch { problems.append(L10n.text("common.errorPair", "\(file.lastPathComponent)", "\(error.localizedDescription)")) }
                 if index.count % 25 == 0 { progress(index.count) }
             }
         }
