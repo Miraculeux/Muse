@@ -74,6 +74,8 @@
 "player.next" = "Next";
 "player.progress" = "Playback position";
 "player.volume" = "Volume";
+"player.mute" = "Mute";
+"player.unmute" = "Unmute";
 "player.volume.hardware" = "Use the hardware volume control during DoP playback";
 "player.volume.help" = "Playback volume";
 "signal.none" = "No signal";
@@ -148,6 +150,7 @@
 "signal.converted" = "%1$@ → stereo PCM %2$@ kHz → %3$@\n%4$@\n%5$@";
 "exclusive.startFailed" = "Exclusive playback could not start: %1$@";
 "exclusive.lost" = "Exclusive access was lost";
+"exclusive.noRender" = "Exclusive output started but its playback clock did not advance";
 "dop.interrupted" = "DoP output interrupted: %1$@";
 "audio.decodeFailed" = "Could not decode this audio";
 "scan.offline" = "%1$@: folder is offline or unreadable";

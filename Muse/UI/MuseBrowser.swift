@@ -33,7 +33,7 @@ struct MuseTrackTable: View {
             .padding(.horizontal, 18).padding(.vertical, 10)
             .disabled(rows.isEmpty)
             Divider()
-            Table(rows, selection: $selection, sortOrder: $order) {
+            Table(of: Song.self, selection: $selection, sortOrder: $order) {
                 TableColumn(L10n.text("tracks.title"), value: \.museTitle) { song in
                     HStack(spacing: 7) {
                         if currentID == song.id {
@@ -54,19 +54,21 @@ struct MuseTrackTable: View {
                     .width(42)
                 TableColumn(L10n.text("tracks.duration"), value: \.duration) { Text(museTime($0.duration)).monospacedDigit() }
                     .width(58)
-            }
-            .contextMenu(forSelectionType: String.self) { ids in
-                let picked = rows.filter { ids.contains($0.id) }
-                if let first = picked.first {
-                    Button(picked.count == 1 ? L10n.text("tracks.playFrom") : L10n.text("tracks.playSelection")) {
-                        model.play(picked.count == 1 ? rows : picked, from: first)
+            } rows: {
+                ForEach(rows) { song in
+                    TableRow(song).contextMenu {
+                        let picked = selection.contains(song.id) ? rows.filter { selection.contains($0.id) } : [song]
+                        Button(picked.count == 1 ? L10n.text("tracks.playFrom") : L10n.text("tracks.playSelection")) {
+                            model.play(picked.count == 1 ? rows : picked, from: picked.first ?? song)
+                        }
+                        Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
+                        Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
+                        Divider()
+                        Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
                     }
-                    Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
-                    Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
-                    Divider()
-                    Button(L10n.text("seeker.open")) { museOpenInSeeker(first.url) }
                 }
-            } primaryAction: { ids in
+            }
+            .contextMenu(forSelectionType: String.self) { _ in EmptyView() } primaryAction: { ids in
                 if let first = rows.first(where: { ids.contains($0.id) }) {
                     model.play(rows, from: first)
                 }
@@ -78,22 +80,37 @@ struct MuseTrackTable: View {
 struct MuseAlbumWall: View {
     let albums: [MuseAlbum]
     let open: (String) -> Void
+    @FocusState private var focusedAlbum: String?
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 138, maximum: 215), spacing: 20)],
                       alignment: .leading, spacing: 22) {
                 ForEach(albums) { album in
-                    Button { open(album.id) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            MuseCover(url: album.cover).padding(.bottom, 4)
-                            Text(album.title).font(.headline).lineLimit(1)
-                            Text(album.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                        }.contentShape(Rectangle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        MuseCover(url: album.cover)
+                            .overlay {
+                                if focusedAlbum == album.id {
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .padding(.bottom, 4)
+                        Text(album.title).font(.headline).lineLimit(1)
+                        Text(album.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .buttonStyle(.plain)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { open(album.id) }
+                    .focusable()
+                    .focused($focusedAlbum, equals: album.id)
+                    .focusEffectDisabled()
+                    .onKeyPress(keys: [.return, .space]) { _ in open(album.id); return .handled }
                     .help("\(album.title) · \(album.artist)")
+                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L10n.text("common.itemArtist", "\(album.title)", "\(album.artist)"))
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { open(album.id) }
                 }
             }.padding(20)
         }

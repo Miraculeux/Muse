@@ -48,10 +48,15 @@ final class MuseModel: ObservableObject {
     private var nextRateRead = Date.distantPast
     @Published var volume: Double {
         didSet {
+            if volume == 0, oldValue > 0 { preferences.set(oldValue, forKey: "volumeBeforeMute") }
             preferences.set(volume, forKey: "volume")
             native?.volume = Float(volume); streamed?.node.volume = Float(volume)
             exclusiveFile?.node.volume = Float(volume)
         }
+    }
+    func toggleMute() {
+        guard !isDoP else { return }
+        volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
     }
     private let preferences: UserDefaults, directory: URL
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?
@@ -59,6 +64,9 @@ final class MuseModel: ObservableObject {
     private var generation = UUID(), scanID = UUID()
     private var native: AVQueuePlayer?, dop: DoPSession?, streamed: PCMStream?
     private var prepared: (song: Song, item: AVPlayerItem)?
+    private var headTask: Task<Void, Never>?
+    private var headSongID: String?
+    private var nextHead: PCMHead?
     private var playingItem: AVPlayerItem?
     private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
@@ -212,6 +220,7 @@ final class MuseModel: ObservableObject {
     private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) {
         if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return }
         guard preferExclusivePCM, HAL.usb(device.id) else { return }
+        if pcmLease?.held == true { accessNote = .key("status.exclusive"); return }
         do {
             pcmLease = try PCMExclusiveLease(device: device)
             accessNote = .key("status.exclusive")
@@ -304,7 +313,8 @@ final class MuseModel: ObservableObject {
         if scrub.resume, position < current.duration { begin(current, at: position, pcmOnly: forcePCM) }
     }
 
-    private func stopTransport() {
+    private func stopTransport(keepPCMLease: Bool = false) {
+        cancelHead()
         nativeScrubID = nil
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
@@ -312,7 +322,8 @@ final class MuseModel: ObservableObject {
         matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         exclusiveFile?.stop(); exclusiveFile = nil
-        pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared")
+        if !keepPCMLease { pcmLease?.release(); pcmLease = nil }
+        accessNote = .key("status.shared")
         playing = false; isDoP = false; routeUID = nil
     }
     func shutdown() {
@@ -337,12 +348,19 @@ final class MuseModel: ObservableObject {
         stopTransport(); signalMessage = .key("status.failed"); detailMessage = message; noticeMessage = message
     }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
-        stopTransport()
+        let head = seconds == 0 && headSongID == song.id ? nextHead : nil
+        let previousDevice = pcmDevice
+        let samePCMRoute = !song.isDSD && exclusiveFile != nil && preferExclusivePCM && sharedReason == nil
+            && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
+        stopTransport(keepPCMLease: samePCMRoute)
         let token = generation
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
         signalMessage = .key("status.preparing"); detailMessage = .key(song.sacd == nil ? "status.opening" : "status.readSACD")
         refreshDevices()
         guard let device = effectiveDevice else { fail(.key("output.unavailable")); return }
+        if samePCMRoute, previousDevice?.id != device.id || previousDevice?.uid != device.uid {
+            pcmLease?.release(); pcmLease = nil
+        }
         routeUID = device.uid
         transportTask = Task { [weak self] in
             do {
@@ -369,6 +387,7 @@ final class MuseModel: ObservableObject {
                         }
                         self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
                         self.detailMessage = self.pcmDetail(song, device)
+                        self.prepareNext()
                         return
                     }
                     let item = AVPlayerItem(url: url), player = AVQueuePlayer()
@@ -406,13 +425,14 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume) { [weak self] message in
+                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, head: head) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(.literal(message)) } else { self.next() }
                 }
                 self.streamed = stream; self.signalMessage = .literal("\(label) → PCM")
                 self.detailMessage = .key("signal.converted", .literal(label), .literal("\(stream.sampleRate / 1000)"),
                                           .literal(device.name), self.accessNote, reason)
+                self.prepareNext()
             } catch {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 if self.pcmLease != nil {
@@ -421,7 +441,38 @@ final class MuseModel: ObservableObject {
             }
         }
     }
+    private func cancelHead() {
+        headTask?.cancel(); headTask = nil; headSongID = nil; nextHead = nil
+    }
+
+    private func preparePCMHead() {
+        guard playing, !isDoP, streamed != nil || exclusiveFile != nil || native != nil,
+              let song = upcoming.first, song.isDSD,
+              confirmedMultiplier == 0 || forcePCM else { cancelHead(); return }
+        guard headSongID != song.id else { return }
+        cancelHead()
+        guard let device = effectiveDevice, let executable = PCMStream.decoder else { return }
+        let predicted = streamed?.sampleRate ?? (preferDSDPCMRate && HAL.usb(device.id) ? 176400 :
+            HAL.value(device.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) ?? 0)
+        guard (8000...768000).contains(predicted) else { return }
+        let rate = Int(predicted.rounded())
+        headSongID = song.id
+        headTask = Task(priority: .utility) { [weak self] in
+            do {
+                let url: URL
+                if let track = song.sacd { url = try await SACD.materialize(track, from: song.url) }
+                else { url = song.url }
+                let head = try await PCMHead.decode(url, rate: rate, executable: executable)
+                try Task.checkCancellation()
+                if self?.headSongID == song.id { self?.nextHead = head }
+            } catch {
+                if !Task.isCancelled { NSLog("Muse: next-track PCM preparation failed: %@", error.localizedDescription) }
+            }
+        }
+    }
+
     private func prepareNext() {
+        preparePCMHead()
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
         if let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
@@ -449,7 +500,17 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return
         }
-        if let exclusiveFile { position = exclusiveFile.position; return }
+        if let exclusiveFile {
+            position = exclusiveFile.position
+            if exclusiveFile.startTimedOut(at: position), let current {
+                guard let device = effectiveDevice, device.uid == routeUID else {
+                    fail(.key("output.usbChanged")); return
+                }
+                NSLog("Muse: exclusive PCM render clock did not advance on %@; retrying shared", device.name)
+                begin(current, at: position, sharedReason: .key("exclusive.noRender"))
+            }
+            return
+        }
         if let dop {
             if let failure = dop.failure {
                 let seconds = dop.position

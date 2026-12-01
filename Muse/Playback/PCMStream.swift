@@ -2,6 +2,65 @@ import AVFAudio
 import AudioToolbox
 import Foundation
 
+struct PCMHead {
+    static let seconds = 5
+    let url: URL
+    let rate: Int
+    let data: Data
+    let modified: Date
+    let size: Int
+
+    func matches(_ source: URL, rate outputRate: Int) -> Bool {
+        guard source == url, outputRate == rate,
+              let v = try? source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return false }
+        return v.fileSize == size && v.contentModificationDate == modified
+    }
+
+    static func arguments(_ url: URL, rate: Int, start: Double = 0, skipFrames: Int = 0, headOnly: Bool = false) -> [String] {
+        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", url.path,
+                    "-map", "0:a:0", "-vn"]
+        if start > 0 { args += ["-ss", String(start)] }
+        // Trim after resampling. The cached head and the live tail meet at an exact output frame.
+        let format = "aformat=sample_fmts=flt:sample_rates=\(rate):channel_layouts=stereo"
+        args += ["-af", skipFrames == 0 ? format : "\(format),atrim=start_sample=\(skipFrames)"]
+        if headOnly { args += ["-t", String(seconds)] }
+        return args + ["-ac", "2", "-ar", String(rate), "-f", "f32le", "pipe:1"]
+    }
+
+    // Called on the lookahead worker. Never open an audio output for speculative decoding.
+    static func decode(_ url: URL, rate: Int, executable: URL) async throws -> Self {
+        let v = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        guard let modified = v.contentModificationDate, let size = v.fileSize, (8000...768000).contains(rate)
+        else { throw MuseError.message(L10n.text("pcm.noRate")) }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments(url, rate: rate, headOnly: true)
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try Task.checkCancellation()
+        try process.run()
+        return try await withTaskCancellationHandler {
+            defer {
+                try? pipe.fileHandleForReading.close()
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+            }
+            var data = Data()
+            while true {
+                try Task.checkCancellation()
+                guard let chunk = try pipe.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty else { break }
+                data.append(chunk)
+                guard data.count <= rate * seconds * 8 else { throw MuseError.message(L10n.text("decoder.incomplete")) }
+            }
+            process.waitUntilExit()
+            try Task.checkCancellation()
+            guard process.terminationStatus == 0, !data.isEmpty, data.count.isMultiple(of: 8)
+            else { throw MuseError.message(L10n.text("decoder.incomplete")) }
+            return Self(url: url, rate: rate, data: data, modified: modified, size: size)
+        } onCancel: { if process.isRunning { process.terminate() } }
+    }
+}
+
 /// Only decoded floating-point audio enters this graph. DoP never uses it.
 @MainActor
 final class PCMStream {
@@ -11,6 +70,7 @@ final class PCMStream {
     private var reader: Task<Void, Never>?
     private var active = true
     private var pending = 0
+    private var primedFrames = 0
     private var eof = false
     private var onEnd: ((String?) -> Void)?
     private let startTime: Double
@@ -25,7 +85,7 @@ final class PCMStream {
         Bundle.main.url(forAuxiliaryExecutable: "muse-decoder")
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
-    init(url: URL, device: MuseDevice, start: Double, volume: Double, onEnd: @escaping (String?) -> Void) throws {
+    init(url: URL, device: MuseDevice, start: Double, volume: Double, head: PCMHead? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
         guard let executable = Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
@@ -44,9 +104,9 @@ final class PCMStream {
         node.volume = Float(volume)
         process.executableURL = executable
         // Output-side seek remains sample-accurate on inputs without a seek index.
-        process.arguments = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
-                             "-i", url.path, "-ss", String(start), "-map", "0:a:0", "-vn",
-                             "-ac", "2", "-ar", String(Int(sampleRate.rounded())), "-f", "f32le", "pipe:1"]
+        let rate = Int(sampleRate.rounded())
+        let prefix = start == 0 && head?.matches(url, rate: rate) == true ? head?.data : nil
+        process.arguments = PCMHead.arguments(url, rate: rate, start: start, skipFrames: (prefix?.count ?? 0) / 8)
         let pipe = Pipe(), errors = Pipe()
         process.standardOutput = pipe
         process.standardError = errors
@@ -67,18 +127,25 @@ final class PCMStream {
             throw error
         }
         // Size by playback time, not pipe packet size, including at high DAC rates.
-        let blockBytes = Int(sampleRate / 20) * 8
+        let blockFrames = (rate + 3) / 4
+        let blockBytes = blockFrames * 8
         let process = self.process
         let permits = AsyncStream<Void>.makeStream()
-        for _ in 0..<12 { permits.continuation.yield(()) }
+        for _ in 0..<(PCMHead.seconds * 4 + 2) { permits.continuation.yield(()) }
         reader = Task.detached(priority: .userInitiated) { [weak self] in
             let input = pipe.fileHandleForReading
             var available = permits.stream.makeAsyncIterator()
             defer { permits.continuation.finish(); try? input.close() }
             var leftover = Data()
+            var prefixOffset = 0
             do {
                 var atEnd = false
                 while !Task.isCancelled && !atEnd {
+                    if let prefix, prefixOffset < prefix.count {
+                        let end = min(prefixOffset + blockBytes, prefix.count)
+                        leftover.append(prefix[prefixOffset..<end])
+                        prefixOffset = end
+                    }
                     while leftover.count < blockBytes && !Task.isCancelled {
                         guard let chunk = try input.read(upToCount: blockBytes - leftover.count), !chunk.isEmpty else {
                             atEnd = true; break
@@ -123,7 +190,10 @@ final class PCMStream {
                 if self.pending == 0 && self.eof { self.end(nil) }
             }
         }
-        if pending >= 6 && !node.isPlaying { node.play() }
+        if !node.isPlaying {
+            primedFrames += Int(buffer.frameLength)
+            if primedFrames >= Int(sampleRate.rounded()) * PCMHead.seconds { node.play() }
+        }
     }
     private func drained() {
         eof = true

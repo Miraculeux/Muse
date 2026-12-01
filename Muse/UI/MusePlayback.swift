@@ -35,7 +35,12 @@ struct MusePlayer: View {
             MuseTimeline(model: model, clock: model.playbackClock)
                 .id(model.current?.id).frame(minWidth: 105)
             HStack(spacing: 5) {
-                Image(systemName: model.isDoP ? "lock.fill" : "speaker.wave.2")
+                Button(action: model.toggleMute) {
+                    Image(systemName: model.isDoP ? "lock.fill" : (model.volume == 0 ? "speaker.slash" : "speaker.wave.2"))
+                        .frame(width: 20, height: 22).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
+                    .help(model.isDoP ? L10n.text("player.volume.hardware") : L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
                 Slider(value: $model.volume, in: 0...1).frame(width: 74).accessibilityLabel(L10n.text("player.volume"))
             }.foregroundStyle(.secondary).disabled(model.isDoP)
                 .help(model.isDoP ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))

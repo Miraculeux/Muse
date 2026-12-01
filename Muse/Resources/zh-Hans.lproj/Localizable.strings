@@ -74,6 +74,8 @@
 "player.next" = "下一首";
 "player.progress" = "播放进度";
 "player.volume" = "音量";
+"player.mute" = "静音";
+"player.unmute" = "取消静音";
 "player.volume.hardware" = "DoP 直通时请使用硬件调节音量";
 "player.volume.help" = "播放音量";
 "signal.none" = "暂无信号";
@@ -148,6 +150,7 @@
 "signal.converted" = "%1$@ → 双声道 PCM %2$@ kHz → %3$@\n%4$@\n%5$@";
 "exclusive.startFailed" = "独占启动失败：%1$@";
 "exclusive.lost" = "设备不再授予独占权限";
+"exclusive.noRender" = "独占输出启动后播放时钟未前进";
 "dop.interrupted" = "DoP 输出中断：%1$@";
 "audio.decodeFailed" = "无法解码此音频";
 "scan.offline" = "%1$@：目录离线或不可读";

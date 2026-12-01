@@ -2,6 +2,35 @@ import XCTest
 @testable import Muse
 
 final class DecoderTests: XCTestCase {
+    func testPredecodedDSDHeadJoinsLiveTailWithoutDroppingOrRepeatingSamples() async throws {
+        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
+        let rate = 48000, blocks = 460 // Just over five seconds of stereo DSD64.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dsf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var dsf = Data()
+        func le<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { dsf.append(contentsOf: $0) } }
+        dsf.append(Data("DSD ".utf8)); le(UInt64(28)); le(UInt64(92 + blocks * 8192)); le(UInt64(0))
+        dsf.append(Data("fmt ".utf8)); le(UInt64(52)); le(UInt32(1)); le(UInt32(0)); le(UInt32(2)); le(UInt32(2))
+        le(UInt32(2822400)); le(UInt32(1)); le(UInt64(blocks * 32768)); le(UInt32(4096)); le(UInt32(0))
+        dsf.append(Data("data".utf8)); le(UInt64(12 + blocks * 8192))
+        for i in 0..<blocks { dsf.append(Data(repeating: UInt8(truncatingIfNeeded: i), count: 8192)) }
+        try dsf.write(to: url)
+        func output(skip: Int) throws -> Data {
+            let p = Process(), pipe = Pipe()
+            p.executableURL = decoder; p.arguments = PCMHead.arguments(url, rate: rate, skipFrames: skip)
+            p.standardOutput = pipe; try p.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit(); XCTAssertEqual(p.terminationStatus, 0)
+            return data
+        }
+        let head = try await PCMHead.decode(url, rate: rate, executable: decoder)
+        XCTAssertEqual(head.data.count, 5 * rate * 8)
+        XCTAssertFalse(head.matches(url, rate: 44100))
+        let tail = try output(skip: head.data.count / 8)
+        XCTAssertFalse(tail.isEmpty)
+        XCTAssertTrue(try (head.data + tail) == output(skip: 0))
+    }
+
     // Generate a 1-bit pulse-density representation of a 1 kHz sine, with independent
     // DSF channel blocks. Verify the signal rather than merely checking decoder exit status.
     func testBundledDecoderDSD64Through512() throws {

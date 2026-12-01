@@ -1,11 +1,27 @@
 import AVFAudio
 import AudioToolbox
 
+struct ExclusiveRenderStart {
+    private let deadline: ContinuousClock.Instant
+    private var first: Double?
+    private var confirmed = false
+
+    init(now: ContinuousClock.Instant = .now) { deadline = now.advanced(by: .seconds(2)) }
+
+    mutating func timedOut(position: Double, now: ContinuousClock.Instant = .now) -> Bool {
+        if let first, position > first { confirmed = true }
+        if first == nil { first = position }
+        return !confirmed && now >= deadline
+    }
+}
+
 /// Render in the process owning HogMode rather than relying on a media service.
 @MainActor final class ExclusiveFilePlayer {
     let engine = AVAudioEngine(), node = AVAudioPlayerNode()
     let file: AVAudioFile
     let offset: Double
+    private var renderStart = ExclusiveRenderStart()
+    func startTimedOut(at position: Double) -> Bool { renderStart.timedOut(position: position) }
     var position: Double {
         guard let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render),
               time.sampleRate > 0 else { return offset }
@@ -31,6 +47,7 @@ import AudioToolbox
         } else { throw MuseError.message(L10n.text("exclusive.seekFailed")) }
         node.volume = Float(volume)
         try engine.start(); node.play()
+        renderStart = ExclusiveRenderStart()
     }
     func stop() { node.stop(); engine.stop() }
 }

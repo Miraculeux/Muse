@@ -2,6 +2,19 @@ import XCTest
 @testable import Muse
 
 final class PCMExclusiveLeaseTests: XCTestCase {
+    func testFreshTrackMustActuallyAdvanceAfterExclusiveStart() {
+        let now = ContinuousClock.now
+        var old = ExclusiveRenderStart(now: now)
+        XCTAssertFalse(old.timedOut(position: 0, now: now))
+        XCTAssertFalse(old.timedOut(position: 0.1, now: now.advanced(by: .milliseconds(200))))
+        XCTAssertFalse(old.timedOut(position: 3, now: now.advanced(by: .seconds(3))))
+
+        var next = ExclusiveRenderStart(now: now)
+        XCTAssertFalse(next.timedOut(position: 41, now: now))
+        XCTAssertFalse(next.timedOut(position: 41, now: now.advanced(by: .milliseconds(1999))))
+        XCTAssertTrue(next.timedOut(position: 41, now: now.advanced(by: .seconds(2))))
+    }
+
     @MainActor func testExclusiveDefaultsOnAndRemembersOptOut() throws {
         let suite = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))

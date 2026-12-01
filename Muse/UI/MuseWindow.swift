@@ -168,7 +168,6 @@ struct MuseWindow: View {
                             .buttonStyle(.plain).accessibilityLabel(L10n.text("search.clear"))
                     }
                 }.padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
                     .background { Button(L10n.text("search.title")) { searching = true }.keyboardShortcut("f").hidden() }
             }
             Button { model.rescan() } label: { Label(L10n.text("library.rescan"), systemImage: "arrow.clockwise") }
@@ -191,23 +190,32 @@ struct MuseWindow: View {
                     .buttonStyle(.borderedProminent).disabled(model.busy != nil)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if page == .albums || page == nil {
-            if let albumID, let album = albums.first(where: { $0.id == albumID }) {
-                MuseAlbumDetail(album: album, query: query, model: model, back: leaveAlbum, chosenArea: $chosenArea).id(albumID)
-            } else {
-                let matches = query.isEmpty ? albums : albums.filter { album in album.songs.contains { $0.museMatches(query) } }
-                if matches.isEmpty { MuseNoResults() }
-                else {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(L10n.text("browser.albums")).font(.largeTitle.bold())
-                        Spacer()
-                        Picker(L10n.text("album.sort"), selection: $albumSort) {
-                            ForEach(MuseAlbumSort.allCases, id: \.self) { sort in
-                                Text(L10n.text("album.sort.\(sort.rawValue)")).tag(sort)
-                            }
-                        }.pickerStyle(.menu).fixedSize()
-                        Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
-                    }.padding(.horizontal, 20).padding(.top, 16)
-                    MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
+            let detail = albumID.flatMap { id in albums.first { $0.id == id } }
+            let filter = detail == nil ? query : wallQuery
+            let matches = filter.isEmpty ? albums : albums.filter { album in album.songs.contains { $0.museMatches(filter) } }
+            ZStack {
+                VStack(spacing: 0) {
+                    if matches.isEmpty { MuseNoResults() }
+                    else {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(L10n.text("browser.albums")).font(.largeTitle.bold())
+                            Spacer()
+                            Picker(L10n.text("album.sort"), selection: $albumSort) {
+                                ForEach(MuseAlbumSort.allCases, id: \.self) { sort in
+                                    Text(L10n.text("album.sort.\(sort.rawValue)")).tag(sort)
+                                }
+                            }.pickerStyle(.menu).fixedSize()
+                            Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
+                        }.padding(.horizontal, 20).padding(.top, 16)
+                        MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
+                    }
+                }
+                .opacity(detail == nil ? 1 : 0)
+                .disabled(detail != nil)
+                .allowsHitTesting(detail == nil)
+                .accessibilityHidden(detail != nil)
+                if let detail {
+                    MuseAlbumDetail(album: detail, query: query, model: model, back: leaveAlbum, chosenArea: $chosenArea).id(detail.id)
                 }
             }
         } else if case .folder(let directory) = page {

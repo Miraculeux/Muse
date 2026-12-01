@@ -3,6 +3,23 @@ import AVFoundation
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testMuteRestoresVolumeAcrossRelaunchAndHonorsSliderChanges() {
+        let suite = UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false)
+        model.volume = 0.35
+        model.toggleMute()
+        XCTAssertEqual(model.volume, 0)
+        let restored = MuseModel(preferences: prefs, activate: false)
+        restored.toggleMute()
+        XCTAssertEqual(restored.volume, 0.35)
+        restored.volume = 0.18
+        restored.toggleMute()
+        restored.toggleMute()
+        XCTAssertEqual(restored.volume, 0.18)
+    }
+
     func song(_ n: Int) -> Song {
         Song(url: URL(fileURLWithPath: "/test/\(n).flac"), title: "\(n)", artist: "artist",
              album: "album", albumArtist: "artist", disc: 1, number: n,
