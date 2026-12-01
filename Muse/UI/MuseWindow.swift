@@ -1,12 +1,11 @@
 import SwiftUI
 
 private enum MusePage: Hashable {
-    case albums, tracks, folder(URL)
+    case albums, folder(URL)
 
     var title: String {
         switch self {
         case .albums: return L10n.text("browser.albums")
-        case .tracks: return L10n.text("browser.tracks")
         case .folder(let url): return url.lastPathComponent
         }
     }
@@ -133,7 +132,6 @@ struct MuseWindow: View {
             })) {
                 Section(L10n.text("browser.library")) {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
-                    Label(L10n.text("browser.tracks"), systemImage: "music.note.list").tag(MusePage.tracks)
                 }
                 Section(L10n.text("folder.section")) {
                     ForEach(folders) { root in
@@ -183,7 +181,7 @@ struct MuseWindow: View {
     }
 
     @ViewBuilder private var browser: some View {
-        if model.tracks.isEmpty && (page == .albums || page == .tracks || page == nil) {
+        if model.tracks.isEmpty && (page == .albums || page == nil) {
             ContentUnavailableView {
                 Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
@@ -212,10 +210,9 @@ struct MuseWindow: View {
                     MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
                 }
             }
-        } else {
+        } else if case .folder(let directory) = page {
             let rows = model.tracks.filter { song in
-                if case .folder(let directory) = page, !MuseFolder.contains(song, in: directory) { return false }
-                return query.isEmpty || song.museMatches(query)
+                MuseFolder.contains(song, in: directory) && (query.isEmpty || song.museMatches(query))
             }
             if rows.isEmpty && query.isEmpty {
                 ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",

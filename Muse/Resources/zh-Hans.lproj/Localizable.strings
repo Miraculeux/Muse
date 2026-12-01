@@ -6,7 +6,6 @@
 "menu.add" = "添加音乐文件夹…";
 "menu.rescan" = "重新扫描曲库";
 "browser.albums" = "专辑墙";
-"browser.tracks" = "全部曲目";
 "common.busy" = "正在处理…";
 "common.dismiss" = "关闭提示";
 "browser.library" = "资料库";

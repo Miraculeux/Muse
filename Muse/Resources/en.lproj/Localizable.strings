@@ -6,7 +6,6 @@
 "menu.add" = "Add Music Folder…";
 "menu.rescan" = "Rescan Library";
 "browser.albums" = "Albums";
-"browser.tracks" = "All Tracks";
 "common.busy" = "Working…";
 "common.dismiss" = "Dismiss notice";
 "browser.library" = "Library";
