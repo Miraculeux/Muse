@@ -22,6 +22,11 @@ struct MuseApp: App {
         Window("Muse", id: "library") {
             MuseWindow().environmentObject(model)
                 .environment(\.locale, locale)
+                .onAppear {
+                    if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                        model.connectMediaKeys()
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.shutdown()
                 }

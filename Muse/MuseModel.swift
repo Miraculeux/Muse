@@ -20,6 +20,7 @@ enum PlaybackMode: String, CaseIterable {
 @MainActor
 final class MusePlaybackClock: ObservableObject {
     @Published fileprivate(set) var seconds = 0.0
+    @Published fileprivate(set) var duration = 0.0
 }
 
 @MainActor
@@ -88,6 +89,7 @@ final class MuseModel: ObservableObject {
     private var playingItem: AVPlayerItem?
     private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
+    private var mediaKeys: MediaKeys?
     private var routeUID: String?, endObserver: NSObjectProtocol?, failedObserver: NSObjectProtocol?
     private var forcePCM = false
     private var restoreOnScan = true
@@ -109,7 +111,11 @@ final class MuseModel: ObservableObject {
         guard activate else { return }
         refreshDevices()
         monitor = OutputMonitor { [weak self] in Task { @MainActor in self?.deviceChanged() } }
-        tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.updateClock() }
+        tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            guard let self else { return }
+            self.updateClock()
+            self.mediaKeys?.update(self)
+        }
         let center = NotificationCenter.default
         endObserver = center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] n in
             guard let item = n.object as? AVPlayerItem else { return }
@@ -174,6 +180,7 @@ final class MuseModel: ObservableObject {
                    let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
                     let byID = Dictionary(self.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     self.current = saved.current.flatMap { byID[$0] }
+                    self.playbackClock.duration = self.current?.duration ?? 0
                     self.upcoming = saved.upcoming.compactMap { byID[$0] }
                     self.history = saved.history.compactMap { byID[$0] }
                     self.playlist = saved.playlist?.compactMap { byID[$0] } ??
@@ -347,15 +354,16 @@ final class MuseModel: ObservableObject {
     }
     func toggle() {
         if playing { updateClock(); stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
-        else if let current { begin(current, at: current.duration > 0 && position >= current.duration ? 0 : position) }
+        else if let current { begin(current, at: playbackClock.duration > 0 && position >= playbackClock.duration ? 0 : position) }
         else if !upcoming.isEmpty { next() }
     }
     func seek(_ seconds: Double) {
         guard let current, seconds.isFinite else { return }
-        let t = max(0, current.duration > 0 ? min(seconds, current.duration) : seconds)
-        if current.duration > 0, t == current.duration {
+        let duration = playbackClock.duration
+        let t = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        if duration > 0, t == duration {
             stopTransport(); position = t; signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
-        } else if playing, let native, let playingItem, native.currentItem === playingItem {
+        } else if playing, exclusiveFile != nil || (native != nil && playingItem != nil && native?.currentItem === playingItem) {
             finishScrub(beginScrub(), at: t)
         } else if playing { begin(current, at: t, pcmOnly: forcePCM) } else { position = t }
     }
@@ -367,6 +375,12 @@ final class MuseModel: ObservableObject {
     }
     func beginScrub() -> Scrub {
         let resume = playing
+        if resume, let exclusiveFile {
+            let id = UUID()
+            nativeScrubID = id
+            exclusiveFile.pauseForSeek()
+            return Scrub(token: generation, resume: true, nativeID: id)
+        }
         if resume, let native, let playingItem, native.currentItem === playingItem {
             let id = UUID()
             nativeScrubID = id
@@ -382,10 +396,34 @@ final class MuseModel: ObservableObject {
     func finishScrub(_ scrub: Scrub, at seconds: Double) {
         guard generation == scrub.token, let current, seconds.isFinite else { return }
         if let id = scrub.nativeID {
-            guard nativeScrubID == id, let native, let item = playingItem else { return }
-            let target = max(0, min(seconds, current.duration))
-            if target == current.duration { seek(target); return }
+            guard nativeScrubID == id else { return }
+            let duration = playbackClock.duration
+            let target = max(0, min(seconds, duration))
+            if target == duration { seek(target); return }
             position = target
+            if let file = exclusiveFile {
+                nativeScrubID = nil
+                do { try file.seek(target) } catch { fail(.literal(error.localizedDescription)) }
+                return
+            }
+            guard let native, let item = playingItem else { return }
+            if current.url.pathExtension.lowercased() == "flac", let device = pcmDevice {
+                // AVPlayerItem can take seconds to seek a local FLAC. Schedule from the
+                // decoded frame offset instead, keeping the existing device and access mode.
+                let token = generation
+                nativeScrubID = nil
+                playingItem = nil; prepared = nil; native.removeAllItems(); self.native = nil
+                do {
+                    let file = try ExclusiveFilePlayer(url: current.url, device: device, start: target, volume: volume) { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.trackFinished()
+                    }
+                    exclusiveFile = file
+                    playbackClock.duration = file.duration
+                    prepareNext()
+                } catch { fail(.literal(error.localizedDescription)) }
+                return
+            }
             item.seek(to: CMTime(seconds: target, preferredTimescale: 44100), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
                 Task { @MainActor in
                     guard let self, self.nativeScrubID == id, self.playingItem === item else { return }
@@ -398,7 +436,7 @@ final class MuseModel: ObservableObject {
             return
         }
         seek(seconds)
-        if scrub.resume, position < current.duration { begin(current, at: position, pcmOnly: forcePCM) }
+        if scrub.resume, position < playbackClock.duration { begin(current, at: position, pcmOnly: forcePCM) }
     }
 
     private func stopTransport(keepPCMLease: Bool = false) {
@@ -415,7 +453,12 @@ final class MuseModel: ObservableObject {
         accessNote = .key("status.shared")
         playing = false; isDoP = false; routeUID = nil
     }
+    func connectMediaKeys() {
+        if mediaKeys == nil { mediaKeys = MediaKeys(model: self) }
+    }
+
     func shutdown() {
+        mediaKeys?.stop(); mediaKeys = nil
         scanTask?.cancel()
         if !restoreOnScan || current != nil || !upcoming.isEmpty {
             let saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
@@ -443,6 +486,7 @@ final class MuseModel: ObservableObject {
             && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
         stopTransport(keepPCMLease: samePCMRoute)
         let token = generation
+        if current?.id != song.id { playbackClock.duration = song.duration }
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
         signalMessage = .key("status.preparing"); detailMessage = .key(song.sacd == nil ? "status.opening" : "status.readSACD")
         refreshDevices()
@@ -490,7 +534,7 @@ final class MuseModel: ObservableObject {
                         self.prepareNext()
                         return
                     }
-                    let item = AVPlayerItem(url: url), player = AVQueuePlayer()
+                    let item = Self.playbackItem(url), player = AVQueuePlayer()
                     player.audioOutputDeviceUniqueID = device.uid; player.volume = Float(self.volume)
                     player.insert(item, after: nil); self.native = player; self.playingItem = item
                     if seconds > 0 { await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 44100),
@@ -571,6 +615,10 @@ final class MuseModel: ObservableObject {
         }
     }
 
+    private static func playbackItem(_ url: URL) -> AVPlayerItem {
+        AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+    }
+
     private func prepareNext() {
         preparePCMHead()
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
@@ -578,7 +626,7 @@ final class MuseModel: ObservableObject {
         if let prepared { native.remove(prepared.item); self.prepared = nil }
         guard playbackMode != .repeatOne, let song = upcoming.first, !song.isDSD, !requiresIntegerOutput(song), let current,
               PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
-        let item = AVPlayerItem(url: song.url)
+        let item = Self.playbackItem(song.url)
         if native.canInsert(item, after: playingItem) {
             native.insert(item, after: playingItem); prepared = (song, item)
         }
@@ -588,6 +636,7 @@ final class MuseModel: ObservableObject {
         if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id {
             if let current { history.append(current) }
             current = upcoming.removeFirst(); self.prepared = nil
+            playbackClock.duration = prepared.song.duration
             playingItem = prepared.item; position = 0
             signalMessage = .literal("\(prepared.song.url.pathExtension.uppercased()) · PCM")
             detailMessage = pcmDetail(prepared.song, effectiveDevice)
@@ -612,7 +661,7 @@ final class MuseModel: ObservableObject {
                 guard let device = effectiveDevice, device.uid == routeUID else {
                     fail(.key("output.usbChanged")); return
                 }
-                NSLog("Muse: exclusive PCM render clock did not advance on %@; retrying shared", device.name)
+                NSLog("Muse: file render clock did not advance on %@; retrying shared player", device.name)
                 begin(current, at: position, sharedReason: .key("exclusive.noRender"))
             }
             return
@@ -635,7 +684,12 @@ final class MuseModel: ObservableObject {
             if let item = playingItem, item.status == .failed {
                 fail(item.error.map { .literal($0.localizedDescription) } ?? .key("audio.decodeFailed")); return
             }
-            let t = native.currentTime().seconds
+            guard let item = playingItem, native.currentItem === item else { return }
+            let duration = item.duration.seconds
+            if duration.isFinite, duration > 0, duration != playbackClock.duration {
+                playbackClock.duration = duration
+            }
+            let t = item.currentTime().seconds
             if t.isFinite { position = t }
             prepareNext()
         }

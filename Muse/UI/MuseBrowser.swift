@@ -137,18 +137,32 @@ struct MuseCoverWall<Item: Identifiable>: View {
                       alignment: .leading, spacing: 22) {
                 ForEach(items) { item in
                     let name = item[keyPath: title], detail = subtitle(item)
+                    let selected = selectedID == item.id
                     VStack(alignment: .leading, spacing: 4) {
                         MuseCover(url: item[keyPath: cover])
-                            .overlay {
-                                if selectedID == item.id {
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .strokeBorder(focused ? Color.accentColor : Color.secondary, lineWidth: 1)
+                            .overlay(alignment: .topTrailing) {
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 20, height: 20)
+                                        .background(.black.opacity(0.82), in: Circle())
+                                        .overlay { Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1) }
+                                        .padding(6)
+                                        .accessibilityHidden(true)
                                         .allowsHitTesting(false)
                                 }
                             }
                             .padding(.bottom, 4)
                         Text(name).font(.headline).lineLimit(1)
                         Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill((focused ? Color.accentColor : Color.secondary).opacity(0.18))
+                                .padding(-5)
+                        }
                     }
                     .contentShape(Rectangle())
                     .overlay {
@@ -163,7 +177,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L10n.text("common.itemArtist", "\(name)", "\(detail)"))
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAddTraits(selectedID == item.id ? .isSelected : [])
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityAction { open(item) }
                     .id(item.id)
                 }

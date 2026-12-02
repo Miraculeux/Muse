@@ -104,7 +104,7 @@ private struct MuseTimeline: View {
     @State private var scrub: MuseModel.Scrub?
 
     var body: some View {
-        let duration = model.current?.duration ?? 0
+        let duration = model.current == nil ? 0 : clock.duration
         let canSeek = duration.isFinite && duration > 0
         let end = canSeek ? duration : 1
         let position = min(end, max(0, draft ?? clock.seconds))
@@ -153,9 +153,9 @@ private struct MuseTimeline: View {
             }
             .disabled(!canSeek)
             HStack {
-                Text(museTime(position))
+                Text(museTime(canSeek && position == end ? ceil(end) : position))
                 Spacer()
-                Text(canSeek ? museTime(duration) : "—")
+                Text(canSeek ? museTime(ceil(duration)) : "—")
             }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }
     }

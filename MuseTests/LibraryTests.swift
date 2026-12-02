@@ -75,6 +75,26 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(model.playing)
     }
 
+    @MainActor func testMediaKeysRespectPausedStateAndQueueOrder() {
+        let model = MuseModel(preferences: UserDefaults(suiteName: UUID().uuidString)!, activate: false)
+        defer { model.shutdown() }
+        XCTAssertEqual(MediaKeyAction.toggle.perform(on: model), .noSuchContent)
+        let songs = (1...3).map(song)
+        model.enqueue(songs, next: false)
+        XCTAssertEqual(MediaKeyAction.pause.perform(on: model), .success)
+        XCTAssertNil(model.current)
+        XCTAssertEqual(MediaKeyAction.play.perform(on: model), .success)
+        XCTAssertEqual(model.current, songs[0])
+        XCTAssertEqual(MediaKeyAction.next.perform(on: model), .success)
+        XCTAssertEqual(model.current, songs[1])
+        XCTAssertEqual(MediaKeyAction.previous.perform(on: model), .success)
+        XCTAssertEqual(model.current, songs[0])
+        XCTAssertEqual(MediaKeyAction.pause.perform(on: model), .success)
+        XCTAssertEqual(MediaKeyAction.pause.perform(on: model), .success)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.upcoming, Array(songs.dropFirst()))
+    }
+
     @MainActor func testQueueSnapshotAndNonInterruptingEdits() {
         let prefs = UserDefaults(suiteName: UUID().uuidString)!
         let model = MuseModel(preferences: prefs, activate: false)
@@ -117,9 +137,12 @@ final class LibraryTests: XCTestCase {
         if let path = ProcessInfo.processInfo.environment["MUSE_SEEK_TEST_FILE"] {
             url = URL(fileURLWithPath: path)
         } else {
-            url = tmp.appendingPathComponent("seek.caf")
+            url = tmp.appendingPathComponent("seek.flac")
             let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let file = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 24
+            ])
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
             buffer.frameLength = 44100
             for _ in 0..<12 { try file.write(from: buffer) }
@@ -127,7 +150,7 @@ final class LibraryTests: XCTestCase {
         let file = try AVAudioFile(forReading: url)
         let duration = Double(file.length) / file.processingFormat.sampleRate
         let first = Song(url: url, title: "Seek", artist: "", album: "", albumArtist: "", disc: 1, number: 1,
-                         duration: duration, rate: file.processingFormat.sampleRate, channels: 2, cover: nil, sacd: nil)
+                         duration: duration / 2, rate: file.processingFormat.sampleRate, channels: 2, cover: nil, sacd: nil)
         let next = song(2), prefs = UserDefaults(suiteName: UUID().uuidString)!
         prefs.set(0.0, forKey: "volume"); prefs.set(false, forKey: "preferExclusivePCM"); prefs.set(false, forKey: "matchUSBRate")
         let model = MuseModel(preferences: prefs, directory: tmp)
@@ -145,10 +168,15 @@ final class LibraryTests: XCTestCase {
             XCTAssertEqual(model.upcoming, [next])
         }
         try await waitForPlayback(after: 0)
+        XCTAssertEqual(model.playbackClock.duration, duration, accuracy: 0.01)
         for fraction in [0.5, 0.8, 0.25] {
             let target = duration * fraction
+            let started = ContinuousClock.now
             model.finishScrub(model.beginScrub(), at: target)
             try await waitForPlayback(after: target)
+            let latency = started.duration(to: .now)
+            print("Seek to \(Int(target))s: playback clock advanced after \(latency)")
+            XCTAssertLessThan(latency, .seconds(1.5))
         }
     }
 

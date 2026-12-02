@@ -25,6 +25,7 @@
 		75F404DCCC2C05AE3C84C0E9 /* Muse.icns in Resources */ = {isa = PBXBuildFile; fileRef = 7A65133AAC4F2BD54F2BFBFB /* Muse.icns */; };
 		76E68F2B295C8C44FFD0E9C0 /* ID3v2File.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448E99072BEBEA5086E7F99F /* ID3v2File.swift */; };
 		7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40454937BA3DBBDEBBDB5291 /* PCMStream.swift */; };
+		85F4B3BDB824DC03DD74753E /* MediaKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E3221E969B534A5A0E7B6B7 /* MediaKeys.swift */; };
 		8CE4C2E5EDA7C157743DBB7F /* PCMExclusiveLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBEA8351711A67C910C57A75 /* PCMExclusiveLease.swift */; };
 		92CF6A8FE31CD49C1C22019A /* tone.flac in Resources */ = {isa = PBXBuildFile; fileRef = 8AEF0169D0203C60E1510144 /* tone.flac */; };
 		950BCFECFA67EF72C912F7F7 /* AIFFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 060E655B44303C831976040F /* AIFFFile.swift */; };
@@ -92,6 +93,7 @@
 		8AEF0169D0203C60E1510144 /* tone.flac */ = {isa = PBXFileReference; path = tone.flac; sourceTree = "<group>"; };
 		8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTechnicalInfo.swift; sourceTree = "<group>"; };
 		8D869C72F2035D87D231046D /* MediaMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaMetadata.swift; sourceTree = "<group>"; };
+		8E3221E969B534A5A0E7B6B7 /* MediaKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaKeys.swift; sourceTree = "<group>"; };
 		922674B410164ED7298F5EC8 /* MuseApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseApp.swift; sourceTree = "<group>"; };
 		97902E1D888F14EA6573E5C7 /* TechnicalInfoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TechnicalInfoService.swift; sourceTree = "<group>"; };
 		9A7D32538DE2503E9CE1371E /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
@@ -242,6 +244,7 @@
 			isa = PBXGroup;
 			children = (
 				4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */,
+				8E3221E969B534A5A0E7B6B7 /* MediaKeys.swift */,
 				4D84145BDA944ECC69312F59 /* OutputMonitor.swift */,
 				40454937BA3DBBDEBBDB5291 /* PCMStream.swift */,
 			);
@@ -397,6 +400,7 @@
 				B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */,
 				5C644782BCA0E860D3F8FB67 /* MatroskaFile.swift in Sources */,
 				33F18E9F21F027D58C8D390E /* MediaFile.swift in Sources */,
+				85F4B3BDB824DC03DD74753E /* MediaKeys.swift in Sources */,
 				D71AC85B3E84C54575A1C581 /* MediaMetadata.swift in Sources */,
 				3F55509F9C995AF33CD324D8 /* MediaTechnicalInfo.swift in Sources */,
 				D9A88DABCBE7E1BF426CC67D /* MetadataService.swift in Sources */,
