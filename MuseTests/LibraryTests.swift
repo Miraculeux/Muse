@@ -4,12 +4,13 @@ import AVFoundation
 
 final class LibraryTests: XCTestCase {
     @MainActor func testAlbumArrowNavigationAcrossPartialRows() {
-        XCTAssertEqual(MuseAlbumWall.destination(from: nil, key: .downArrow, columns: 4, count: 10), 0)
-        XCTAssertEqual(MuseAlbumWall.destination(from: 3, key: .rightArrow, columns: 4, count: 10), 4)
-        XCTAssertEqual(MuseAlbumWall.destination(from: 4, key: .leftArrow, columns: 4, count: 10), 3)
-        XCTAssertEqual(MuseAlbumWall.destination(from: 6, key: .downArrow, columns: 4, count: 10), 9)
-        XCTAssertEqual(MuseAlbumWall.destination(from: 9, key: .downArrow, columns: 4, count: 10), 9)
-        XCTAssertEqual(MuseAlbumWall.destination(from: 9, key: .upArrow, columns: 3, count: 10), 6)
+        typealias Wall = MuseCoverWall<MuseArtist>
+        XCTAssertEqual(Wall.destination(from: nil, key: .downArrow, columns: 4, count: 10), 0)
+        XCTAssertEqual(Wall.destination(from: 3, key: .rightArrow, columns: 4, count: 10), 4)
+        XCTAssertEqual(Wall.destination(from: 4, key: .leftArrow, columns: 4, count: 10), 3)
+        XCTAssertEqual(Wall.destination(from: 6, key: .downArrow, columns: 4, count: 10), 9)
+        XCTAssertEqual(Wall.destination(from: 9, key: .downArrow, columns: 4, count: 10), 9)
+        XCTAssertEqual(Wall.destination(from: 9, key: .upArrow, columns: 3, count: 10), 6)
     }
 
     @MainActor func testMuteRestoresVolumeAcrossRelaunchAndHonorsSliderChanges() {
@@ -33,6 +34,45 @@ final class LibraryTests: XCTestCase {
         Song(url: URL(fileURLWithPath: "/test/\(n).flac"), title: "\(n)", artist: "artist",
              album: "album", albumArtist: "artist", disc: 1, number: n,
              duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
+    }
+
+    @MainActor func testRepeatModesHandleCompletionAndManualSkip() {
+        let model = MuseModel(preferences: UserDefaults(suiteName: UUID().uuidString)!, activate: false)
+        defer { model.shutdown() }
+        let songs = (1...4).map(song)
+        model.play(songs, from: songs[1])
+        model.setPlaybackMode(.repeatOne)
+        model.trackFinished()
+        XCTAssertEqual(model.current, songs[1])
+        XCTAssertEqual(model.upcoming, Array(songs.suffix(2)))
+        model.next()
+        XCTAssertEqual(model.current, songs[2])
+        model.removeQueued(at: [0])
+        model.setPlaybackMode(.repeatAll)
+        model.trackFinished()
+        XCTAssertEqual(model.current, songs[0])
+        XCTAssertEqual(model.upcoming, [songs[1], songs[2]])
+    }
+
+    @MainActor func testShufflePlaysWholeListOnceStartingInMiddle() {
+        let prefs = UserDefaults(suiteName: UUID().uuidString)!
+        let model = MuseModel(preferences: prefs, activate: false)
+        defer { model.shutdown() }
+        let songs = (1...8).map(song)
+        model.play(songs + [songs[1]], from: songs[3])
+        model.setPlaybackMode(.shuffle)
+        model.enqueue([songs[3], songs[7]], next: false)
+        XCTAssertEqual(model.current, songs[3])
+        XCTAssertEqual(MuseModel(preferences: prefs, activate: false).playbackMode, .shuffle)
+        let round = [songs[3]] + model.upcoming
+        XCTAssertEqual(round.count, songs.count)
+        XCTAssertEqual(Set(round), Set(songs))
+        for expected in round {
+            XCTAssertEqual(model.current, expected)
+            model.trackFinished()
+        }
+        XCTAssertNil(model.current)
+        XCTAssertFalse(model.playing)
     }
 
     @MainActor func testQueueSnapshotAndNonInterruptingEdits() {
@@ -188,9 +228,15 @@ final class LibraryTests: XCTestCase {
         let s = try XCTUnwrap(first.visible.values.first?.songs.first)
         XCTAssertEqual(s.url.resolvingSymlinksInPath().path, url.resolvingSymlinksInPath().path)
         XCTAssertEqual(s.rate, 44100); XCTAssertEqual(s.duration, 1)
+        XCTAssertEqual(s.bitDepth, 16)
         XCTAssertEqual(s.album, "Album")
         let second = try await MusicLibrary.scan(roots: [library], old: first.cache, directory: cache) { _ in }
         XCTAssertEqual(second.visible.values.first?.songs, [s])
+        var legacySong = s
+        legacySong.flacBits = nil
+        let legacy = first.cache.mapValues { MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [legacySong], rootPaths: $0.rootPaths) }
+        let upgraded = try await MusicLibrary.scan(roots: [library], old: legacy, directory: cache) { _ in }
+        XCTAssertEqual(upgraded.visible.values.first?.songs.first?.bitDepth, 16)
     }
 
     func testOfflineRootHiddenUntilReconnected() async throws {

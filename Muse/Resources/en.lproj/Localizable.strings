@@ -45,6 +45,13 @@
 "tracks.disc" = "Disc";
 "tracks.number" = "No.";
 "tracks.duration" = "Duration";
+"player.mode.repeatOne" = "Repeat track";
+"player.mode.repeatAll" = "Repeat playlist";
+"player.mode.sequential" = "Play in order";
+"player.mode.shuffle" = "Shuffle once";
+"tracks.bitDepth" = "Bit Depth";
+"tracks.sampleRate" = "Sample Rate";
+"tracks.fileType" = "File Type";
 "tracks.playFrom" = "Play from Here";
 "tracks.playSelection" = "Play Selected Tracks";
 "queue.next" = "Play Next";

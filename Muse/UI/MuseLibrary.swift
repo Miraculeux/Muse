@@ -7,11 +7,14 @@ extension Song {
     var museArtist: String { artist.isEmpty ? L10n.text("library.unknownArtist") : artist }
     var museAlbum: String { album.isEmpty ? L10n.text("library.unknownAlbum") : album }
     var museAlbumArtist: String { albumArtist.isEmpty ? museArtist : albumArtist }
+    var museFileType: String { sacd == nil ? url.pathExtension.uppercased() : "SACD ISO" }
+    var museSampleRate: String? {
+        guard rate.isFinite, rate > 0 else { return nil }
+        return "\((rate / 1000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
+    }
     var museFormat: String {
-        var fields = [url.pathExtension.uppercased()]
-        if rate.isFinite && rate > 0 {
-            fields.append("\((rate / 1000).formatted(.number.precision(.fractionLength(0...3)))) kHz")
-        }
+        var fields = [museFileType]
+        if let museSampleRate { fields.append(museSampleRate) }
         if channels > 0 { fields.append(L10n.text("audio.channels", "\(channels)")) }
         return fields.filter { !$0.isEmpty }.joined(separator: " · ")
     }

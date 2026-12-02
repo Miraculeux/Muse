@@ -2,10 +2,20 @@ import SwiftUI
 
 struct MusePlayer: View {
     @EnvironmentObject var model: MuseModel
+    @Binding var queueOpen: Bool
     let showOutput: () -> Void
     let openAlbum: (Song) -> Void
     let canOpenAlbum: Bool
     var body: some View {
+        VStack(spacing: 6) {
+            controls
+            MuseTimeline(model: model, clock: model.playbackClock)
+                .id(model.current?.id).frame(minWidth: 105)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8).background(.bar)
+    }
+
+    private var controls: some View {
         HStack(spacing: 16) {
             HStack(spacing: 10) {
                 Button {
@@ -26,14 +36,40 @@ struct MusePlayer: View {
                         Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) }
                     }
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 2) {
+                ForEach(PlaybackMode.allCases, id: \.self) { mode in
+                    let selected = model.playbackMode == mode
+                    let title = L10n.text("player.mode.\(mode.rawValue)")
+                    Button { model.setPlaybackMode(mode) } label: {
+                        Image(systemName: mode.symbol)
+                            .frame(width: 26, height: 24)
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                            .background(selected ? Color.accentColor.opacity(0.14) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            Toggle(isOn: $queueOpen) {
+                Label(L10n.text("queue.title"), systemImage: "list.bullet")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
             HStack(spacing: 12) {
                 transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
                 transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"), model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
                     .font(.title)
                 transport(L10n.text("player.next"), "forward.end.fill", model.next)
             }.disabled(model.current == nil && model.upcoming.isEmpty)
-            MuseTimeline(model: model, clock: model.playbackClock)
-                .id(model.current?.id).frame(minWidth: 105)
+            outputControls.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var outputControls: some View {
+        HStack(spacing: 16) {
             HStack(spacing: 5) {
                 Button(action: model.toggleMute) {
                     Image(systemName: model.hardwareVolume ? "lock.fill" : (model.volume == 0 ? "speaker.slash" : "speaker.wave.2"))
@@ -52,7 +88,6 @@ struct MusePlayer: View {
                 }.lineLimit(1).frame(minWidth: 86, idealWidth: 150, maxWidth: 190, alignment: .leading)
             }.buttonStyle(.plain).help(L10n.text("output.show"))
         }
-        .padding(.horizontal, 18).padding(.vertical, 12).background(.bar)
     }
 
     private func transport(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {

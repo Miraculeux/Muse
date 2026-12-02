@@ -45,6 +45,13 @@
 "tracks.disc" = "碟";
 "tracks.number" = "音轨";
 "tracks.duration" = "时长";
+"player.mode.repeatOne" = "单曲循环";
+"player.mode.repeatAll" = "列表循环";
+"player.mode.sequential" = "顺序播放";
+"player.mode.shuffle" = "随机播放一轮";
+"tracks.bitDepth" = "位深";
+"tracks.sampleRate" = "采样率";
+"tracks.fileType" = "文件类型";
 "tracks.playFrom" = "从此曲播放";
 "tracks.playSelection" = "播放所选曲目";
 "queue.next" = "下一首播放";

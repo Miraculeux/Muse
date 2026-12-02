@@ -11,6 +11,9 @@ struct Song: Identifiable, Hashable, Codable {
     let channels: Int
     let cover: URL?
     let sacd: SACDTrack?
+    // nil denotes a pre-bit-depth cache entry; zero means no depth was reported.
+    var flacBits: Int?
+    var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
 
     var area: String? { sacd?.area }
     var id: String {
@@ -108,7 +111,8 @@ enum MusicLibrary {
                     let v = try file.resourceValues(forKeys: Set(keys))
                     guard v.isRegularFile == true, let date = v.contentModificationDate, let size = v.fileSize else { continue }
                     let entry: Entry
-                    if var cached = old[file.path], cached.modified == date, cached.bytes == size {
+                    if var cached = old[file.path], cached.modified == date, cached.bytes == size,
+                       ext != "flac" || cached.songs.allSatisfy({ $0.flacBits != nil }) {
                         cached.rootPaths = [root.path]
                         entry = cached
                     } else {
@@ -151,7 +155,8 @@ enum MusicLibrary {
                      albumArtist: md.first("ALBUMARTIST") ?? md.artist ?? "",
                      disc: number(md.discNumber), number: number(md.trackNumber),
                      duration: info.durationSeconds ?? 0, rate: info.sampleRate ?? 0,
-                     channels: info.channels ?? 0, cover: cover, sacd: nil)]
+                     channels: info.channels ?? 0, cover: cover, sacd: nil,
+                     flacBits: url.pathExtension.lowercased() == "flac" ? info.bitsPerSample ?? 0 : nil)]
     }
 
     private static func thumbnail(_ data: Data, directory: URL) throws -> URL? {

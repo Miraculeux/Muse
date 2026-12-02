@@ -4,6 +4,19 @@ import Combine
 import CoreAudio
 import SwiftUI
 
+enum PlaybackMode: String, CaseIterable {
+    case repeatOne, repeatAll, sequential, shuffle
+
+    var symbol: String {
+        switch self {
+        case .repeatOne: return "repeat.1"
+        case .repeatAll: return "repeat"
+        case .sequential: return "list.number"
+        case .shuffle: return "shuffle"
+        }
+    }
+}
+
 @MainActor
 final class MusePlaybackClock: ObservableObject {
     @Published fileprivate(set) var seconds = 0.0
@@ -22,6 +35,8 @@ final class MuseModel: ObservableObject {
     var notice: String? { noticeMessage?.text }
     @Published private(set) var current: Song?
     @Published private(set) var upcoming: [Song] = []
+    @Published private(set) var playbackMode: PlaybackMode
+    private var playlist: [Song] = []
     @Published private(set) var playing = false
     let playbackClock = MusePlaybackClock()
     private(set) var position: Double {
@@ -78,10 +93,12 @@ final class MuseModel: ObservableObject {
     private var restoreOnScan = true
     private struct SavedQueue: Codable {
         var current: String?, upcoming: [String], history: [String], seconds: Double
+        var playlist: [String]?
     }
 
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true) {
         self.preferences = preferences; self.directory = directory
+        playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
         strictFLAC = preferences.bool(forKey: "strictFLAC")
@@ -159,6 +176,8 @@ final class MuseModel: ObservableObject {
                     self.current = saved.current.flatMap { byID[$0] }
                     self.upcoming = saved.upcoming.compactMap { byID[$0] }
                     self.history = saved.history.compactMap { byID[$0] }
+                    self.playlist = saved.playlist?.compactMap { byID[$0] } ??
+                        (self.history + [self.current].compactMap { $0 } + self.upcoming)
                     if self.current != nil { self.position = saved.seconds; self.signalMessage = .key("status.paused") }
                 }
                 self.restoreOnScan = false
@@ -256,18 +275,68 @@ final class MuseModel: ObservableObject {
     }
     func play(_ songs: [Song], from song: Song) {
         guard let i = songs.firstIndex(where: { $0.id == song.id }) else { return }
-        history.removeAll(); upcoming = Array(songs.dropFirst(i + 1))
+        history.removeAll(); playlist = songs
+        if playbackMode == .shuffle {
+            upcoming = Self.unplayed(songs, excluding: [song]).shuffled()
+        } else { upcoming = Array(songs.dropFirst(i + 1)) }
         begin(song)
     }
-    func enqueue(_ songs: [Song], next: Bool) {
-        if next { upcoming.insert(contentsOf: songs, at: 0) } else { upcoming += songs }
+    private static func unplayed(_ candidates: [Song], excluding played: [Song]) -> [Song] {
+        var seen = Set(played.map(\.id))
+        return candidates.filter { seen.insert($0.id).inserted }
+    }
+
+    func setPlaybackMode(_ mode: PlaybackMode) {
+        guard playbackMode != mode else { return }
+        let wasShuffled = playbackMode == .shuffle
+        playbackMode = mode
+        preferences.set(mode.rawValue, forKey: "playbackMode")
+        if mode == .shuffle {
+            upcoming = Self.unplayed(playlist, excluding: history + [current].compactMap { $0 }).shuffled()
+        } else if wasShuffled {
+            if let current, let i = playlist.firstIndex(where: { $0.id == current.id }) {
+                upcoming = Array(playlist.dropFirst(i + 1))
+            } else { upcoming = playlist }
+        }
         prepareNext()
     }
-    func removeQueued(at offsets: IndexSet) { upcoming.remove(atOffsets: offsets); prepareNext() }
-    func moveQueued(from source: IndexSet, to dest: Int) { upcoming.move(fromOffsets: source, toOffset: dest); prepareNext() }
+    func enqueue(_ songs: [Song], next: Bool) {
+        let additions = playbackMode == .shuffle
+            ? Self.unplayed(songs, excluding: history + [current].compactMap { $0 } + upcoming) : songs
+        if next {
+            let index = current.flatMap { song in playlist.firstIndex { $0.id == song.id } }.map { $0 + 1 } ?? 0
+            playlist.insert(contentsOf: songs, at: index)
+            upcoming.insert(contentsOf: additions, at: 0)
+        } else {
+            playlist += songs
+            upcoming += playbackMode == .shuffle ? additions.shuffled() : additions
+        }
+        prepareNext()
+    }
+    private func editUpcoming(_ edit: (inout [Song]) -> Void) {
+        // Keep played/skipped entries in the loop, and apply explicit queue edits to future rounds.
+        var remaining = upcoming.reduce(into: [String: Int]()) { $0[$1.id, default: 0] += 1 }
+        let prior = playlist.reversed().filter { song in
+            guard remaining[song.id, default: 0] > 0 else { return true }
+            remaining[song.id, default: 0] -= 1
+            return false
+        }.reversed()
+        edit(&upcoming)
+        playlist = Array(prior) + upcoming
+        prepareNext()
+    }
+    func removeQueued(at offsets: IndexSet) { editUpcoming { $0.remove(atOffsets: offsets) } }
+    func moveQueued(from source: IndexSet, to dest: Int) { editUpcoming { $0.move(fromOffsets: source, toOffset: dest) } }
+    func trackFinished() {
+        if playbackMode == .repeatOne, let current { begin(current); return }
+        next()
+    }
     func next() {
-        guard !upcoming.isEmpty else { stopTransport(); current = nil; position = 0; signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd"); return }
-        if let current { history.append(current) }
+        if upcoming.isEmpty, playbackMode == .repeatAll, !playlist.isEmpty {
+            upcoming = playlist
+            history = []
+        } else if let current { history.append(current) }
+        guard !upcoming.isEmpty else { stopTransport(); playlist = []; history = []; current = nil; position = 0; signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd"); return }
         begin(upcoming.removeFirst())
     }
     func previous() {
@@ -350,7 +419,7 @@ final class MuseModel: ObservableObject {
         scanTask?.cancel()
         if !restoreOnScan || current != nil || !upcoming.isEmpty {
             let saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
-                                   history: history.suffix(100).map(\.id), seconds: position)
+                                   history: history.map(\.id), seconds: position, playlist: playlist.map(\.id))
             if let data = try? JSONEncoder().encode(saved) { preferences.set(data, forKey: "lastQueue") }
         }
         stopTransport()
@@ -414,7 +483,7 @@ final class MuseModel: ObservableObject {
                     if self.pcmLease != nil {
                         self.exclusiveFile = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume) { [weak self] in
                             guard let self, self.generation == token, self.exclusiveFile != nil else { return }
-                            self.next()
+                            self.trackFinished()
                         }
                         self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
                         self.detailMessage = self.pcmDetail(song, device)
@@ -458,7 +527,7 @@ final class MuseModel: ObservableObject {
                 }
                 let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, head: head) { [weak self] message in
                     guard let self, self.generation == token else { return }
-                    if let message { self.fail(.literal(message)) } else { self.next() }
+                    if let message { self.fail(.literal(message)) } else { self.trackFinished() }
                 }
                 self.streamed = stream; self.signalMessage = .literal("\(label) → PCM")
                 self.detailMessage = .key("signal.converted", .literal(label), .literal("\(stream.sampleRate / 1000)"),
@@ -477,7 +546,7 @@ final class MuseModel: ObservableObject {
     }
 
     private func preparePCMHead() {
-        guard playing, !isDoP, streamed != nil || exclusiveFile != nil || native != nil,
+        guard playbackMode != .repeatOne, playing, !isDoP, streamed != nil || exclusiveFile != nil || native != nil,
               let song = upcoming.first, song.isDSD,
               confirmedMultiplier == 0 || forcePCM else { cancelHead(); return }
         guard headSongID != song.id else { return }
@@ -505,9 +574,9 @@ final class MuseModel: ObservableObject {
     private func prepareNext() {
         preparePCMHead()
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
-        if let prepared, prepared.song.id == upcoming.first?.id { return }
+        if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
-        guard let song = upcoming.first, !song.isDSD, !requiresIntegerOutput(song), let current,
+        guard playbackMode != .repeatOne, let song = upcoming.first, !song.isDSD, !requiresIntegerOutput(song), let current,
               PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
         let item = AVPlayerItem(url: song.url)
         if native.canInsert(item, after: playingItem) {
@@ -516,21 +585,21 @@ final class MuseModel: ObservableObject {
     }
     private func didEnd(_ item: AVPlayerItem) {
         guard nativeScrubID == nil, playingItem === item else { return }
-        if let prepared, prepared.song.id == upcoming.first?.id {
+        if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id {
             if let current { history.append(current) }
             current = upcoming.removeFirst(); self.prepared = nil
             playingItem = prepared.item; position = 0
             signalMessage = .literal("\(prepared.song.url.pathExtension.uppercased()) · PCM")
             detailMessage = pcmDetail(prepared.song, effectiveDevice)
             prepareNext()
-        } else { next() }
+        } else { trackFinished() }
     }
     private func updateClock() {
         guard playing, nativeScrubID == nil else { return }
         if let integerPCM {
             position = integerPCM.position
             if let failure = integerPCM.failure { fail(.key("integer.failed", .literal(failure))) }
-            else if integerPCM.finished { next() }
+            else if integerPCM.finished { trackFinished() }
             return
         }
         if let pcmLease, !pcmLease.held, let current {
@@ -555,7 +624,7 @@ final class MuseModel: ObservableObject {
                     noticeMessage = .key("dop.interrupted", .literal(failure))
                     begin(song, at: seconds, pcmOnly: true)
                 } else { fail(.literal(failure)) }
-            } else if dop.finished { next() } else { position = dop.position }
+            } else if dop.finished { trackFinished() } else { position = dop.position }
         } else if let streamed { position = streamed.position }
         else if let native {
             if let current, Date() >= nextRateRead {

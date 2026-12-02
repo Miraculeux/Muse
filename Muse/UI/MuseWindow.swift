@@ -87,7 +87,7 @@ struct MuseWindow: View {
                 }.inspectorColumnWidth(min: 238, ideal: 280, max: 400)
             }
             Divider()
-            MusePlayer(showOutput: { outputOpen = true }, openAlbum: { song in
+            MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
                 guard albums.contains(where: { $0.id == song.albumID }) else { return }
                 if page != .albums { wallQuery = "" }
                 else if albumID == nil { wallQuery = query }
@@ -199,7 +199,8 @@ struct MuseWindow: View {
             let matches = query.isEmpty ? artists : artists.filter { $0.name.localizedStandardContains(query) }
             if matches.isEmpty { MuseNoResults() }
             else {
-                MuseArtistWall(artists: matches) { artist in
+                MuseCoverWall(items: matches, active: !searching, cover: \.cover, title: \.name,
+                              subtitle: { L10n.text("library.albums.count", "\($0.albumIDs.count)") }) { artist in
                     page = .albums; albumID = nil; chosenArea = nil; query = ""; wallQuery = ""
                     wallArtist = artist.name; includeParticipation = true
                 }
@@ -237,8 +238,9 @@ struct MuseWindow: View {
                             }.pickerStyle(.menu).fixedSize()
                             Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
                         }.padding(.horizontal, 20).padding(.top, 16)
-                        MuseAlbumWall(albums: matches, active: detail == nil && !searching) { id in
-                            wallQuery = query; query = ""; chosenArea = nil; albumID = id
+                        MuseCoverWall(items: matches, active: detail == nil && !searching,
+                                      cover: \.cover, title: \.title, subtitle: \.artist) { album in
+                            wallQuery = query; query = ""; chosenArea = nil; albumID = album.id
                         }
                     }
                 }
