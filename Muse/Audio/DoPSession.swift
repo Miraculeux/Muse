@@ -3,7 +3,7 @@ import CoreAudio
 
 /// One shot. Pause/seek by stopping, then creating a fresh session with the desired start time.
 /// `confirmedMultiplier` is the user's per-UID DAC ceiling, not a rate to try on a device.
-final class DoPSession {
+final class ExclusiveIntegerSession {
     private static let key = DispatchSpecificKey<Int>()
     private static let control: DispatchQueue = {
         let q = DispatchQueue(label:"Muse.DoP.control",qos:.userInitiated)
@@ -12,8 +12,8 @@ final class DoPSession {
     }()
     private static let notifications = DispatchQueue(label:"Muse.DoP.route-events",qos:.userInteractive)
     private let device: MuseDevice
-    private let confirmed: Int
-    private let source: DSDSource
+    private let confirmed: Int?
+    private let source: any IntegerStreamSource
     private let origin: UInt64
     private var stream: UInt32 = 0
     private var hogged = false, used = false, ended = false, configured = false
@@ -25,6 +25,13 @@ final class DoPSession {
     private var listeners: [(UInt32,AudioObjectPropertyAddress,AudioObjectPropertyListenerBlock)] = []
     private var id: UInt32 { device.id }
     private var rate: Double { source.carrier }
+    var sampleRate: Double { rate }
+    static func pcmError(_ error: Error) -> String {
+        switch error {
+        case DoPError.unsafeRoute(let reason), DoPError.io(let reason): return reason
+        default: return error.localizedDescription
+        }
+    }
     private var nextCheck: UInt64 = 0
     private var lastProgress: Int64 = -1
     private var lastProgressTime: UInt64 = 0
@@ -35,7 +42,15 @@ final class DoPSession {
         origin = try source.seekFrame(start)
         self.device = device
         confirmed = confirmedMultiplier
-        try AudioOutputs.authorize(device,rate:source.carrier,confirmed:confirmed)
+        try AudioOutputs.authorize(device,rate:source.carrier,confirmed:confirmedMultiplier)
+    }
+
+    init(flac: URL, device: MuseDevice, start: Double) throws {
+        let pcm = try IntegerPCMSource(url: flac)
+        source = pcm
+        origin = try pcm.seekFrame(start)
+        self.device = device
+        confirmed = nil
     }
 
     private func synchronized<T>(_ body: () throws -> T) rethrows -> T {
@@ -110,7 +125,7 @@ final class DoPSession {
         guard let live = AudioOutputs.list().first(where:{ $0.id == id && $0.uid == device.uid }), sameDevice else {
             throw DoPError.unsafeRoute(L10n.text("dop.unplug"))
         }
-        try AudioOutputs.authorize(live,rate:rate,confirmed:confirmed)
+        if let confirmed { try AudioOutputs.authorize(live,rate:rate,confirmed:confirmed) }
         let streams = HAL.outputs(id)
         guard streams.count == 1, HAL.value(id,kAudioDevicePropertyHogMode,zero:pid_t(-1)) == -1 else {
             throw DoPError.unsafeRoute(L10n.text("dop.busy"))
@@ -143,7 +158,7 @@ final class DoPSession {
             }
             try setFormat(kAudioStreamPropertyVirtualFormat,v)
         }
-        let r = DoPBuffer(layout:layout,total:source.frames-origin,capacity:Int(rate/4))
+        let r = DoPBuffer(layout:layout,total:source.frames-origin,capacity:max(1,Int(rate/4)), dsd: confirmed != nil)
         ring = r
         try fill(r)
         // The block owns the buffer, never the session. A late notification/callback after
@@ -200,7 +215,7 @@ final class DoPSession {
             if lastProgress != r.consumed { lastProgress = r.consumed; lastProgressTime = now }
             if now - lastProgressTime > 2_000_000_000 { throw DoPError.io(L10n.text("dop.stalled")) }
             try fill(r)
-        } catch { errorText = error.localizedDescription; close() }
+        } catch { errorText = confirmed == nil ? Self.pcmError(error) : error.localizedDescription; close() }
     }
     func stop() { synchronized { used = true; close() } }
     deinit { synchronized { close() } }

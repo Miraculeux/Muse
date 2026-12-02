@@ -6,6 +6,7 @@
 "menu.add" = "添加音乐文件夹…";
 "menu.rescan" = "重新扫描曲库";
 "browser.albums" = "专辑墙";
+"browser.artists" = "艺术家";
 "common.busy" = "正在处理…";
 "common.dismiss" = "关闭提示";
 "browser.library" = "资料库";
@@ -58,6 +59,7 @@
 "library.unknownArtist" = "未知艺术家";
 "library.variousArtists" = "多位艺术家";
 "album.sort" = "排序";
+"album.clearArtist" = "清除艺术家筛选";
 "player.seekFailed" = "无法定位到当前曲目的指定时间。";
 "album.sort.title" = "专辑名";
 "album.sort.directory" = "目录名";
@@ -76,7 +78,15 @@
 "player.volume" = "音量";
 "player.mute" = "静音";
 "player.unmute" = "取消静音";
-"player.volume.hardware" = "DoP 直通时请使用硬件调节音量";
+"player.volume.hardware" = "直通播放时请使用硬件调节音量";
+"integer.setting" = "FLAC 强制使用 USB 原样输出";
+"integer.help" = "请先调低 DAC 或功放音量。此模式对所有 FLAC 绕过软件音量；无法原样输出时停止，不回退。";
+"integer.source" = "原样输出需要有效位深不超过 24 位的双声道 FLAC。";
+"integer.precision" = "解码后的样本无法在不损失有效位的情况下输出。";
+"integer.usb" = "请为 FLAC 原样输出选择 USB DAC。";
+"integer.signal" = "FLAC · 原样 PCM";
+"integer.path" = "独占整数 PCM → %1$@，%2$@ kHz。无混音、重采样或数字增益。MQA 解码状态请查看 DAC。";
+"integer.failed" = "FLAC 原样输出已停止：%1$@";
 "player.volume.help" = "播放音量";
 "signal.none" = "暂无信号";
 "output.none" = "无可用输出";

@@ -6,6 +6,7 @@
 "menu.add" = "Add Music Folder…";
 "menu.rescan" = "Rescan Library";
 "browser.albums" = "Albums";
+"browser.artists" = "Artists";
 "common.busy" = "Working…";
 "common.dismiss" = "Dismiss notice";
 "browser.library" = "Library";
@@ -58,6 +59,7 @@
 "library.unknownArtist" = "Unknown Artist";
 "library.variousArtists" = "Various Artists";
 "album.sort" = "Sort by";
+"album.clearArtist" = "Clear artist filter";
 "player.seekFailed" = "Could not seek within the current track.";
 "album.sort.title" = "Album Title";
 "album.sort.directory" = "Folder Name";
@@ -76,7 +78,15 @@
 "player.volume" = "Volume";
 "player.mute" = "Mute";
 "player.unmute" = "Unmute";
-"player.volume.hardware" = "Use the hardware volume control during DoP playback";
+"player.volume.hardware" = "Use the hardware volume control during passthrough";
+"integer.setting" = "Require bit-perfect USB output for FLAC";
+"integer.help" = "Turn down the DAC or amplifier first. Bypasses software volume for all FLAC files. Stops if exact USB output is unavailable; does not fall back.";
+"integer.source" = "Exact output requires a stereo FLAC with at most 24 valid bits.";
+"integer.precision" = "Decoded samples cannot be sent without losing valid bits.";
+"integer.usb" = "Select a USB DAC for bit-perfect FLAC output.";
+"integer.signal" = "FLAC · Bit-perfect PCM";
+"integer.path" = "Exclusive integer PCM → %1$@ at %2$@ kHz. No mixing, resampling or digital gain. Check the DAC for MQA decoding.";
+"integer.failed" = "Bit-perfect FLAC output stopped: %1$@";
 "player.volume.help" = "Playback volume";
 "signal.none" = "No signal";
 "output.none" = "No available output";

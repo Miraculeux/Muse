@@ -79,20 +79,61 @@ struct MuseTrackTable: View {
 
 struct MuseAlbumWall: View {
     let albums: [MuseAlbum]
+    let active: Bool
     let open: (String) -> Void
-    @FocusState private var focusedAlbum: String?
+    @State private var selectedID: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138, maximum: 215), spacing: 20)],
+        GeometryReader { geometry in
+            let columns = max(1, Int((max(0, geometry.size.width - 40) + 20) / 158))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    cards(columns: columns)
+                        .focusable(interactions: .edit)
+                        .focused($focused)
+                        .focusEffectDisabled()
+                        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+                            guard active, !albums.isEmpty else { return .ignored }
+                            let index = selectedID.flatMap { id in albums.firstIndex { $0.id == id } }
+                            let target = Self.destination(from: index, key: press.key, columns: columns, count: albums.count)
+                            selectedID = albums[target].id
+                            proxy.scrollTo(albums[target].id)
+                            return .handled
+                        }
+                        .onKeyPress(keys: [.return, .space]) { _ in
+                            guard active, let id = selectedID, albums.contains(where: { $0.id == id }) else { return .ignored }
+                            open(id); return .handled
+                        }
+                }
+                .onChange(of: active, initial: true) { _, visible in
+                    if visible { focused = true }
+                }
+            }
+        }
+    }
+
+    static func destination(from index: Int?, key: KeyEquivalent, columns: Int, count: Int) -> Int {
+        guard let index else { return 0 }
+        switch key {
+        case .leftArrow: return max(0, index - 1)
+        case .rightArrow: return min(count - 1, index + 1)
+        case .upArrow: return index >= columns ? index - columns : index
+        case .downArrow: return (index / columns + 1) * columns < count ? min(count - 1, index + columns) : index
+        default: return index
+        }
+    }
+
+    private func cards(columns: Int) -> some View {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0, maximum: 215), spacing: 20), count: columns),
                       alignment: .leading, spacing: 22) {
                 ForEach(albums) { album in
                     VStack(alignment: .leading, spacing: 4) {
                         MuseCover(url: album.cover)
                             .overlay {
-                                if focusedAlbum == album.id {
+                                if selectedID == album.id {
                                     RoundedRectangle(cornerRadius: 9)
-                                        .strokeBorder(Color.accentColor, lineWidth: 1)
+                                        .strokeBorder(focused ? Color.accentColor : Color.secondary, lineWidth: 1)
                                         .allowsHitTesting(false)
                                 }
                             }
@@ -101,16 +142,62 @@ struct MuseAlbumWall: View {
                         Text(album.artist).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { open(album.id) }
-                    .focusable()
-                    .focused($focusedAlbum, equals: album.id)
-                    .focusEffectDisabled()
-                    .onKeyPress(keys: [.return, .space]) { _ in open(album.id); return .handled }
+                    .overlay {
+                        AlbumPointerTarget { count in
+                            selectedID = album.id
+                            focused = true
+                            if count == 2 { open(album.id) }
+                        }
+                        .accessibilityHidden(true)
+                    }
                     .help("\(album.title) · \(album.artist)")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L10n.text("common.itemArtist", "\(album.title)", "\(album.artist)"))
                     .accessibilityAddTraits(.isButton)
+                    .accessibilityAddTraits(selectedID == album.id ? .isSelected : [])
                     .accessibilityAction { open(album.id) }
+                    .id(album.id)
+                }
+
+            }.padding(20)
+    }
+}
+
+private struct AlbumPointerTarget: NSViewRepresentable {
+    let clicked: (Int) -> Void
+
+    final class Surface: NSView {
+        var clicked: ((Int) -> Void)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {
+            if bounds.contains(convert(event.locationInWindow, from: nil)) {
+                clicked?(event.clickCount)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) { view.clicked = clicked }
+}
+
+struct MuseArtistWall: View {
+    let artists: [MuseArtist]
+    let open: (MuseArtist) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138, maximum: 215), spacing: 20)],
+                      alignment: .leading, spacing: 22) {
+                ForEach(artists) { artist in
+                    Button { open(artist) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            MuseCover(url: artist.cover).padding(.bottom, 4)
+                            Text(artist.name).font(.headline).lineLimit(1)
+                            Text(L10n.text("library.albums.count", "\(artist.albumIDs.count)"))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }.padding(20)
         }
@@ -122,6 +209,7 @@ struct MuseAlbumDetail: View {
     let query: String
     let model: MuseModel
     let back: () -> Void
+    let showArtist: (String) -> Void
     @Binding var chosenArea: String?
 
     var body: some View {
@@ -136,7 +224,11 @@ struct MuseAlbumDetail: View {
                     Button(action: back) { Label(L10n.text("browser.albums"), systemImage: "chevron.left") }
                         .buttonStyle(.link)
                     Text(album.title).font(.title.bold()).lineLimit(2)
-                    Text(album.artist).font(.headline).foregroundStyle(.secondary)
+                    if let artist = album.creditedArtist {
+                        Button(artist) { showArtist(artist) }.buttonStyle(.link).font(.headline)
+                    } else {
+                        Text(album.artist).font(.headline).foregroundStyle(.secondary)
+                    }
                     Text(L10n.text("album.countDuration", "\(edition.count)", "\(museTime(edition.reduce(0) { $0 + $1.duration }))"))
                         .font(.caption).foregroundStyle(.secondary)
                 }

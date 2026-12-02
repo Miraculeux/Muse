@@ -1,11 +1,12 @@
 import SwiftUI
 
 private enum MusePage: Hashable {
-    case albums, folder(URL)
+    case albums, artists, folder(URL)
 
     var title: String {
         switch self {
         case .albums: return L10n.text("browser.albums")
+        case .artists: return L10n.text("browser.artists")
         case .folder(let url): return url.lastPathComponent
         }
     }
@@ -18,6 +19,9 @@ struct MuseWindow: View {
     @State private var albumID: String?
     @State private var chosenArea: String?
     @State private var wallQuery = ""
+    @State private var wallArtist: String?
+    @State private var includeParticipation = false
+    @State private var artists: [MuseArtist] = []
     @State private var outputOpen = false
     @State private var queueOpen = false
     @State private var pendingRemoval: URL?
@@ -63,7 +67,7 @@ struct MuseWindow: View {
                         Divider()
                     }
                     MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
-                                        albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
+                                        wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
                                         busy: model.busy != nil) { browser }
                         .equatable()
                 }
@@ -105,6 +109,7 @@ struct MuseWindow: View {
         }
         .onChange(of: model.tracks, initial: true) { _, tracks in
             albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted(by: albumSort.precedes)
+            artists = MuseArtist.list(from: albums)
             if let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
             folders = MuseFolder.tree(roots: model.roots, tracks: tracks)
         }
@@ -128,10 +133,11 @@ struct MuseWindow: View {
             }.padding(.horizontal, 18).padding(.vertical, 16)
             List(selection: Binding(get: { page }, set: { newPage in
                 guard newPage != page else { return }
-                page = newPage; query = ""; albumID = nil; chosenArea = nil; wallQuery = ""
+                page = newPage; query = ""; albumID = nil; chosenArea = nil; wallQuery = ""; wallArtist = nil
             })) {
                 Section(L10n.text("browser.library")) {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
+                    Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.artists)
                 }
                 Section(L10n.text("folder.section")) {
                     ForEach(folders) { root in
@@ -180,7 +186,7 @@ struct MuseWindow: View {
     }
 
     @ViewBuilder private var browser: some View {
-        if model.tracks.isEmpty && (page == .albums || page == nil) {
+        if model.tracks.isEmpty && (page == .albums || page == .artists || page == nil) {
             ContentUnavailableView {
                 Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
@@ -189,12 +195,36 @@ struct MuseWindow: View {
                 Button(L10n.text("menu.add")) { model.addFolder() }
                     .buttonStyle(.borderedProminent).disabled(model.busy != nil)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if page == .artists {
+            let matches = query.isEmpty ? artists : artists.filter { $0.name.localizedStandardContains(query) }
+            if matches.isEmpty { MuseNoResults() }
+            else {
+                MuseArtistWall(artists: matches) { artist in
+                    page = .albums; albumID = nil; chosenArea = nil; query = ""; wallQuery = ""
+                    wallArtist = artist.name; includeParticipation = true
+                }
+            }
         } else if page == .albums || page == nil {
             let detail = albumID.flatMap { id in albums.first { $0.id == id } }
             let filter = detail == nil ? query : wallQuery
-            let matches = filter.isEmpty ? albums : albums.filter { album in album.songs.contains { $0.museMatches(filter) } }
+            let artistAlbums = wallArtist.map { artist in
+                if includeParticipation {
+                    let ids = artists.first { $0.id == artist.lowercased() }?.albumIDs ?? []
+                    return albums.filter { ids.contains($0.id) }
+                }
+                return albums.filter { $0.matchesArtist(artist) }
+            } ?? albums
+            let matches = filter.isEmpty ? artistAlbums : artistAlbums.filter { album in album.songs.contains { $0.museMatches(filter) } }
             ZStack {
                 VStack(spacing: 0) {
+                    if let wallArtist {
+                        HStack {
+                            Label(wallArtist, systemImage: "person")
+                            Button { self.wallArtist = nil } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).accessibilityLabel(L10n.text("album.clearArtist"))
+                            Spacer()
+                        }.padding(.horizontal, 20).padding(.top, 12)
+                    }
                     if matches.isEmpty { MuseNoResults() }
                     else {
                         HStack(alignment: .firstTextBaseline) {
@@ -207,7 +237,9 @@ struct MuseWindow: View {
                             }.pickerStyle(.menu).fixedSize()
                             Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
                         }.padding(.horizontal, 20).padding(.top, 16)
-                        MuseAlbumWall(albums: matches) { id in wallQuery = query; query = ""; chosenArea = nil; albumID = id }
+                        MuseAlbumWall(albums: matches, active: detail == nil && !searching) { id in
+                            wallQuery = query; query = ""; chosenArea = nil; albumID = id
+                        }
                     }
                 }
                 .opacity(detail == nil ? 1 : 0)
@@ -215,7 +247,9 @@ struct MuseWindow: View {
                 .allowsHitTesting(detail == nil)
                 .accessibilityHidden(detail != nil)
                 if let detail {
-                    MuseAlbumDetail(album: detail, query: query, model: model, back: leaveAlbum, chosenArea: $chosenArea).id(detail.id)
+                    MuseAlbumDetail(album: detail, query: query, model: model, back: leaveAlbum, showArtist: { artist in
+                        wallArtist = artist; includeParticipation = false; wallQuery = ""; chosenArea = nil; leaveAlbum()
+                    }, chosenArea: $chosenArea).id(detail.id)
                 }
             }
         } else if case .folder(let directory) = page {
@@ -242,6 +276,9 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
     let area: String?
     let query: String
     let albums: [MuseAlbum]
+    let wallArtist: String?
+    let includeParticipation: Bool
+    let searching: Bool
     let albumSort: MuseAlbumSort
     let tracks: [Song]
     let currentID: String?
@@ -250,7 +287,7 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.locale == rhs.locale && lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
-        && lhs.albumSort == rhs.albumSort && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
+        && lhs.searching == rhs.searching && lhs.wallArtist == rhs.wallArtist && lhs.includeParticipation == rhs.includeParticipation && lhs.albumSort == rhs.albumSort && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
         && lhs.tracks == rhs.tracks && lhs.albums == rhs.albums
     }
 

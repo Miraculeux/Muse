@@ -29,6 +29,9 @@ final class MuseModel: ObservableObject {
         set { playbackClock.seconds = newValue }
     }
     @Published private(set) var isDoP = false
+    @Published private(set) var strictFLAC: Bool
+    private var integerPCM: ExclusiveIntegerSession?
+    var hardwareVolume: Bool { isDoP || integerPCM != nil }
     @Published private var signalMessage = L10n.Message.key("status.idle")
     @Published private var detailMessage = L10n.Message.key("status.noRoute")
     var signal: String { signalMessage.text }
@@ -55,14 +58,14 @@ final class MuseModel: ObservableObject {
         }
     }
     func toggleMute() {
-        guard !isDoP else { return }
+        guard !hardwareVolume else { return }
         volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
     }
     private let preferences: UserDefaults, directory: URL
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?
     private var history: [Song] = []
     private var generation = UUID(), scanID = UUID()
-    private var native: AVQueuePlayer?, dop: DoPSession?, streamed: PCMStream?
+    private var native: AVQueuePlayer?, dop: ExclusiveIntegerSession?, streamed: PCMStream?
     private var prepared: (song: Song, item: AVPlayerItem)?
     private var headTask: Task<Void, Never>?
     private var headSongID: String?
@@ -81,6 +84,7 @@ final class MuseModel: ObservableObject {
         self.preferences = preferences; self.directory = directory
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
+        strictFLAC = preferences.bool(forKey: "strictFLAC")
         matchUSBRate = preferences.object(forKey: "matchUSBRate") as? Bool ?? true
         preferDSDPCMRate = preferences.object(forKey: "preferDSDPCMRate") as? Bool ?? true
         preferExclusivePCM = preferences.object(forKey: "preferExclusivePCM") as? Bool ?? true
@@ -210,6 +214,21 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: forcePCM)
         }
     }
+    private func requiresIntegerOutput(_ song: Song) -> Bool {
+        strictFLAC && song.url.pathExtension.lowercased() == "flac"
+    }
+
+    func setStrictFLAC(_ enabled: Bool) {
+        guard strictFLAC != enabled else { return }
+        strictFLAC = enabled
+        preferences.set(enabled, forKey: "strictFLAC")
+        if playing, current?.url.pathExtension.lowercased() == "flac" || prepared.map({ requiresIntegerOutput($0.song) }) == true {
+            stopTransport()
+            signalMessage = .key("status.paused")
+            detailMessage = .key("status.resumeCheck")
+        } else { prepareNext() }
+    }
+
     func setPreferExclusivePCM(_ enabled: Bool) {
         guard enabled != preferExclusivePCM else { return }
         preferExclusivePCM = enabled; preferences.set(enabled, forKey: "preferExclusivePCM")
@@ -229,7 +248,7 @@ final class MuseModel: ObservableObject {
     private func deviceChanged() {
         refreshDevices()
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
-        if effectiveDevice == nil {
+        if effectiveDevice == nil || requiresIntegerOutput(song) {
             // Do not redirect any frames from the old exclusive stream.
             stopTransport(); playing = false; isDoP = false
             signalMessage = .key("status.disconnected"); detailMessage = .key("status.chooseOutput"); noticeMessage = detailMessage
@@ -321,6 +340,7 @@ final class MuseModel: ObservableObject {
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
         matchingThisRoute = false; pcmDevice = nil; rateNote = nil
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
+        integerPCM?.stop(); integerPCM = nil
         exclusiveFile?.stop(); exclusiveFile = nil
         if !keepPCMLease { pcmLease?.release(); pcmLease = nil }
         accessNote = .key("status.shared")
@@ -350,7 +370,7 @@ final class MuseModel: ObservableObject {
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
         let head = seconds == 0 && headSongID == song.id ? nextHead : nil
         let previousDevice = pcmDevice
-        let samePCMRoute = !song.isDSD && exclusiveFile != nil && preferExclusivePCM && sharedReason == nil
+        let samePCMRoute = !song.isDSD && !requiresIntegerOutput(song) && exclusiveFile != nil && preferExclusivePCM && sharedReason == nil
             && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
         stopTransport(keepPCMLease: samePCMRoute)
         let token = generation
@@ -369,6 +389,17 @@ final class MuseModel: ObservableObject {
                 else { url = song.url }
                 try Task.checkCancellation()
                 guard let self, self.generation == token else { return }
+                if self.requiresIntegerOutput(song) {
+                    do {
+                        guard HAL.usb(device.id) else { throw MuseError.message(L10n.text("integer.usb")) }
+                        let session = try ExclusiveIntegerSession(flac: url, device: device, start: seconds)
+                        try session.start()
+                        self.integerPCM = session
+                        self.signalMessage = .key("integer.signal")
+                        self.detailMessage = .key("integer.path", .literal(device.name), .literal("\(session.sampleRate / 1000)"))
+                    } catch { self.fail(.key("integer.failed", .literal(ExclusiveIntegerSession.pcmError(error)))) }
+                    return
+                }
                 if !song.isDSD {
                     self.configurePCMAccess(device, sharedReason: sharedReason)
                     self.pcmDevice = device
@@ -405,7 +436,7 @@ final class MuseModel: ObservableObject {
                 if pcmOnly { reason = .key("dop.routeChanged") }
                 else if self.confirmedMultiplier > 0 {
                     do {
-                        let session = try DoPSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
+                        let session = try ExclusiveIntegerSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
                         try session.start()
                         self.dop = session; self.isDoP = true; self.signalMessage = .literal("\(label) · DoP")
                         self.detailMessage = .key("signal.dop", .literal(label), .literal("\(song.rate / 16000)"), .literal(device.name))
@@ -476,7 +507,7 @@ final class MuseModel: ObservableObject {
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
         if let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
-        guard let song = upcoming.first, !song.isDSD, let current,
+        guard let song = upcoming.first, !song.isDSD, !requiresIntegerOutput(song), let current,
               PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
         let item = AVPlayerItem(url: song.url)
         if native.canInsert(item, after: playingItem) {
@@ -496,6 +527,12 @@ final class MuseModel: ObservableObject {
     }
     private func updateClock() {
         guard playing, nativeScrubID == nil else { return }
+        if let integerPCM {
+            position = integerPCM.position
+            if let failure = integerPCM.failure { fail(.key("integer.failed", .literal(failure))) }
+            else if integerPCM.finished { next() }
+            return
+        }
         if let pcmLease, !pcmLease.held, let current {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return

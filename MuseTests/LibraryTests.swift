@@ -3,6 +3,15 @@ import AVFoundation
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testAlbumArrowNavigationAcrossPartialRows() {
+        XCTAssertEqual(MuseAlbumWall.destination(from: nil, key: .downArrow, columns: 4, count: 10), 0)
+        XCTAssertEqual(MuseAlbumWall.destination(from: 3, key: .rightArrow, columns: 4, count: 10), 4)
+        XCTAssertEqual(MuseAlbumWall.destination(from: 4, key: .leftArrow, columns: 4, count: 10), 3)
+        XCTAssertEqual(MuseAlbumWall.destination(from: 6, key: .downArrow, columns: 4, count: 10), 9)
+        XCTAssertEqual(MuseAlbumWall.destination(from: 9, key: .downArrow, columns: 4, count: 10), 9)
+        XCTAssertEqual(MuseAlbumWall.destination(from: 9, key: .upArrow, columns: 3, count: 10), 6)
+    }
+
     @MainActor func testMuteRestoresVolumeAcrossRelaunchAndHonorsSliderChanges() {
         let suite = UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -114,6 +123,34 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(albums.sorted(by: MuseAlbumSort.title.precedes).map(\.title), ["A", "B", "C"])
         XCTAssertEqual(albums.sorted(by: MuseAlbumSort.directory.precedes).map(\.title), ["B", "C", "A"])
         XCTAssertEqual(albums.sorted(by: MuseAlbumSort.artist.precedes).map(\.title), ["C", "A", "B"])
+    }
+
+    func testArtistWallMatchesExactAlbumCreditRatherThanOtherMetadata() {
+        func album(_ title: String, _ credit: String) -> MuseAlbum {
+            let song = Song(url: URL(fileURLWithPath: "/\(title)/1.flac"), title: "Alexis Cole", artist: "Performer",
+                            album: title, albumArtist: credit, disc: 1, number: 1, duration: 10, rate: 44100,
+                            channels: 2, cover: nil, sacd: nil)
+            return MuseAlbum(id: song.albumID, songs: [song])
+        }
+
+        let albums = [album("A", "Alexis Cole"), album("B", " alexis cole "), album("C", "Alexis Cole Trio"),
+                      album("Alexis Cole", "Other")]
+        XCTAssertEqual(albums.filter { $0.matchesArtist("Alexis Cole") }.map(\.title), ["A", "B"])
+    }
+
+    func testArtistDirectoryIncludesGuestsAndUsesFirstAlbumCover() {
+        func track(_ album: String, _ artist: String, _ credit: String) -> Song {
+            Song(url: URL(fileURLWithPath: "/\(album)/\(artist).flac"), title: "Track", artist: artist,
+                 album: album, albumArtist: credit, disc: 1, number: 1, duration: 10, rate: 44100,
+                 channels: 2, cover: URL(fileURLWithPath: "/\(album)/cover.jpg"), sacd: nil)
+        }
+        let solo = MuseAlbum(id: "solo", songs: [track("Z", "Guest", "Guest")])
+        let compilation = MuseAlbum(id: "comp", songs: [track("A", " guest ", "Band"), track("A", "Other", "Band")])
+        let artists = MuseArtist.list(from: [solo, compilation])
+        XCTAssertEqual(artists.map(\.id), ["band", "guest", "other"])
+        XCTAssertEqual(artists[1].albumIDs, ["solo", "comp"])
+        XCTAssertEqual(artists[1].cover, compilation.cover)
+        XCTAssertEqual(artists[0].albumIDs, ["comp"])
     }
 
     func testCompilationGroupsPerformersAndDiscsButSeparatesEditions() {

@@ -67,7 +67,7 @@ struct FlacFile {
     /// `Data(contentsOf:, .mappedIfSafe)` silently falls back to a full
     /// file copy on non-local volumes, which made sidebar title precompute
     /// O(album_bytes) instead of O(metadata_bytes).
-    /// Summary reads retain only Vorbis comments and seek past all other blocks;
+    /// Summary reads retain STREAMINFO and Vorbis comments and seek past all other blocks;
     /// the resulting partial model is for reading, not rewriting the file.
     static func read(_ url: URL, summaryOnly: Bool = false) throws -> FlacFile {
         let handle = try FileHandle(forReadingFrom: url)
@@ -117,7 +117,7 @@ struct FlacFile {
             let type = header[0] & 0x7F
             let len = (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
             p += 4
-            if summaryOnly && type != FlacBlockType.vorbisComment {
+            if summaryOnly && type != FlacBlockType.vorbisComment && type != FlacBlockType.streamInfo {
                 guard UInt64(p + len) <= fileSize else { throw FlacError.truncated }
                 try handle.seek(toOffset: UInt64(p + len))
             } else {

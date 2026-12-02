@@ -7,6 +7,7 @@ final class DoPBuffer {
     let capacity: Int
     let layout: DoPLayout
     let total: Int64
+    private let dsd: Bool
     private let bytes: UnsafeMutableRawPointer
     private let counters = UnsafeMutablePointer<Int64>.allocate(capacity: 4)
     private var tailFrames: UInt64 = 0 // callback only
@@ -16,7 +17,8 @@ final class DoPBuffer {
     var fault: Int64 { OSAtomicAdd64Barrier(0,counters+2) }
     var drained: Bool { OSAtomicAdd64Barrier(0,counters+3) != 0 }
 
-    init(layout: DoPLayout, total: UInt64, capacity: Int) {
+    init(layout: DoPLayout, total: UInt64, capacity: Int, dsd: Bool = true) {
+        self.dsd = dsd
         self.layout = layout
         self.total = Int64(total)
         self.capacity = capacity
@@ -58,14 +60,18 @@ final class DoPBuffer {
         memcpy(dest,bytes+at*stride,first)
         if first < n*stride { memcpy(dest+first,bytes,n*stride-first) }
         if n != 0 { OSAtomicAdd64Barrier(Int64(n),counters) }
-        // The last partial IO buffer and subsequent drain buffer carry valid DSD silence.
+        // The last partial IO buffer and subsequent drain buffer carry format-specific silence.
         // Do not report finished until the callback *after* the one carrying the final sample.
-        for i in n..<wanted {
-            let marker: UInt8 = (UInt64(total) + tailFrames).isMultiple(of:2) ? 5 : 250
-            let p = (dest+i*stride).assumingMemoryBound(to:UInt8.self)
-            layout.write(p,first:0x69,second:0x69,marker:marker)
-            layout.write(p+layout.bytes,first:0x69,second:0x69,marker:marker)
-            tailFrames &+= 1
+        if dsd {
+            for i in n..<wanted {
+                let marker: UInt8 = (UInt64(total) + tailFrames).isMultiple(of:2) ? 5 : 250
+                let p = (dest+i*stride).assumingMemoryBound(to:UInt8.self)
+                layout.write(p,first:0x69,second:0x69,marker:marker)
+                layout.write(p+layout.bytes,first:0x69,second:0x69,marker:marker)
+                tailFrames &+= 1
+            }
+        } else {
+            memset(dest+n*stride,0,(wanted-n)*stride)
         }
         if r == total { _ = OSAtomicCompareAndSwap64Barrier(0,1,counters+3) }
     }

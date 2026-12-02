@@ -43,12 +43,36 @@ final class DoPTests: XCTestCase {
                 let second = try s.packet(frame:1,origin:0,limit:1,layout:layout)
                 XCTAssertEqual(first+second, Data(golden))
             }
+
             XCTAssertEqual(try s.seekFrame(1/s.carrier),1)
             XCTAssertEqual(try s.packet(frame:1,origin:1,limit:8,layout:le24),Data([0xbb,0xaa,5,0xdd,0xcc,5]))
             XCTAssertEqual(try s.seekFrame(1000),2)
             XCTAssertThrowsError(try s.seekFrame(.nan))
         }
     }
+    func testFLACPreservesLowBitsAndSignedExtremesThroughRender() throws {
+        let fixture = try XCTUnwrap(Data(base64Encoded: "ZkxhQ4AAACISABIAAAAAAG5aCsRDcAAAAAMAAAAAAAAAAAAAAAAAAAAA//hprAAC8AIAgID///8AAAACAIGDP///wAAAQDUR"))
+        try withFile(fixture) { url in
+            let source = try IntegerPCMSource(url: url)
+            XCTAssertEqual(source.carrier, 44100)
+            XCTAssertEqual(source.frames, 3)
+            let packet = try source.packet(frame: 0, origin: 0, limit: 3, layout: le24)
+            let expected: [UInt8] = [3,2,1,253,254,255,255,255,127,0,0,128,1,0,0,255,255,255]
+            XCTAssertEqual(packet, Data(expected))
+            let ring = DoPBuffer(layout: le24, total: 3, capacity: 4, dsd: false)
+            ring.append(packet)
+            var output = [UInt8](repeating: 0xff, count: 24)
+            output.withUnsafeMutableBytes { raw in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 24, mData: raw.baseAddress))
+                ring.render(&list)
+            }
+            XCTAssertEqual(output, expected + Array(repeating: 0, count: 6))
+            let high32 = DoPLayout(bytes: 4, high: true, bigEndian: false)
+            XCTAssertEqual(try source.packet(frame: 1, origin: 1, limit: 1, layout: high32),
+                           Data([0,255,255,127,0,0,0,128]))
+        }
+    }
+
     func testDSFBlockBoundaryBitOrderAndTail() throws {
         var b = Data(repeating:0,count:16384)
         b[4094] = 0x01; b[4095] = 0x02; b[8190] = 0x04; b[8191] = 0x08
@@ -98,14 +122,14 @@ final class DoPTests: XCTestCase {
     func testSessionLifecycleAtEOFWithoutHAL() throws {
         let device = MuseDevice(id:0,uid:"synthetic",name:"test",detail:"",rates:[176400])
         try withFile(dff()) { url in
-            XCTAssertThrowsError(try DoPSession(url:url,device:device,confirmedMultiplier:0,start:0))
-            let session = try DoPSession(url:url,device:device,confirmedMultiplier:64,start:100)
+            XCTAssertThrowsError(try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:0,start:0))
+            let session = try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:100)
             try session.start() // clamped to EOF: must not enumerate or touch any device
             XCTAssertTrue(session.finished); XCTAssertNil(session.failure)
             XCTAssertEqual(session.position,2/176400.0)
             session.stop(); session.stop()
             XCTAssertThrowsError(try session.start())
-            let resumed = try DoPSession(url:url,device:device,confirmedMultiplier:64,start:1/176400.0)
+            let resumed = try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:1/176400.0)
             XCTAssertEqual(resumed.position,1/176400.0)
             resumed.stop()
             XCTAssertThrowsError(try resumed.start())

@@ -68,7 +68,12 @@ struct MuseAlbum: Identifiable, Equatable {
     let songs: [Song]
     var title: String { songs.first?.museAlbum ?? L10n.text("library.unknownAlbum") }
     private let multipleArtists: Bool
-    var artist: String { multipleArtists ? L10n.text("library.variousArtists") : songs.first?.museAlbumArtist ?? L10n.text("library.unknownArtist") }
+    let creditedArtist: String?
+    var artist: String { creditedArtist ?? L10n.text(multipleArtists ? "library.variousArtists" : "library.unknownArtist") }
+
+    func matchesArtist(_ name: String) -> Bool {
+        creditedArtist?.caseInsensitiveCompare(name) == .orderedSame
+    }
     let cover: URL?
     let directoryName: String
     let areas: [String]
@@ -76,8 +81,9 @@ struct MuseAlbum: Identifiable, Equatable {
     init(id: String, songs: [Song]) {
         self.id = id
         directoryName = songs.first?.albumDirectory.lastPathComponent ?? ""
-        let credits = songs.map { ($0.albumArtist.isEmpty ? $0.artist : $0.albumArtist).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        multipleArtists = Set(credits.filter { !$0.isEmpty }).count > 1
+        let credits = songs.map { ($0.albumArtist.isEmpty ? $0.artist : $0.albumArtist).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        multipleArtists = Set(credits.map { $0.lowercased() }).count > 1
+        creditedArtist = multipleArtists ? nil : credits.first
         self.songs = songs.sorted {
             let lhs = $0.albumDisc, rhs = $1.albumDisc
             if lhs != rhs { return lhs < rhs }
@@ -97,6 +103,31 @@ struct MuseAlbum: Identifiable, Equatable {
 
     func songs(in area: String) -> [Song] {
         areas.count == 1 && areas.first == area ? songs : songs.filter { ($0.area ?? "") == area }
+    }
+}
+
+struct MuseArtist: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let cover: URL?
+    var albumIDs: Set<String>
+
+    static func list(from albums: [MuseAlbum]) -> [Self] {
+        var index: [String: Self] = [:]
+        for album in albums.sorted(by: MuseAlbumSort.title.precedes) {
+            for song in album.songs {
+                for credit in [song.artist, song.albumArtist] {
+                    let name = credit.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { continue }
+                    let key = name.lowercased()
+                    index[key, default: Self(id: key, name: name, cover: album.cover, albumIDs: [])].albumIDs.insert(album.id)
+                }
+            }
+        }
+        return index.values.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
     }
 }
 
