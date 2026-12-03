@@ -278,6 +278,9 @@ final class LANAudio: NSObject, ObservableObject {
     private var maxPacketGap: TimeInterval = 0
     private var maxHandlingDelay: TimeInterval = 0
     private var underrunAt: TimeInterval?
+    private var pcmRateTask: Task<Void, Never>?
+    private var pcmTotalFrames: Int64 = 0
+    private var pcmReadSeconds = 0.0
     private var atEnd = false
     private weak var model: MuseModel?
 
@@ -402,6 +405,8 @@ final class LANAudio: NSObject, ObservableObject {
         } else { throw MuseError.message(L10n.text("lan.identityError")) }
     }
     private func resetAudio() {
+        pcmRateTask?.cancel(); pcmRateTask = nil
+        pcmTotalFrames = 0; pcmReadSeconds = 0
         servingID = nil
         (reader as? LANDSDPCMReader)?.cancel()
         conversionSource = nil; conversionTarget = nil
@@ -512,6 +517,7 @@ final class LANAudio: NSObject, ObservableObject {
                 throw MuseError.message(L10n.text("lan.format"))
             }
             reader = source; title = song.museTitle
+            startPCMRateLog(source.id, rate: f.sampleRate, sending: true)
             send(token != nil ? .playbackPCM(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: LANBufferWindow.pcmCreditLimit)
                  : .begin(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: LANBufferWindow.pcmCreditLimit))
         } catch { report(error) }
@@ -521,6 +527,7 @@ final class LANAudio: NSObject, ObservableObject {
         do {
             let bytes = try PropertyListEncoder().encode(message)
             try session.send(try channel?.seal(bytes) ?? bytes, toPeers: [connected], with: .reliable)
+            if case .samples(_, let frames, _) = message { pcmTotalFrames += Int64(frames) }
         } catch { audioFailed(error.localizedDescription) }
     }
     private func audioFailed(_ text: String) {
@@ -539,12 +546,15 @@ final class LANAudio: NSObject, ObservableObject {
         guard pendingReads < limit else { report(MuseError.message(L10n.text("lan.format"))); return }
         pendingReads += 1
         source.queue.async {
+            let start = ProcessInfo.processInfo.systemUptime
             let result = Result { try source.next() }
+            let readSeconds = ProcessInfo.processInfo.systemUptime - start
             DispatchQueue.main.async {
                 guard self.reader === source else { return }
                 self.pendingReads -= 1
                 switch result {
                 case .success(let packet):
+                    if case .samples = packet { self.pcmReadSeconds += readSeconds }
                     self.send(packet)
                     if case .end = packet { self.reader = nil }
                 case .failure(let error): self.report(error)
@@ -648,6 +658,7 @@ final class LANAudio: NSObject, ObservableObject {
             if managed { model?.remoteReady("LAN · PCM · \(rate/1000) kHz", dop: false) }
             let window = LANBufferWindow(rate: rate, maxCredits: maxCredits)
             pcmWindow = window
+            startPCMRateLog(id, rate: rate, sending: false)
             Self.pcmLog.notice("start stream=\(id.uuidString, privacy: .public) rateHz=\(rate) channels=\(channels) credits=\(window.creditLimit) legacy=\(maxCredits == nil) capacityFrames=\(window.capacity)")
             requestAudio(id, window: window, buffered: queuedFrames)
         case .convertDSD(let id):
@@ -656,6 +667,7 @@ final class LANAudio: NSObject, ObservableObject {
             let token = servingID
             resetAudio(); servingID = token
             reader = try LANDSDPCMReader(id: id, url: original.url, decoder: decoder, start: original.start)
+            startPCMRateLog(id, rate: Double(LANDSDPCMReader.rate), sending: true)
             title = "\(original.name) · DSD → PCM (88.2 kHz)"
             send(token != nil ? .playbackPCM(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: LANBufferWindow.pcmCreditLimit)
                  : .begin(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: LANBufferWindow.pcmCreditLimit))
@@ -747,6 +759,7 @@ final class LANAudio: NSObject, ObservableObject {
                     } else if self.queuedFrames == 0 && !self.holdingPCM { self.finishedTrack() }
                 }
             }
+            pcmTotalFrames += Int64(n)
             startPCMIfReady()
             requestAudio(id, window: window, buffered: queuedFrames)
         case .end(let id):
@@ -769,6 +782,26 @@ final class LANAudio: NSObject, ObservableObject {
         resetAudio()
         conversionTarget = (id, device)
         send(.convertDSD(id))
+    }
+
+    private func startPCMRateLog(_ id: UUID, rate: Double, sending: Bool) {
+        let start = ProcessInfo.processInfo.systemUptime
+        pcmRateTask = Task { [weak self] in
+            var previous = start, frames: Int64 = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime, interval = now - previous
+                let total = self.pcmTotalFrames, delta = total - frames
+                let fps = Int(Double(delta)/interval)
+                if sending {
+                    Self.pcmLog.notice("tx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) intervalMs=\(Int(interval*1000)) readMs=\(Int(self.pcmReadSeconds*1000)) pendingReads=\(self.pendingReads) eof=\(self.reader == nil)")
+                } else {
+                    Self.pcmLog.notice("rx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) intervalMs=\(Int(interval*1000)) queuedMs=\(Int(Double(self.queuedFrames)*1000/rate)) outstanding=\(self.outstanding) held=\(self.holdingPCM) recovering=\(self.recovery.waiting) eof=\(self.atEnd)")
+                }
+                previous = now; frames = total; self.pcmReadSeconds = 0
+            }
+        }
     }
 
     private func startPCMIfReady() {
