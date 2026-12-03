@@ -218,6 +218,7 @@ struct MuseQueue: View {
 
 struct MuseOutputSettings: View {
     @EnvironmentObject var model: MuseModel
+    @EnvironmentObject private var raatMonitor: RAATMonitor
     @Environment(\.dismiss) private var dismiss
     @State private var pending: Int?
     @State private var pendingUID = ""
@@ -254,6 +255,18 @@ struct MuseOutputSettings: View {
                     LabeledContent(L10n.text("output.carriers"), value: rates.isEmpty ? L10n.text("output.unknown") : rates.joined(separator: L10n.text("common.listSeparator")))
                     Text(L10n.text("output.carriers.help"))
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("RAAT") {
+                    Button(L10n.text(raatMonitor.discovering ? "raat.searching" : "raat.discover")) {
+                        raatMonitor.refresh()
+                    }.disabled(raatMonitor.discovering)
+                    if let error = raatMonitor.discoveryError { Text(error).foregroundStyle(.secondary) }
+                    if let error = raatMonitor.listenerError { Text(error).foregroundStyle(.secondary) }
+                    if raatMonitor.searched && raatMonitor.endpoints.isEmpty { Text(L10n.text("raat.none")) }
+                    ForEach(raatMonitor.endpoints) { device in
+                        LabeledContent(device.name, value: "\(device.address):\(device.port)")
+                    }
+                    Text(L10n.text("raat.help")).font(.caption).foregroundStyle(.secondary)
                 }
                 Section(L10n.text("output.pcm")) {
                     Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))

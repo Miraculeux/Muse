@@ -457,6 +457,12 @@ final class MuseModel: ObservableObject {
         if mediaKeys == nil { mediaKeys = MediaKeys(model: self) }
     }
 
+    func pauseForLAN() {
+        updateClock()
+        stopTransport()
+        if current != nil { signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
+    }
+
     func shutdown() {
         mediaKeys?.stop(); mediaKeys = nil
         scanTask?.cancel()

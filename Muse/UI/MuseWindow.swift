@@ -23,6 +23,7 @@ struct MuseWindow: View {
     @State private var includeParticipation = false
     @State private var artists: [MuseArtist] = []
     @State private var outputOpen = false
+    @State private var lanOpen = false
     @State private var queueOpen = false
     @State private var pendingRemoval: URL?
     @State private var hiddenNotice: String?
@@ -99,6 +100,7 @@ struct MuseWindow: View {
         }
         .frame(minWidth: 850, minHeight: 520)
         .sheet(isPresented: $outputOpen) { MuseOutputSettings().environmentObject(model) }
+        .sheet(isPresented: $lanOpen) { MuseLANWindow().environmentObject(model) }
         .alert(L10n.text("folder.confirm"),
                isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                presenting: pendingRemoval) { url in
@@ -180,6 +182,8 @@ struct MuseWindow: View {
                 .disabled(model.busy != nil || model.roots.isEmpty).help(L10n.text("library.rescan.help"))
             Button { outputOpen = true } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
                 .help(L10n.text("output.settings.help"))
+            Button { lanOpen = true } label: { Label(L10n.text("lan.title"), systemImage: "network") }
+                .help(L10n.text("lan.title"))
             Toggle(isOn: $queueOpen) { Label(L10n.text("queue.title"), systemImage: "sidebar.right") }
                 .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
         }

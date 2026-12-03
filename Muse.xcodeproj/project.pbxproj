@@ -16,12 +16,16 @@
 		29C6DC5C8566C2A1787D6F01 /* LocalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A923207B4EC399096290649 /* LocalizationTests.swift */; };
 		33805610CDCEE7EC31BDA936 /* DoPSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE6DE5BCD34019B436A57AD /* DoPSession.swift */; };
 		33F18E9F21F027D58C8D390E /* MediaFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F276CA53166A9494022D3497 /* MediaFile.swift */; };
+		3D6ED1406167E3680D64B873 /* RAATDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5F861C112C77BBDAD742CC8 /* RAATDiscovery.swift */; };
 		3F55509F9C995AF33CD324D8 /* MediaTechnicalInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */; };
 		3F5DF984E9C7AB9520BA6123 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 6EF697AB8356BE2923CBE119 /* Localizable.strings */; };
 		44CD1DB7700149AB65E3A2A1 /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D7886D72C6A88A20600B73 /* Localization.swift */; };
+		4F79119267C7645C71C0EE01 /* LANAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = D09971F3D5B735A90FD13503 /* LANAudio.swift */; };
 		5C644782BCA0E860D3F8FB67 /* MatroskaFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C5C1C2F6F9202115957919 /* MatroskaFile.swift */; };
 		5D3283E2B3F549CC5B9AB7D9 /* DFFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343986A9AC216C762DFD2AD2 /* DFFFile.swift */; };
+		5E8BC546513346F2C9F6DD04 /* LANAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACB0A2AFB75D6158CBB6494E /* LANAudioTests.swift */; };
 		64BBAD84A692F87772C44866 /* ExclusiveFilePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */; };
+		68C7FA7A98BB0A6E8A05DD75 /* RAATDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */; };
 		75F404DCCC2C05AE3C84C0E9 /* Muse.icns in Resources */ = {isa = PBXBuildFile; fileRef = 7A65133AAC4F2BD54F2BFBFB /* Muse.icns */; };
 		76E68F2B295C8C44FFD0E9C0 /* ID3v2File.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448E99072BEBEA5086E7F99F /* ID3v2File.swift */; };
 		7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40454937BA3DBBDEBBDB5291 /* PCMStream.swift */; };
@@ -53,6 +57,7 @@
 		F0F19D4F5684BE5F455C1ED6 /* FlacFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0A9C8F35650E642ED96258A /* FlacFile.swift */; };
 		F157D36A833977D4692E430C /* ImageFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */; };
 		F5D162D8C84A88B736B5E662 /* DoPTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA85B04608D57D6BD4FD876 /* DoPTests.swift */; };
+		FC5B69D0F1F5237FC2B568EF /* MuseLANWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71AFA5709457BA4F9A26E91 /* MuseLANWindow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -88,6 +93,7 @@
 		6C1F73BD118D2DCD11EC93BF /* AudioOutputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputs.swift; sourceTree = "<group>"; };
 		726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseBrowser.swift; sourceTree = "<group>"; };
 		767A3C011B5E863EFF4E9847 /* PCMExclusiveLeaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMExclusiveLeaseTests.swift; sourceTree = "<group>"; };
+		7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAATDiscoveryTests.swift; sourceTree = "<group>"; };
 		7A65133AAC4F2BD54F2BFBFB /* Muse.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Muse.icns; sourceTree = "<group>"; };
 		882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTests.swift; sourceTree = "<group>"; };
 		8AEF0169D0203C60E1510144 /* tone.flac */ = {isa = PBXFileReference; path = tone.flac; sourceTree = "<group>"; };
@@ -100,18 +106,22 @@
 		9AE6DE5BCD34019B436A57AD /* DoPSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPSession.swift; sourceTree = "<group>"; };
 		A0A9C8F35650E642ED96258A /* FlacFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlacFile.swift; sourceTree = "<group>"; };
 		A7D7886D72C6A88A20600B73 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
+		ACB0A2AFB75D6158CBB6494E /* LANAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAudioTests.swift; sourceTree = "<group>"; };
 		B3AEAF7A5E21CFF59D448B01 /* MP4File.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP4File.swift; sourceTree = "<group>"; };
 		B8C5C1C2F6F9202115957919 /* MatroskaFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatroskaFile.swift; sourceTree = "<group>"; };
 		BBA85B04608D57D6BD4FD876 /* DoPTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPTests.swift; sourceTree = "<group>"; };
 		BC19E4BC618EC6F5DCBECB53 /* Muse.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Muse.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C5F861C112C77BBDAD742CC8 /* RAATDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAATDiscovery.swift; sourceTree = "<group>"; };
 		C6261100DC5F5F19028AFEA6 /* tone.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = tone.mp3; sourceTree = "<group>"; };
 		C7A2237DF2350FCF5DF2F8DB /* MetadataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataService.swift; sourceTree = "<group>"; };
 		CBEA8351711A67C910C57A75 /* PCMExclusiveLease.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMExclusiveLease.swift; sourceTree = "<group>"; };
+		D09971F3D5B735A90FD13503 /* LANAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAudio.swift; sourceTree = "<group>"; };
 		D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageFile.swift; sourceTree = "<group>"; };
 		D5AAF812C74F267CAEE76183 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		DA2FDF247260832C5B6D2860 /* MuseWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseWindow.swift; sourceTree = "<group>"; };
 		E1B7D616E4B4DC803699DBC6 /* PCMRateMatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMRateMatchTests.swift; sourceTree = "<group>"; };
 		E35E077E58810428253E9097 /* DSDSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSDSource.swift; sourceTree = "<group>"; };
+		E71AFA5709457BA4F9A26E91 /* MuseLANWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseLANWindow.swift; sourceTree = "<group>"; };
 		EB4A55B2D7ACE00A37D118C3 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		F276CA53166A9494022D3497 /* MediaFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFile.swift; sourceTree = "<group>"; };
 		FC7A8CAA9E4ADD9088863B07 /* IntegerPCMSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntegerPCMSource.swift; sourceTree = "<group>"; };
@@ -145,10 +155,12 @@
 			children = (
 				07A95EFF2D5A586025C605B1 /* DecoderTests.swift */,
 				BBA85B04608D57D6BD4FD876 /* DoPTests.swift */,
+				ACB0A2AFB75D6158CBB6494E /* LANAudioTests.swift */,
 				882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */,
 				2A923207B4EC399096290649 /* LocalizationTests.swift */,
 				767A3C011B5E863EFF4E9847 /* PCMExclusiveLeaseTests.swift */,
 				E1B7D616E4B4DC803699DBC6 /* PCMRateMatchTests.swift */,
+				7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */,
 				1FFB1D13BE47E5C8237B2712 /* SACDTests.swift */,
 				A9406866D8DBE272F93AA196 /* Fixtures */,
 			);
@@ -184,6 +196,7 @@
 			isa = PBXGroup;
 			children = (
 				726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */,
+				E71AFA5709457BA4F9A26E91 /* MuseLANWindow.swift */,
 				3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */,
 				04483D64A358B6C5D29E114F /* MusePlayback.swift */,
 				DA2FDF247260832C5B6D2860 /* MuseWindow.swift */,
@@ -201,6 +214,7 @@
 				FC7A8CAA9E4ADD9088863B07 /* IntegerPCMSource.swift */,
 				CBEA8351711A67C910C57A75 /* PCMExclusiveLease.swift */,
 				40B5DD633ED499D18C60519C /* PCMRateMatch.swift */,
+				C5F861C112C77BBDAD742CC8 /* RAATDiscovery.swift */,
 			);
 			path = Audio;
 			sourceTree = "<group>";
@@ -244,6 +258,7 @@
 			isa = PBXGroup;
 			children = (
 				4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */,
+				D09971F3D5B735A90FD13503 /* LANAudio.swift */,
 				8E3221E969B534A5A0E7B6B7 /* MediaKeys.swift */,
 				4D84145BDA944ECC69312F59 /* OutputMonitor.swift */,
 				40454937BA3DBBDEBBDB5291 /* PCMStream.swift */,
@@ -395,6 +410,7 @@
 				C7DB5A4E4E9599035620ABF1 /* IOStreaming.swift in Sources */,
 				F157D36A833977D4692E430C /* ImageFile.swift in Sources */,
 				9BBA13F44037BDEFFE8DF8A8 /* IntegerPCMSource.swift in Sources */,
+				4F79119267C7645C71C0EE01 /* LANAudio.swift in Sources */,
 				00778CCABD2A0A2AC8E9CBD8 /* Library.swift in Sources */,
 				44CD1DB7700149AB65E3A2A1 /* Localization.swift in Sources */,
 				B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */,
@@ -406,6 +422,7 @@
 				D9A88DABCBE7E1BF426CC67D /* MetadataService.swift in Sources */,
 				0E58A15904829B908F24E5F8 /* MuseApp.swift in Sources */,
 				0AD27D5533798C6B97229D78 /* MuseBrowser.swift in Sources */,
+				FC5B69D0F1F5237FC2B568EF /* MuseLANWindow.swift in Sources */,
 				A7EA4DFE73C9D1F8767A0F13 /* MuseLibrary.swift in Sources */,
 				255350326DABA39066F27E05 /* MuseModel.swift in Sources */,
 				9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */,
@@ -414,6 +431,7 @@
 				8CE4C2E5EDA7C157743DBB7F /* PCMExclusiveLease.swift in Sources */,
 				BAB151CAEFCE8F8EBAE778C2 /* PCMRateMatch.swift in Sources */,
 				7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */,
+				3D6ED1406167E3680D64B873 /* RAATDiscovery.swift in Sources */,
 				E3502E733A12763EB203E843 /* SACD.swift in Sources */,
 				A652CB16BEBC88C6099AB391 /* TechnicalInfoService.swift in Sources */,
 			);
@@ -425,10 +443,12 @@
 			files = (
 				E5675ABA8F483363A3745684 /* DecoderTests.swift in Sources */,
 				F5D162D8C84A88B736B5E662 /* DoPTests.swift in Sources */,
+				5E8BC546513346F2C9F6DD04 /* LANAudioTests.swift in Sources */,
 				1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */,
 				29C6DC5C8566C2A1787D6F01 /* LocalizationTests.swift in Sources */,
 				9A6EE878BEF5646472BC2E15 /* PCMExclusiveLeaseTests.swift in Sources */,
 				B58410514D83D20B1EC21B1F /* PCMRateMatchTests.swift in Sources */,
+				68C7FA7A98BB0A6E8A05DD75 /* RAATDiscoveryTests.swift in Sources */,
 				E8B5CBB3871F48792006E5DA /* SACDTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
