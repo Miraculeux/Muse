@@ -76,6 +76,36 @@ final class DoPTests: XCTestCase {
         }
     }
 
+    func testLocalReadAheadBoundsRefillsAndPreservesDoPPhaseAfterSeek() throws {
+        let capacity = 176400 * 5, origin: UInt64 = 7, start = origin + 44101
+        let total = Int(start) + capacity + 17
+        var payload = Data(repeating: 0x69, count: total*4)
+        payload.replaceSubrange(Int(start)*4..<Int(start)*4+4, with: [1,2,3,4])
+        payload.replaceSubrange(payload.count-4..<payload.count, with: [5,6,7,8])
+        try withFile(dff(payload: payload)) { url in
+            let cache = LocalDSDReadAhead(source: try DSDSource(url: url), from: start)
+            defer { cache.stop() }
+            func waitForWindow() {
+                let end = Date().addingTimeInterval(5)
+                while cache.buffered < capacity && Date() < end { Thread.sleep(forTimeInterval: 0.005) }
+                XCTAssertEqual(cache.buffered, capacity)
+            }
+            waitForWindow()
+            let first = try cache.packet(frame: start, origin: origin, limit: 17, layout: le24)
+            XCTAssertEqual(first.prefix(6), Data([3,1,250,4,2,250]))
+            waitForWindow()
+            var frame = start + 17, last = Data()
+            while frame < UInt64(total) {
+                last = try cache.packet(frame: frame, origin: origin, limit: 8192, layout: le24)
+                guard !last.isEmpty else { return XCTFail("Missing buffered tail") }
+                frame += UInt64(last.count/6)
+            }
+            XCTAssertEqual(frame, UInt64(total))
+            XCTAssertEqual(last.suffix(6), Data([7,5,250,8,6,250]))
+            XCTAssertEqual(cache.buffered, 0)
+        }
+    }
+
     func testFLACPreservesLowBitsAndSignedExtremesThroughRender() throws {
         let fixture = try XCTUnwrap(Data(base64Encoded: "ZkxhQ4AAACISABIAAAAAAG5aCsRDcAAAAAMAAAAAAAAAAAAAAAAAAAAA//hprAAC8AIAgID///8AAAACAIGDP///wAAAQDUR"))
         try withFile(fixture) { url in

@@ -166,6 +166,17 @@ struct MuseFolder: Identifiable {
     }
 }
 
+enum MuseCoverImage {
+    static func load(_ url: URL) -> CGImage? {
+        guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 480
+        ] as CFDictionary)
+    }
+}
+
 private actor MuseThumbnails {
     static let shared = MuseThumbnails()
     private let cache = NSCache<NSURL, NSImage>()
@@ -174,13 +185,7 @@ private actor MuseThumbnails {
 
     func image(_ url: URL) -> NSImage? {
         if let hit = cache.object(forKey: url as NSURL) { return hit }
-        guard !Task.isCancelled, url.isFileURL,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 480
-              ] as CFDictionary) else { return nil }
+        guard !Task.isCancelled, let cg = MuseCoverImage.load(url) else { return nil }
         let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(image, forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
         return image

@@ -70,7 +70,6 @@ final class PCMStream {
     private var reader: Task<Void, Never>?
     private var active = true
     private var pending = 0
-    private var primedFrames = 0
     private var eof = false
     private var onEnd: ((String?) -> Void)?
     private let startTime: Double
@@ -85,10 +84,11 @@ final class PCMStream {
         Bundle.main.url(forAuxiliaryExecutable: "muse-decoder")
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
-    init(url: URL, device: MuseDevice, start: Double, volume: Double, head: PCMHead? = nil, onEnd: @escaping (String?) -> Void) throws {
+    init(url: URL, device: MuseDevice, start: Double, volume: Double, head: PCMHead? = nil,
+         decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
-        guard let executable = Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
+        guard let executable = decoderURL ?? Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
         var target = AudioDeviceID(device.id)
         let output = engine.outputNode
         guard let unit = output.audioUnit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
@@ -138,19 +138,23 @@ final class PCMStream {
             defer { permits.continuation.finish(); try? input.close() }
             var leftover = Data()
             var prefixOffset = 0
+            var firstBlock = true
             do {
                 var atEnd = false
                 while !Task.isCancelled && !atEnd {
+                    // Start with at most 1024 frames; use larger blocks for sustained read-ahead.
+                    let wanted = firstBlock ? min(blockBytes, 1024 * 8) : blockBytes
                     if let prefix, prefixOffset < prefix.count {
-                        let end = min(prefixOffset + blockBytes, prefix.count)
+                        let end = min(prefixOffset + wanted, prefix.count)
                         leftover.append(prefix[prefixOffset..<end])
                         prefixOffset = end
                     }
-                    while leftover.count < blockBytes && !Task.isCancelled {
-                        guard let chunk = try input.read(upToCount: blockBytes - leftover.count), !chunk.isEmpty else {
+                    while leftover.count < wanted && !Task.isCancelled {
+                        guard let chunk = try input.read(upToCount: wanted - leftover.count), !chunk.isEmpty else {
                             atEnd = true; break
                         }
                         leftover.append(chunk)
+                        if firstBlock && leftover.count >= 8 { break }
                     }
                     let frames = leftover.count / 8
                     guard frames > 0 else { continue }
@@ -166,6 +170,7 @@ final class PCMStream {
                     }
                     leftover = Data(leftover.dropFirst(frames * 8))
                     await self?.schedule(buffer, permit: permits.continuation)
+                    firstBlock = false
                 }
                 guard !Task.isCancelled else { return }
                 process.waitUntilExit()
@@ -190,10 +195,7 @@ final class PCMStream {
                 if self.pending == 0 && self.eof { self.end(nil) }
             }
         }
-        if !node.isPlaying {
-            primedFrames += Int(buffer.frameLength)
-            if primedFrames >= Int(sampleRate.rounded()) * PCMHead.seconds { node.play() }
-        }
+        if !node.isPlaying { node.play() }
     }
     private func drained() {
         eof = true

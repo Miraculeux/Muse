@@ -208,3 +208,59 @@ final class DSDSource {
         return result
     }
 }
+
+/// After the device is primed, only this worker reads the local file. A slow read never
+/// holds the FIFO lock or blocks the output pump and its route checks.
+final class LocalDSDReadAhead: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var chunks: [Data] = []
+    private var offset = 0
+    private var count = 0
+    private var nextFrame: UInt64
+    private var cancelled = false
+    private var failure: Error?
+    var buffered: Int { condition.withLock { count } }
+
+    init(source: DSDSource, from start: UInt64) {
+        nextFrame = start
+        let capacity = Int(source.carrier) * PCMHead.seconds
+        DispatchQueue(label: "Muse.DoP.readAhead", qos: .userInitiated).async { [self] in
+            var frame = start
+            while frame < source.frames {
+                condition.lock()
+                while count == capacity && !cancelled { condition.wait() }
+                let limit = min(capacity-count, 8192), done = cancelled
+                condition.unlock()
+                if done { return }
+                do {
+                    let data = try source.rawFrames(frame: frame, limit: limit)
+                    guard !data.isEmpty else { throw DoPError.io(L10n.text("dop.unexpectedEOF")) }
+                    condition.withLock {
+                        chunks.append(data); count += data.count/4
+                    }
+                    frame += UInt64(data.count/4)
+                } catch {
+                    condition.withLock { failure = error }
+                    return
+                }
+            }
+        }
+    }
+
+    func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data {
+        let raw: Data = try condition.withLock {
+            if let failure { throw failure }
+            guard frame == nextFrame else { throw DoPError.io(L10n.text("dsd.seek")) }
+            guard let head = chunks.first else { return Data() }
+            let size = min(limit*4, head.count-offset)
+            let bytes = head.subdata(in: offset..<offset+size)
+            offset += size; count -= size/4; nextFrame += UInt64(size/4)
+            if offset == head.count { chunks.removeFirst(); offset = 0 }
+            condition.signal()
+            return bytes
+        }
+        return DSDSource.pack(raw, frame: frame-origin, layout: layout)
+    }
+
+    func stop() { condition.withLock { cancelled = true; condition.signal() } }
+}

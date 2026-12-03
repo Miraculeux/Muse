@@ -11,6 +11,7 @@ struct RemoteMetadata: Codable {
     let coverID: UUID?
     let area: String?
     var directoryName: String?
+    var transportControls: Bool?
 }
 
 enum RemoteLibrary {
@@ -23,18 +24,16 @@ enum RemoteLibrary {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Muse/RemoteLibraries/\(id(peer).uuidString)", isDirectory: true)
     }
+    // ImageIO identifies the format from the data; keep this path for older offline catalogs.
     static func art(_ id: UUID, in dir: URL) -> URL { dir.appendingPathComponent(id.uuidString + ".jpg") }
 
     static func thumbnail(_ url: URL) throws -> Data {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 240] as CFDictionary) else { throw CocoaError(.fileReadCorruptFile) }
+        guard let image = MuseCoverImage.load(url) else { throw CocoaError(.fileReadCorruptFile) }
         let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+        CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw CocoaError(.fileWriteUnknown) }
         return data as Data
     }

@@ -2,6 +2,27 @@ import XCTest
 @testable import Muse
 
 final class DecoderTests: XCTestCase {
+    @MainActor
+    func testLocalPCMStartsBeforeNextDecoderBlockOrEOF() async throws {
+        guard let device = AudioOutputs.list().first(where: { $0.uid == AudioOutputs.defaultUID() }) else {
+            throw XCTSkip("Requires a working default audio output")
+        }
+        let decoder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: decoder) }
+        // Emit only 1024 silent stereo frames and keep stdout open.
+        try Data("#!/bin/sh\n/bin/dd if=/dev/zero bs=8192 count=1 2>/dev/null\nexec /bin/sleep 8\n".utf8).write(to: decoder)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: decoder.path)
+        let stream = try PCMStream(url: decoder, device: device, start: 0, volume: 0, decoderURL: decoder) { message in
+            XCTFail("Unexpected completion: \(message ?? "EOF")")
+        }
+        defer { stream.stop() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !stream.node.isPlaying, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(stream.node.isPlaying, "Do not wait for five seconds of decoded samples or EOF")
+    }
+
     func testPredecodedDSDHeadJoinsLiveTailWithoutDroppingOrRepeatingSamples() async throws {
         let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
         let rate = 48000, blocks = 460 // Just over five seconds of stereo DSD64.

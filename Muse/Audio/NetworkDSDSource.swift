@@ -5,25 +5,29 @@ final class NetworkDSDSource: IntegerStreamSource {
     let carrier: Double
     let frames: UInt64
     var duration: Double { Double(frames)/carrier }
-    let capacity: Int
+    let window: LANBufferWindow
     private let lock = NSLock()
     private var chunks: [Data] = []
     private var received: UInt64 = 0, consumed: UInt64 = 0
     private var offset = 0
     var buffered: Int { lock.withLock { Int(received-consumed) } }
     var complete: Bool { lock.withLock { received == frames } }
+    // Prime two 8 ms producer ticks before starting the exclusive device, not the lookahead window.
+    var readyForOutput: Bool {
+        UInt64(buffered) >= min(frames, UInt64(ceil(carrier * 0.016)))
+    }
 
     init(rate: Int, frames: UInt64) throws {
         guard [64,128,256,512].contains(where: { $0 * 44100 == rate }),
               frames > 0, frames <= UInt64(Int64.max) else { throw MuseError.message(L10n.text("lan.format")) }
         self.frames = frames; carrier = Double(rate)/16
-        capacity = Int(carrier) + 4*8192
+        window = LANBufferWindow(rate: carrier)
     }
     func append(_ bytes: Data, at frame: UInt64) throws {
         try lock.withLock {
             let n = bytes.count/4
             guard frame == received, (1...8192).contains(n), bytes.count == n*4,
-                  UInt64(n) == min(8192, frames-received), Int(received-consumed)+n <= capacity else {
+                  UInt64(n) == min(8192, frames-received), Int(received-consumed)+n <= window.capacity else {
                 throw MuseError.message(L10n.text("lan.format"))
             }
             chunks.append(bytes); received += UInt64(n)

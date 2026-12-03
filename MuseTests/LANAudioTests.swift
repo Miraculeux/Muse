@@ -1,9 +1,32 @@
 import AVFoundation
+import ImageIO
 import CryptoKit
 import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    func testLookaheadIsFilledIndependentlyOfDoPStartup() throws {
+        for rate in [44100, 96000, 192000, 1411200] {
+            let window = LANBufferWindow(rate: Double(rate))
+            var buffered = 0
+            while window.canRequest(buffered: buffered, outstanding: 0) { buffered += 8192 }
+            XCTAssertGreaterThanOrEqual(buffered, rate*5)
+            XCTAssertFalse(window.canRequest(buffered: buffered-8192, outstanding: 1))
+            XCTAssertTrue(window.canRequest(buffered: buffered-8192, outstanding: 0))
+        }
+        for multiplier in [64,128,256,512] {
+            let rate = 44100*multiplier
+            let source = try NetworkDSDSource(rate: rate, frames: UInt64(rate))
+            XCTAssertFalse(source.readyForOutput)
+            for frame in stride(from: 0, to: 24576, by: 8192) where !source.readyForOutput {
+                try source.append(Data(repeating: 0x69, count: 8192*4), at: UInt64(frame))
+            }
+            XCTAssertTrue(source.readyForOutput)
+            XCTAssertLessThan(Double(source.buffered)/source.carrier, 0.05)
+            XCTAssertTrue(source.window.canRequest(buffered: source.buffered, outstanding: 0))
+        }
+    }
+
     func testPCMChunksPreserveChannelsAndFinalPartialBuffer() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -26,6 +49,12 @@ final class LANAudioTests: XCTestCase {
             XCTAssertEqual(data, expected)
         }
         guard case .end(reader.id) = try reader.next() else { return XCTFail("Missing end of stream") }
+        let token = UUID(), offset = 4410
+        let resumed = try LANReader(url, id: token, start: 0.1)
+        guard case let .samples(id, n, data) = try resumed.next() else { return XCTFail("Missing resumed PCM") }
+        XCTAssertEqual(id, token)
+        XCTAssertEqual(n, 9001-offset)
+        XCTAssertEqual(data.withUnsafeBytes { $0.loadUnaligned(as: Float.self) }, planes[0][offset])
     }
 
     @MainActor
@@ -37,13 +66,13 @@ final class LANAudioTests: XCTestCase {
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
         let icon = try XCTUnwrap(Bundle.main.url(forResource: "Muse", withExtension: "icns"))
-        try RemoteLibrary.thumbnail(icon).write(to: dir.appendingPathComponent("cover.jpg"))
+        try RemoteLibrary.thumbnail(icon).write(to: dir.appendingPathComponent("cover.png"))
         let url = dir.appendingPathComponent("Silent.flac")
         let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
-        let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 44100))
-        buf.frameLength = 44100
+        let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 6*44100))
+        buf.frameLength = buf.frameCapacity
         let channels = try XCTUnwrap(buf.floatChannelData)
-        for c in 0..<2 { channels[c].initialize(repeating: 0, count: 44100) }
+        for c in 0..<2 { channels[c].initialize(repeating: 0, count: Int(buf.frameLength)) }
         try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100,
                                                      AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 16]).write(from: buf)
         let dsfURL = dir.appendingPathComponent("SilentDSD.dsf")
@@ -83,8 +112,7 @@ final class LANAudioTests: XCTestCase {
         try await until("scan") { model.tracks.count == 2 }
         a.startOnLaunch(model)
         XCTAssertFalse(a.enabled)
-        a.discoverOnLaunch = true; b.discoverOnLaunch = true
-        a.start(model); b.start(model)
+        a.setRole(.both, model: model); b.setRole(.both, model: model)
         try await until("Bonjour discovery") { a.peers.contains { $0.displayName == "B-\(key)" } }
         a.invite(try XCTUnwrap(a.peers.first { $0.displayName == "B-\(key)" }))
         try await until("invitation") { b.pending != nil }
@@ -100,11 +128,33 @@ final class LANAudioTests: XCTestCase {
         let selected = try XCTUnwrap(rows.first { $0.museTitle == pcm.museTitle })
         XCTAssertFalse(selected.url.isFileURL)
         let cachedArt = try XCTUnwrap(selected.cover)
-        try await until("cached JPEG thumbnail") { fm.fileExists(atPath: cachedArt.path) }
-        XCTAssertEqual(try Data(contentsOf: cachedArt).prefix(2), Data([0xff, 0xd8]))
-        a.play([selected], starting: selected, from: bKey.id)
+        try await until("cached full-quality thumbnail") { fm.fileExists(atPath: cachedArt.path) }
+        let imageSource = try XCTUnwrap(CGImageSourceCreateWithURL(cachedArt as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
+        XCTAssertEqual(CGImageSourceGetType(imageSource) as String?, "public.png")
+        XCTAssertEqual(max(image.width, image.height), 480)
+        a.play([selected, selected], starting: selected, from: bKey.id)
         try await until("pull reception") { !a.title.isEmpty }
+        XCTAssertEqual(model.current?.id, selected.id)
+        XCTAssertEqual(model.upcoming.count, 1)
+        try await until("remote clock") { a.position > 0.1 }
+        model.toggle()
+        XCTAssertFalse(model.playing)
+        XCTAssertGreaterThan(model.position, 0)
+        try await until("pause released source") { b.title.isEmpty }
+        model.seek(2)
+        model.toggle()
+        try await until("resume from seek") { a.receivingAudio && a.position > 2.1 }
+        model.next()
+        try await until("next remote track") { a.receivingAudio && a.position < 2 }
+        XCTAssertTrue(model.upcoming.isEmpty)
+        model.previous()
+        try await until("previous remote track") { a.receivingAudio }
+        XCTAssertEqual(model.upcoming.count, 1)
+        model.removeQueued(at: IndexSet(integer: 0))
+        model.seek(5)
         try await until("pull playback drained") { a.title.isEmpty && b.title.isEmpty }
+        try await until("queue ended") { model.current == nil && !model.playing }
         XCTAssertNil(a.error); XCTAssertNil(b.error)
         let dsd = try XCTUnwrap(model.tracks.first { $0.isDSD })
         a.pull(try XCTUnwrap(a.remoteTracks.first { $0.title == dsd.museTitle }))
@@ -127,6 +177,8 @@ final class LANAudioTests: XCTestCase {
         try await until("converted DSD drained") { a.title.isEmpty && b.title.isEmpty }
         XCTAssertNil(a.error); XCTAssertNil(b.error)
         a.disable(); b.disable()
+        a.setRole(.client, model: model); b.setRole(.server, model: model)
+        a.disable(); b.disable()
         a = LANAudio(displayName: "renamed-A-\(key)", preferences: prefs, pairing: aKey)
         b = LANAudio(displayName: "renamed-B-\(key)", preferences: bPrefs, pairing: bKey)
         a.loadCached(bKey.id)
@@ -134,10 +186,31 @@ final class LANAudioTests: XCTestCase {
         a.rename(bKey.id, "Listening room")
         XCTAssertEqual(a.name(bKey.id), "Listening room")
         a.startOnLaunch(model); b.startOnLaunch(model)
-        try await until("automatic verified reconnection") { !a.remoteTracks.isEmpty && !b.remoteTracks.isEmpty }
+        try await until("client automatically reconnects to advertising server") { !a.remoteTracks.isEmpty && b.connected != nil }
+        XCTAssertEqual(a.role, .client); XCTAssertEqual(b.role, .server)
+        XCTAssertTrue(b.peers.isEmpty); XCTAssertTrue(b.remoteTracks.isEmpty)
+        XCTAssertNil(b.activeLibrary)
+        // The raw DoP reader requires the declared block count to match. The PCM
+        // decoder can still play the intact block when the sample count is overstated.
+        fixture.replaceSubrange(64..<72, with: [0,0,1,0,0,0,0,0])
+        try fixture.write(to: dsfURL)
+        let remoteDSD = try XCTUnwrap(rows.first { $0.isDSD })
+        model.allowNetworkDSDConversion = false
+        a.play([remoteDSD], starting: remoteDSD, from: bKey.id)
+        let reason = DoPError.malformed(L10n.text("dsd.blocks")).localizedDescription
+        try await until("raw DSF error reaches requesting player's main window") { model.notice == reason && !model.playing }
+        XCTAssertNil(b.error)
+        model.allowNetworkDSDConversion = true
+        let fallback = expectation(description: "PCM fallback despite raw block-count failure")
+        let fallbackObserver = a.$title.filter { $0.contains("DSD → PCM") }.prefix(1).sink { _ in fallback.fulfill() }
+        a.play([remoteDSD], starting: remoteDSD, from: bKey.id)
+        await fulfillment(of: [fallback], timeout: 8)
+        fallbackObserver.cancel()
+        try await until("fallback audio drained") { model.current == nil && a.title.isEmpty && b.title.isEmpty }
+        XCTAssertNil(a.error); XCTAssertNil(b.error)
         b.forget(aKey.id)
         b.startOnLaunch(model)
-        XCTAssertFalse(b.enabled)
+        XCTAssertTrue(b.enabled)
         XCTAssertNil(b.trusted[aKey.id])
         XCTAssertFalse(fm.fileExists(atPath: RemoteLibrary.directory(aKey.id).path))
     }

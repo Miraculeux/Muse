@@ -12,11 +12,15 @@ struct MuseLANWindow: View {
                 Spacer()
                 Button(L10n.text("common.done")) { dismiss() }
             }
+            Picker(L10n.text("lan.role"), selection: Binding(get: { lan.role }, set: { lan.setRole($0, model: model) })) {
+                ForEach(LANRole.allCases, id: \.self) { role in
+                    Text(L10n.text("lan.role.\(role.rawValue)")).tag(role)
+                }
+            }.pickerStyle(.radioGroup)
             Text(L10n.text("lan.help")).font(.callout).foregroundStyle(.secondary)
-            Toggle(L10n.text("lan.discoverOnLaunch"), isOn: $lan.discoverOnLaunch)
-            Toggle(L10n.text("lan.enable"), isOn: Binding(get: { lan.enabled }, set: {
-                if $0 { lan.start(model) } else { lan.disable() }
-            }))
+            if !lan.enabled && lan.role != .off {
+                Button(L10n.text("lan.retry")) { lan.setRole(lan.role, model: model) }
+            }
             if let error = lan.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if let peer = lan.pending {
                 HStack {
@@ -29,11 +33,13 @@ struct MuseLANWindow: View {
             } else if lan.enabled {
                 if let peer = lan.connecting {
                     Text(L10n.text("lan.wait", peer.displayName))
-                } else {
+                } else if lan.role.browses {
                     Text(L10n.text("lan.nearby")).font(.headline)
                     ForEach(lan.peers, id: \.self) { peer in
                         Button(peer.displayName) { lan.invite(peer) }
                     }
+                } else {
+                    Label(L10n.text("lan.listening"), systemImage: "antenna.radiowaves.left.and.right")
                 }
             }
             Spacer(minLength: 0)
@@ -44,6 +50,6 @@ struct MuseLANWindow: View {
                     }
                 }.fixedSize()
             }
-        }.padding(20).frame(width: 520, height: 320)
+        }.padding(20).frame(width: 520).frame(minHeight: 350)
     }
 }

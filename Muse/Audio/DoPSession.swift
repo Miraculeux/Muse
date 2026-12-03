@@ -21,6 +21,7 @@ final class ExclusiveIntegerSession {
     private var oldRate: Double?, oldPhysical: AudioStreamBasicDescription?, oldVirtual: AudioStreamBasicDescription?
     private var proc: AudioDeviceIOProcID?
     private var ring: DoPBuffer?
+    private var readAhead: LocalDSDReadAhead?
     private var clock: DispatchSourceTimer?
     private var listeners: [(UInt32,AudioObjectPropertyAddress,AudioObjectPropertyListenerBlock)] = []
     private var id: UInt32 { device.id }
@@ -191,6 +192,9 @@ final class ExclusiveIntegerSession {
         guard verified(r), r.fault == 0 else { throw DoPError.unsafeRoute(L10n.text("dop.changed")) }
         let status = AudioDeviceStart(id,proc)
         guard status == noErr else { throw DoPError.io(L10n.text("dop.startError", "\(status)")) }
+        if let file = source as? DSDSource, r.produced < r.total {
+            readAhead = LocalDSDReadAhead(source: file, from: origin + UInt64(r.produced))
+        }
         let t = DispatchSource.makeTimerSource(queue:Self.control)
         t.schedule(deadline:.now(),repeating:.milliseconds(8),leeway:.milliseconds(1))
         t.setEventHandler { [weak self] in self?.pump() }
@@ -200,8 +204,10 @@ final class ExclusiveIntegerSession {
         // Snapshot free space: a slow producer cannot loop forever chasing the IOProc.
         var space = r.capacity - Int(r.produced-r.consumed)
         while space > 0 && r.produced < r.total && r.fault == 0 {
-            let packet = try source.packet(frame:origin+UInt64(r.produced),origin:origin,limit:space,layout:r.layout)
-            if packet.isEmpty && source is NetworkDSDSource { break }
+            let frame = origin + UInt64(r.produced)
+            let packet = try readAhead?.packet(frame: frame, origin: origin, limit: space, layout: r.layout)
+                ?? source.packet(frame: frame, origin: origin, limit: space, layout: r.layout)
+            if packet.isEmpty && (readAhead != nil || source is NetworkDSDSource) { break }
             guard !packet.isEmpty else { throw DoPError.io(L10n.text("dop.unexpectedEOF")) }
             r.append(packet)
             space -= packet.count/(2*r.layout.bytes)
@@ -230,6 +236,7 @@ final class ExclusiveIntegerSession {
     deinit { synchronized { close() } }
 
     private func close() {
+        readAhead?.stop(); readAhead = nil
         clock?.cancel(); clock = nil
         ring?.invalidate(4)
         if let proc {

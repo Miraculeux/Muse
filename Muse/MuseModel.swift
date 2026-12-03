@@ -38,6 +38,8 @@ final class MuseModel: ObservableObject {
     @Published private(set) var upcoming: [Song] = []
     @Published private(set) var playbackMode: PlaybackMode
     private var playlist: [Song] = []
+    private weak var remoteLAN: LANAudio?
+    private(set) var remotePeer: String?
     @Published private(set) var playing = false
     let playbackClock = MusePlaybackClock()
     private(set) var position: Double {
@@ -74,6 +76,7 @@ final class MuseModel: ObservableObject {
             preferences.set(volume, forKey: "volume")
             native?.volume = Float(volume); streamed?.node.volume = Float(volume)
             exclusiveFile?.node.volume = Float(volume)
+            remoteLAN?.setVolume(volume)
         }
     }
     func toggleMute() {
@@ -279,7 +282,7 @@ final class MuseModel: ObservableObject {
     private func deviceChanged() {
         refreshDevices()
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
-        if effectiveDevice == nil || requiresIntegerOutput(song) {
+        if effectiveDevice == nil || requiresIntegerOutput(song) || (remoteLAN?.managed == true && song.isDSD) {
             // Do not redirect any frames from the old exclusive stream.
             stopTransport(); playing = false; isDoP = false
             signalMessage = .key("status.disconnected"); detailMessage = .key("status.chooseOutput"); noticeMessage = detailMessage
@@ -293,6 +296,17 @@ final class MuseModel: ObservableObject {
         } else { upcoming = Array(songs.dropFirst(i + 1)) }
         begin(song)
     }
+    func playRemote(_ songs: [Song], from song: Song, peer: String, lan: LANAudio) {
+        remoteLAN = lan; remotePeer = peer
+        play(songs, from: song)
+    }
+
+    func remoteReady(_ path: String, dop: Bool) {
+        isDoP = dop
+        signalMessage = .literal(path)
+        detailMessage = .literal([remotePeer.map { remoteLAN?.name($0) ?? $0 }, effectiveDevice?.name].compactMap { $0 }.joined(separator: " → "))
+    }
+    func remoteFailure(_ text: String) { fail(.literal(text)) }
     private static func unplayed(_ candidates: [Song], excluding played: [Song]) -> [Song] {
         var seen = Set(played.map(\.id))
         return candidates.filter { seen.insert($0.id).inserted }
@@ -445,6 +459,7 @@ final class MuseModel: ObservableObject {
     }
 
     private func stopTransport(keepPCMLease: Bool = false) {
+        if remoteLAN?.managed == true { remoteLAN?.stopAudio() }
         cancelHead()
         nativeScrubID = nil
         generation = UUID()
@@ -491,6 +506,9 @@ final class MuseModel: ObservableObject {
         stopTransport(); signalMessage = .key("status.failed"); detailMessage = message; noticeMessage = message
     }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
+        if current?.url.isFileURL == false, signalMessage == .key("status.failed"), noticeMessage == detailMessage {
+            noticeMessage = nil
+        }
         let head = seconds == 0 && headSongID == song.id ? nextHead : nil
         let previousDevice = pcmDevice
         let samePCMRoute = !song.isDSD && !requiresIntegerOutput(song) && exclusiveFile != nil && preferExclusivePCM && sharedReason == nil
@@ -506,6 +524,13 @@ final class MuseModel: ObservableObject {
             pcmLease?.release(); pcmLease = nil
         }
         routeUID = device.uid
+        if !song.url.isFileURL {
+            do {
+                guard let remoteLAN else { throw MuseError.message(L10n.text("lan.offline")) }
+                try remoteLAN.request(song, peer: remotePeer, at: seconds)
+            } catch { fail(.literal(error.localizedDescription)) }
+            return
+        }
         transportTask = Task { [weak self] in
             do {
                 let url: URL
@@ -602,7 +627,7 @@ final class MuseModel: ObservableObject {
 
     private func preparePCMHead() {
         guard playbackMode != .repeatOne, playing, !isDoP, streamed != nil || exclusiveFile != nil || native != nil,
-              let song = upcoming.first, song.isDSD,
+              let song = upcoming.first, song.url.isFileURL, song.isDSD,
               confirmedMultiplier == 0 || forcePCM else { cancelHead(); return }
         guard headSongID != song.id else { return }
         cancelHead()
@@ -635,7 +660,7 @@ final class MuseModel: ObservableObject {
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
         if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
-        guard playbackMode != .repeatOne, let song = upcoming.first, !song.isDSD, !requiresIntegerOutput(song), let current,
+        guard playbackMode != .repeatOne, let song = upcoming.first, song.url.isFileURL, !song.isDSD, !requiresIntegerOutput(song), let current,
               PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
         let item = Self.playbackItem(song.url)
         if native.canInsert(item, after: playingItem) {
@@ -656,6 +681,7 @@ final class MuseModel: ObservableObject {
     }
     private func updateClock() {
         guard playing, nativeScrubID == nil else { return }
+        if let remoteLAN, remoteLAN.managed { position = remoteLAN.position; return }
         if let integerPCM {
             position = integerPCM.position
             if let failure = integerPCM.failure { fail(.key("integer.failed", .literal(failure))) }

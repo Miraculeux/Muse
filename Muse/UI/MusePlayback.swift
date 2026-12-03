@@ -33,7 +33,7 @@ struct MusePlayer: View {
                 .contextMenu {
                     if let song = model.current {
                         Text(song.museFormat)
-                        Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) }
+                        if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
                     }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -201,7 +201,7 @@ struct MuseQueue: View {
                                     Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2) }
                                         .disabled(i + 1 == model.upcoming.count)
                                     Divider()
-                                    Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) }
+                                    if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
                                     Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i)) }
                                 } label: { Image(systemName: "ellipsis.circle") }
                                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))

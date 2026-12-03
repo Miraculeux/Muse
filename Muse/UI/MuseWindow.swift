@@ -101,9 +101,14 @@ struct MuseWindow: View {
                 }.inspectorColumnWidth(min: 238, ideal: 280, max: 400)
             }
             Divider()
-            if lan.receivingAudio {
+            if lan.receivingAudio && !lan.managed {
                 HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
             } else { MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
+                if !song.url.isFileURL, let peer = model.remotePeer {
+                    page = .remoteAlbums(peer); query = ""; wallQuery = ""; wallArtist = nil
+                    chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
+                    return
+                }
                 guard albums.contains(where: { $0.id == song.albumID }) else { return }
                 if page != .albums { wallQuery = "" }
                 else if albumID == nil { wallQuery = query }
@@ -111,14 +116,17 @@ struct MuseWindow: View {
                 query = ""
                 chosenArea = song.area
                 albumID = song.albumID
-            }, canOpenAlbum: model.current.map { song in albums.contains { $0.id == song.albumID } } ?? false) }
+            }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false) }
         }
         .frame(minWidth: 850, minHeight: 520)
         .sheet(isPresented: $outputOpen) { MuseOutputSettings().environmentObject(model) }
         .sheet(isPresented: $lanOpen) { MuseLANWindow(lan: lan).environmentObject(model) }
         .onChange(of: model.busy == nil) { _, finished in if finished { lan.refreshLibrary() } }
-        .onChange(of: model.playing) { _, playing in if playing && lan.receivingAudio { lan.stopAudio() } }
+        .onChange(of: model.playing) { _, playing in if playing && lan.receivingAudio && !lan.managed { lan.stopAudio() } }
         .onChange(of: lan.pending) { _, pending in if pending != nil { lanOpen = true } }
+        .onChange(of: lan.role) { _, role in
+            if role == .server && page?.peer != nil { page = .albums; leaveAlbum() }
+        }
         .onChange(of: page?.peer) { _, id in if let id { lan.loadCached(id) } }
         .onChange(of: lan.trusted) { previous, current in
             if let id = page?.peer, previous[id] != nil && current[id] == nil { page = .albums; leaveAlbum() }
@@ -167,7 +175,7 @@ struct MuseWindow: View {
                 Section(L10n.text("browser.library")) {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.artists)
-                    ForEach(Array(Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 })).sorted { lan.name($0) < lan.name($1) }, id: \.self) { id in
+                    ForEach(lan.role == .server ? [] : Array(Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 })).sorted { lan.name($0) < lan.name($1) }, id: \.self) { id in
                         DisclosureGroup {
                             Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.remoteAlbums(id))
                             Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.remoteArtists(id))
