@@ -381,7 +381,15 @@ final class MuseModel: ObservableObject {
         begin(previous)
     }
     func toggle() {
-        if playing { updateClock(); stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
+        if playing {
+            updateClock()
+            if remoteLAN?.pausePCM(at: position) == true { playing = false; return }
+            stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
+        }
+        else if let remoteLAN, remoteLAN.holdingPCM, let device = effectiveDevice,
+                device.uid == routeUID, HAL.alive(device.id), HAL.uid(device.id) == routeUID {
+            playing = true; remoteLAN.resumePCM()
+        }
         else if let current { begin(current, at: playbackClock.duration > 0 && position >= playbackClock.duration ? 0 : position) }
         else if !upcoming.isEmpty { next() }
     }
@@ -393,7 +401,10 @@ final class MuseModel: ObservableObject {
             stopTransport(); position = t; signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
         } else if playing, exclusiveFile != nil || (native != nil && playingItem != nil && native?.currentItem === playingItem) {
             finishScrub(beginScrub(), at: t)
-        } else if playing { begin(current, at: t, pcmOnly: forcePCM) } else { position = t }
+        } else if playing { begin(current, at: t, pcmOnly: forcePCM) } else {
+            if remoteLAN?.holdingPCM == true && t != position { stopTransport() }
+            position = t
+        }
     }
 
     struct Scrub {

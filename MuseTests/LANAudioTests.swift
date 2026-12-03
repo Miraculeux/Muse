@@ -197,8 +197,15 @@ final class LANAudioTests: XCTestCase {
         model.toggle()
         XCTAssertFalse(model.playing)
         XCTAssertGreaterThan(model.position, 0)
-        try await until("pause released source") { b.title.isEmpty }
+        let pausedPosition = model.position
+        try await until("fill roughly five seconds while manually paused") { a.queuedFrames >= 5*44100 }
+        XCTAssertEqual(a.position, pausedPosition)
+        XCTAssertFalse(b.title.isEmpty)
+        model.toggle()
+        try await until("continue from held buffer") { a.position > pausedPosition + 0.1 }
+        model.toggle()
         model.seek(2)
+        XCTAssertFalse(a.receivingAudio)
         model.toggle()
         try await until("resume from seek") { a.receivingAudio && a.position > 2.1 }
         model.next()

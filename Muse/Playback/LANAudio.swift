@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import os
 @preconcurrency import MultipeerConnectivity
 import SwiftUI
 
@@ -170,6 +171,7 @@ struct LANPCMRecovery {
 @MainActor
 final class LANAudio: NSObject, ObservableObject {
     private static let service = "muse-audio"
+    private static let pcmLog = Logger(subsystem: "app.muse.local-player", category: "LAN.PCM")
     private let identity: MCPeerID
     private let preferences: UserDefaults
     @Published private(set) var role: LANRole
@@ -245,21 +247,37 @@ final class LANAudio: NSObject, ObservableObject {
     private var legacyRequest = false
     private var startOffset: Double = 0
     var managed: Bool { requestID != nil }
+    private var pausedPCMPosition: Double?
+    var holdingPCM: Bool { pausedPCMPosition != nil }
     var position: Double {
+        if let pausedPCMPosition { return pausedPCMPosition }
         if let dop { return startOffset + dop.position }
         guard let t = player?.lastRenderTime, let pt = player?.playerTime(forNodeTime: t), pt.sampleRate > 0 else { return startOffset }
         return startOffset + max(0, Double(pt.sampleTime) / pt.sampleRate)
     }
     func setVolume(_ value: Double) { player?.volume = Float(value) }
+    func pausePCM(at position: Double) -> Bool {
+        guard managed, player != nil || conversionTarget != nil || model?.current?.isDSD == false else { return false }
+        pausedPCMPosition = position
+        player?.pause()
+        return true
+    }
+
+    func resumePCM() {
+        pausedPCMPosition = nil
+        if atEnd && queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
+    }
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
     private var pcmWindow: LANBufferWindow?
-    private var queuedFrames = 0
+    private(set) var queuedFrames = 0
     private var queuedPackets = 0
     private var recovery = LANPCMRecovery()
     private var lastPCMPacket: TimeInterval?
     private var maxPacketGap: TimeInterval = 0
+    private var maxHandlingDelay: TimeInterval = 0
+    private var underrunAt: TimeInterval?
     private var atEnd = false
     private weak var model: MuseModel?
 
@@ -391,7 +409,8 @@ final class LANAudio: NSObject, ObservableObject {
         pump?.cancel(); pump = nil; dop?.stop(); dop = nil; networkDSD = nil; outstanding = 0
         streamID = nil; reader = nil; pendingReads = 0; player?.stop(); engine?.stop()
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
-        pcmWindow = nil; recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
+        pcmWindow = nil; pausedPCMPosition = nil; recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
+        maxHandlingDelay = 0; underrunAt = nil
     }
     func stopAudio() { requestID = nil; legacyRequest = false; resetAudio(); send(.stop) }
     private func finishedTrack() {
@@ -533,7 +552,7 @@ final class LANAudio: NSObject, ObservableObject {
             }
         }
     }
-    private func receive(_ message: LANMessage) throws {
+    private func receive(_ message: LANMessage, arrivedAt: TimeInterval? = nil) throws {
         switch message {
         case .library(let tracks):
             guard let peer = activeLibrary else { return }
@@ -607,7 +626,9 @@ final class LANAudio: NSObject, ObservableObject {
                     throw DoPError.unsafeRoute(L10n.text("dop.lostDevice"))
                 }
             }
+            let heldPosition = managed ? pausedPCMPosition : nil
             resetAudio()
+            pausedPCMPosition = heldPosition
             guard (8000...384000).contains(rate), (1...2).contains(channels),
                   let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: UInt32(channels)) else {
                 throw MuseError.message(L10n.text("lan.format"))
@@ -627,6 +648,7 @@ final class LANAudio: NSObject, ObservableObject {
             if managed { model?.remoteReady("LAN · PCM · \(rate/1000) kHz", dop: false) }
             let window = LANBufferWindow(rate: rate, maxCredits: maxCredits)
             pcmWindow = window
+            Self.pcmLog.notice("start stream=\(id.uuidString, privacy: .public) rateHz=\(rate) channels=\(channels) credits=\(window.creditLimit) legacy=\(maxCredits == nil) capacityFrames=\(window.capacity)")
             requestAudio(id, window: window, buffered: queuedFrames)
         case .convertDSD(let id):
             guard let original = conversionSource, original.id == id else { throw MuseError.message(L10n.text("lan.format")) }
@@ -704,22 +726,25 @@ final class LANAudio: NSObject, ObservableObject {
             outstanding -= 1
             queuedFrames += n; queuedPackets += 1
             let now = ProcessInfo.processInfo.systemUptime
-            if let lastPCMPacket { maxPacketGap = max(maxPacketGap, now - lastPCMPacket) }
-            lastPCMPacket = now
+            let arrival = arrivedAt ?? now
+            if let lastPCMPacket { maxPacketGap = max(maxPacketGap, arrival - lastPCMPacket) }
+            lastPCMPacket = arrival
+            maxHandlingDelay = max(maxHandlingDelay, now - arrival)
             player.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.streamID == id else { return }
                     self.queuedFrames -= n; self.queuedPackets -= 1
                     if !self.atEnd {
-                        if self.queuedFrames == 0 {
+                        if self.queuedFrames == 0 && !self.holdingPCM {
                             self.player?.pause()
                             self.recovery.drained()
-                            let age = ProcessInfo.processInfo.systemUptime - (self.lastPCMPacket ?? now)
-                            NSLog("Muse LAN PCM: underrun #%ld, queued=0, sincePacket=%.0f ms, maxGap=%.0f ms, outstanding=%ld",
-                                  self.recovery.underruns, age*1000, self.maxPacketGap*1000, self.outstanding)
+                            let drainedAt = ProcessInfo.processInfo.systemUptime
+                            self.underrunAt = drainedAt
+                            let age = drainedAt - (self.lastPCMPacket ?? arrival)
+                            Self.pcmLog.notice("underrun stream=\(id.uuidString, privacy: .public) count=\(self.recovery.underruns) queuedFrames=0 sincePacketMs=\(Int(age*1000)) maxGapMs=\(Int(self.maxPacketGap*1000)) maxHandlingMs=\(Int(self.maxHandlingDelay*1000)) outstanding=\(self.outstanding)")
                         }
                         self.requestAudio(id, window: window, buffered: self.queuedFrames)
-                    } else if self.queuedFrames == 0 { self.finishedTrack() }
+                    } else if self.queuedFrames == 0 && !self.holdingPCM { self.finishedTrack() }
                 }
             }
             startPCMIfReady()
@@ -731,7 +756,9 @@ final class LANAudio: NSObject, ObservableObject {
                 atEnd = true; return
             }
             atEnd = true
-            if queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
+            if !holdingPCM {
+                if queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
+            }
         case .stop:
             if managed && !legacyRequest { audioFailed(L10n.text("status.paused")) } else { resetAudio() }
         case .failure(let text): audioFailed(text)
@@ -745,14 +772,14 @@ final class LANAudio: NSObject, ObservableObject {
     }
 
     private func startPCMIfReady() {
-        guard let player, !player.isPlaying, let format else { return }
+        guard !holdingPCM, let player, !player.isPlaying, let format else { return }
         let recovering = recovery.waiting
         guard recovery.ready(frames: queuedFrames, rate: format.sampleRate, atEnd: atEnd) else { return }
         player.play()
-        if recovering {
-            NSLog("Muse LAN PCM: resumed #%ld, queued=%.0f ms, maxGap=%.0f ms, EOF=%d",
-                  recovery.underruns, Double(queuedFrames)*1000/format.sampleRate, maxPacketGap*1000, atEnd ? 1 : 0)
-            maxPacketGap = 0
+        if recovering, let underrunAt, let streamID {
+            let elapsed = ProcessInfo.processInfo.systemUptime - underrunAt
+            Self.pcmLog.notice("resumed stream=\(streamID.uuidString, privacy: .public) count=\(self.recovery.underruns) elapsedMs=\(Int(elapsed*1000)) queuedMs=\(Int(Double(self.queuedFrames)*1000/format.sampleRate)) maxGapMs=\(Int(self.maxPacketGap*1000)) maxHandlingMs=\(Int(self.maxHandlingDelay*1000)) outstanding=\(self.outstanding) eof=\(self.atEnd)")
+            self.underrunAt = nil; maxPacketGap = 0; maxHandlingDelay = 0
         }
     }
 
@@ -821,6 +848,7 @@ extension LANAudio: MCNearbyServiceBrowserDelegate, MCNearbyServiceAdvertiserDel
         }
     }
     nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
+        let arrival = ProcessInfo.processInfo.systemUptime
         DispatchQueue.main.async {
             guard self.session === session else { return }
             if self.connected == nil, self.connecting == peer, self.pairingID != nil {
@@ -829,7 +857,7 @@ extension LANAudio: MCNearbyServiceBrowserDelegate, MCNearbyServiceAdvertiserDel
                 return
             }
             guard self.connected == peer else { return }
-            do { try self.receive(PropertyListDecoder().decode(LANMessage.self, from: try self.channel?.open(data) ?? data)) }
+            do { try self.receive(PropertyListDecoder().decode(LANMessage.self, from: try self.channel?.open(data) ?? data), arrivedAt: arrival) }
             catch { self.report(error) }
         }
     }
