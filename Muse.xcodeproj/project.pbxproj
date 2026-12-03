@@ -100,6 +100,7 @@
 		767A3C011B5E863EFF4E9847 /* PCMExclusiveLeaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMExclusiveLeaseTests.swift; sourceTree = "<group>"; };
 		7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAATDiscoveryTests.swift; sourceTree = "<group>"; };
 		7A65133AAC4F2BD54F2BFBFB /* Muse.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Muse.icns; sourceTree = "<group>"; };
+		80A1162B5A0ABE63ECBDE6FE /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTests.swift; sourceTree = "<group>"; };
 		8AEF0169D0203C60E1510144 /* tone.flac */ = {isa = PBXFileReference; path = tone.flac; sourceTree = "<group>"; };
 		8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTechnicalInfo.swift; sourceTree = "<group>"; };
@@ -227,6 +228,14 @@
 			path = Audio;
 			sourceTree = "<group>";
 		};
+		7E70D841B6D1A059AF611D7D /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				80A1162B5A0ABE63ECBDE6FE /* Signing.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
 		8C60B6072E469DB772A50BE1 /* SACD */ = {
 			isa = PBXGroup;
 			children = (
@@ -247,6 +256,7 @@
 		D3B9079108E669B43AAD302F = {
 			isa = PBXGroup;
 			children = (
+				7E70D841B6D1A059AF611D7D /* Config */,
 				22D6D14501CF74A791AA6C50 /* Muse */,
 				21C93B7261BEF964EBB6CF4D /* MuseTests */,
 				FF2D9FB2135888FE5073E6D9 /* Products */,
@@ -334,6 +344,12 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					747C1ED0C4D46A2CA2B3DDF3 = {
+						ProvisioningStyle = Manual;
+					};
+					7A1B3CF64350E49F58B18BDD = {
+						ProvisioningStyle = Manual;
+					};
 				};
 			};
 			buildConfigurationList = 655B220606E903B0FA3ED02E /* Build configuration list for PBXProject "Muse" */;
@@ -396,7 +412,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nfor helper in muse-decoder sacd_extract; do\n  test -x \"$SRCROOT/Helpers/$helper\" || { echo \"error: Missing Helpers/$helper; see README.md\"; exit 1; }\n  install -m 755 \"$SRCROOT/Helpers/$helper\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\ndone\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\ncp -R \"$SRCROOT/Licenses/.\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/\"\n";
+			shellScript = "set -eu\nfor helper in muse-decoder sacd_extract; do\n  test -x \"$SRCROOT/Helpers/$helper\" || { echo \"error: Missing Helpers/$helper; see README.md\"; exit 1; }\n  install -m 755 \"$SRCROOT/Helpers/$helper\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\n  codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:?Missing signing identity}\" \"$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper\"\ndone\nmkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses\"\ncp -R \"$SRCROOT/Licenses/.\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -510,6 +526,7 @@
 		};
 		373ECEE8608DFF8D555878E0 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 80A1162B5A0ABE63ECBDE6FE /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
@@ -542,7 +559,8 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -579,6 +597,7 @@
 		};
 		A869368A2D98C2AA390647DC /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 80A1162B5A0ABE63ECBDE6FE /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ARCHS = arm64;
@@ -611,7 +630,8 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
-				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;

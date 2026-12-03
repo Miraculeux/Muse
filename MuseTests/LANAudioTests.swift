@@ -5,6 +5,22 @@ import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    func testPCMOnlyRebuffersAfterUnderrunAndPlaysShortTail() {
+        for rate in [44100, 88200, 192000] {
+            var recovery = LANPCMRecovery()
+            XCTAssertTrue(recovery.ready(frames: 1, rate: Double(rate), atEnd: false))
+            recovery.drained()
+            for frames in [8192, rate/2-1] {
+                XCTAssertFalse(recovery.ready(frames: frames, rate: Double(rate), atEnd: false))
+            }
+            XCTAssertTrue(recovery.ready(frames: rate/2, rate: Double(rate), atEnd: false))
+            recovery.drained()
+            XCTAssertFalse(recovery.ready(frames: 0, rate: Double(rate), atEnd: true))
+            XCTAssertTrue(recovery.ready(frames: 1, rate: Double(rate), atEnd: true))
+            XCTAssertEqual(recovery.underruns, 2)
+        }
+    }
+
     func testLookaheadIsFilledIndependentlyOfDoPStartup() throws {
         for rate in [44100, 96000, 192000, 1411200] {
             let window = LANBufferWindow(rate: Double(rate))

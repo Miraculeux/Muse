@@ -15,6 +15,7 @@ Muse 启动时会主动查询局域网中的 RAAT 端点，并持续监听 SOOD 
 若服务器的原始 DSD 读取器无法打开 DSF（例如数据块数量不符），开启「优先 DoP，允许转 PCM」的客户端仍可请求服务器尝试解码；未开启时不会转换。远端点播失败的原因显示在发起播放的客户端主窗口，无需查看服务器屏幕。
 
 本地 DSD 转 PCM 解码出首块即播放，远端 PCM 收到首包即播放；两者均在播放中提前读取约 5 秒的音频，不等待缓存填满。远端 DoP 同样滚动预读，仅预留启动 DAC 所需的少量帧。
+远端 PCM 仅在缓冲耗尽后等待约 500 毫秒的音频再恢复，曲末不足则直接播完。接收端系统日志中可搜索 `Muse LAN PCM` 查看断流次数、收包间隔与恢复时的缓存水位。
 本地独占 DoP 先准备约 0.25 秒音频再启动 DAC；起播后单独在后台滚动预读最多 5 秒的原始 DSD，抵御短时磁盘读取波动，不增加起播等待。
 从远端资料库播放时，共用本地播放栏、队列和媒体键。两台 Mac 都更新后，可暂停、从原位继续或拖动进度；DoP 仍由硬件控制音量。
 
@@ -24,6 +25,8 @@ Muse 启动时会主动查询局域网中的 RAAT 端点，并持续监听 SOOD 
 
 工程：[Muse.xcodeproj](./Muse.xcodeproj)（scheme：`Muse`）。新增源文件或修改 [project.yml](./project.yml) 后，运行 `xcodegen generate` 重新生成工程。
 
+首次构建前，在 `Config/Signing.local.xcconfig` 写入一行 `DEVELOPMENT_TEAM = 你的团队标识`。此文件仅供本机使用，Git 会忽略它；CI 可改为向 `xcodebuild` 传入 `DEVELOPMENT_TEAM` 构建设置。
+
 ```sh
 xcodebuild -project Muse.xcodeproj -scheme Muse -configuration Release \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/Xcode \
@@ -32,4 +35,4 @@ xcodebuild -project Muse.xcodeproj -scheme Muse -destination 'platform=macOS,arc
   -derivedDataPath .build/Xcode -parallel-testing-enabled NO test
 ```
 
-当前构建为本地签名，未经 Apple 公证。分发前请查阅[第三方许可证](./Licenses/)及 [SACD/DST 的发行条件](./Licenses/SACD-README.txt)。
+Debug 和 Release 默认使用构建机钥匙串中的 `Apple Development` 证书及其私钥签名，内置音频工具使用同一身份。请在同一开发团队下构建更新版本以保持应用身份稳定。此开发签名不等于 Apple 公证。分发前请查阅[第三方许可证](./Licenses/)及 [SACD/DST 的发行条件](./Licenses/SACD-README.txt)。

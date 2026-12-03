@@ -52,18 +52,19 @@ struct MusePlayer: View {
                         .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            Toggle(isOn: $queueOpen) {
-                Label(L10n.text("queue.title"), systemImage: "list.bullet")
-                    .labelStyle(.iconOnly)
-            }
-            .toggleStyle(.button)
-            .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
             HStack(spacing: 12) {
                 transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
                 transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"), model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
                     .font(.title)
                 transport(L10n.text("player.next"), "forward.end.fill", model.next)
             }.disabled(model.current == nil && model.upcoming.isEmpty)
+                .padding(.horizontal, 6)
+            Toggle(isOn: $queueOpen) {
+                Label(L10n.text("queue.title"), systemImage: "list.bullet")
+                    .labelStyle(.iconOnly)
+            }
+            .toggleStyle(.button)
+            .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
             outputControls.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
     }

@@ -2,6 +2,9 @@ name: Muse
 options:
   deploymentTarget:
     macOS: "14.0"
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 settings:
   base:
     SWIFT_VERSION: 5.0
@@ -10,7 +13,8 @@ settings:
     LD_WARNINGS_AS_ERRORS: YES
     ARCHS: arm64
     MACOSX_DEPLOYMENT_TARGET: "14.0"
-    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_IDENTITY: Apple Development
+    CODE_SIGN_STYLE: Manual
     ENABLE_USER_SCRIPT_SANDBOXING: NO
 targets:
   Muse:
@@ -34,7 +38,7 @@ targets:
           for helper in muse-decoder sacd_extract; do
             test -x "$SRCROOT/Helpers/$helper" || { echo "error: Missing Helpers/$helper; see README.md"; exit 1; }
             install -m 755 "$SRCROOT/Helpers/$helper" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper"
-            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper"
+            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing signing identity}" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/$helper"
           done
           mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses"
           cp -R "$SRCROOT/Licenses/." "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/"

@@ -145,6 +145,22 @@ enum LANRole: String, CaseIterable {
     var browses: Bool { self == .client || self == .both }
 }
 
+struct LANPCMRecovery {
+    private(set) var waiting = false
+    private(set) var underruns = 0
+
+    mutating func drained() {
+        waiting = true
+        underruns += 1
+    }
+
+    mutating func ready(frames: Int, rate: Double, atEnd: Bool) -> Bool {
+        guard frames > 0, !waiting || atEnd || frames >= Int(ceil(rate * 0.5)) else { return false }
+        waiting = false
+        return true
+    }
+}
+
 @MainActor
 final class LANAudio: NSObject, ObservableObject {
     private static let service = "muse-audio"
@@ -234,6 +250,9 @@ final class LANAudio: NSObject, ObservableObject {
     private var format: AVAudioFormat?
     private var queuedFrames = 0
     private var queuedPackets = 0
+    private var recovery = LANPCMRecovery()
+    private var lastPCMPacket: TimeInterval?
+    private var maxPacketGap: TimeInterval = 0
     private var atEnd = false
     private weak var model: MuseModel?
 
@@ -364,6 +383,7 @@ final class LANAudio: NSObject, ObservableObject {
         pump?.cancel(); pump = nil; dop?.stop(); dop = nil; networkDSD = nil; outstanding = 0
         streamID = nil; reader = nil; pendingReads = 0; player?.stop(); engine?.stop()
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
+        recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
     }
     func stopAudio() { requestID = nil; legacyRequest = false; resetAudio(); send(.stop) }
     private func finishedTrack() {
@@ -672,17 +692,26 @@ final class LANAudio: NSObject, ObservableObject {
             }
             outstanding -= 1
             queuedFrames += n; queuedPackets += 1
+            let now = ProcessInfo.processInfo.systemUptime
+            if let lastPCMPacket { maxPacketGap = max(maxPacketGap, now - lastPCMPacket) }
+            lastPCMPacket = now
             player.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.streamID == id else { return }
                     self.queuedFrames -= n; self.queuedPackets -= 1
                     if !self.atEnd {
-                        if self.queuedFrames == 0 { self.player?.pause() }
+                        if self.queuedFrames == 0 {
+                            self.player?.pause()
+                            self.recovery.drained()
+                            let age = ProcessInfo.processInfo.systemUptime - (self.lastPCMPacket ?? now)
+                            NSLog("Muse LAN PCM: underrun #%ld, queued=0, sincePacket=%.0f ms, maxGap=%.0f ms, outstanding=%ld",
+                                  self.recovery.underruns, age*1000, self.maxPacketGap*1000, self.outstanding)
+                        }
                         self.requestAudio(id, window: window, buffered: self.queuedFrames)
                     } else if self.queuedFrames == 0 { self.finishedTrack() }
                 }
             }
-            if !player.isPlaying { player.play() }
+            startPCMIfReady()
             requestAudio(id, window: window, buffered: queuedFrames)
         case .end(let id):
             guard streamID == id else { return }
@@ -691,7 +720,7 @@ final class LANAudio: NSObject, ObservableObject {
                 atEnd = true; return
             }
             atEnd = true
-            if queuedFrames == 0 { finishedTrack() } else if player?.isPlaying == false { player?.play() }
+            if queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
         case .stop:
             if managed && !legacyRequest { audioFailed(L10n.text("status.paused")) } else { resetAudio() }
         case .failure(let text): audioFailed(text)
@@ -702,6 +731,18 @@ final class LANAudio: NSObject, ObservableObject {
         resetAudio()
         conversionTarget = (id, device)
         send(.convertDSD(id))
+    }
+
+    private func startPCMIfReady() {
+        guard let player, !player.isPlaying, let format else { return }
+        let recovering = recovery.waiting
+        guard recovery.ready(frames: queuedFrames, rate: format.sampleRate, atEnd: atEnd) else { return }
+        player.play()
+        if recovering {
+            NSLog("Muse LAN PCM: resumed #%ld, queued=%.0f ms, maxGap=%.0f ms, EOF=%d",
+                  recovery.underruns, Double(queuedFrames)*1000/format.sampleRate, maxPacketGap*1000, atEnd ? 1 : 0)
+            maxPacketGap = 0
+        }
     }
 
     private func requestNextCover() {
