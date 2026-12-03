@@ -50,6 +50,32 @@ final class DoPTests: XCTestCase {
             XCTAssertThrowsError(try s.seekFrame(.nan))
         }
     }
+    func testNetworkDSDRoundTripAcrossPacketBoundary() throws {
+        var payload = Data(repeating: 0x69, count: 8192*4)
+        payload.append(contentsOf: [0x12,0x56,0x34,0x78])
+        try withFile(dff(payload: payload)) { url in
+            let sender = try LANDSDReader(url)
+            let receiver = try NetworkDSDSource(rate: sender.source.sampleRate, frames: sender.source.frames)
+            XCTAssertThrowsError(try receiver.append(Data(repeating: 0, count: 4), at: 1))
+            for expected in [0,8192] {
+                let wire = try PropertyListEncoder().encode(sender.next())
+                guard case let .dsd(id, frame, bytes) = try PropertyListDecoder().decode(LANMessage.self, from: wire) else {
+                    return XCTFail("Expected raw DSD")
+                }
+                XCTAssertEqual(id, sender.id); XCTAssertEqual(frame, UInt64(expected))
+                try receiver.append(bytes, at: frame)
+                XCTAssertThrowsError(try receiver.append(bytes, at: frame))
+            }
+            XCTAssertTrue(receiver.complete)
+            _ = try receiver.packet(frame: 0, origin: 0, limit: 8191, layout: le24)
+            XCTAssertEqual(try receiver.packet(frame: 8191, origin: 0, limit: 2, layout: le24),
+                           Data([0x69,0x69,250,0x69,0x69,250]))
+            XCTAssertEqual(try receiver.packet(frame: 8192, origin: 0, limit: 1, layout: le24),
+                           Data([0x34,0x12,5,0x78,0x56,5]))
+            guard case .end(sender.id) = try sender.next() else { return XCTFail("Expected end") }
+        }
+    }
+
     func testFLACPreservesLowBitsAndSignedExtremesThroughRender() throws {
         let fixture = try XCTUnwrap(Data(base64Encoded: "ZkxhQ4AAACISABIAAAAAAG5aCsRDcAAAAAMAAAAAAAAAAAAAAAAAAAAA//hprAAC8AIAgID///8AAAACAIGDP///wAAAQDUR"))
         try withFile(fixture) { url in

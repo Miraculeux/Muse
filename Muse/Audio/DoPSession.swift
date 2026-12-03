@@ -53,6 +53,14 @@ final class ExclusiveIntegerSession {
         confirmed = nil
     }
 
+    init(networkDSD: NetworkDSDSource, device: MuseDevice, confirmedMultiplier: Int) throws {
+        source = networkDSD
+        origin = 0
+        self.device = device
+        confirmed = confirmedMultiplier
+        try AudioOutputs.authorize(device, rate: source.carrier, confirmed: confirmedMultiplier)
+    }
+
     private func synchronized<T>(_ body: () throws -> T) rethrows -> T {
         let q = Self.control
         if DispatchQueue.getSpecific(key:Self.key) != nil { return try body() }
@@ -193,6 +201,7 @@ final class ExclusiveIntegerSession {
         var space = r.capacity - Int(r.produced-r.consumed)
         while space > 0 && r.produced < r.total && r.fault == 0 {
             let packet = try source.packet(frame:origin+UInt64(r.produced),origin:origin,limit:space,layout:r.layout)
+            if packet.isEmpty && source is NetworkDSDSource { break }
             guard !packet.isEmpty else { throw DoPError.io(L10n.text("dop.unexpectedEOF")) }
             r.append(packet)
             space -= packet.count/(2*r.layout.bytes)

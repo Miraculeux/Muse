@@ -291,6 +291,8 @@ struct MuseOutputSettings: View {
                     }
                 }
                 Section(L10n.text("dop.capability")) {
+                    Toggle(L10n.text("lan.preferDoP"), isOn: $model.allowNetworkDSDConversion)
+                    Text(L10n.text("lan.preferDoP.help")).font(.caption).foregroundStyle(.secondary)
                     Picker(L10n.text("dop.limit"), selection: Binding(get: { model.confirmedMultiplier }, set: { value in
                         if value == 0 { model.confirmDoP(0) }
                         else if let device = model.effectiveDevice { pendingUID = device.uid; pending = value }

@@ -4,12 +4,14 @@ struct MuseTrackTable: View {
     let songs: [Song]
     let model: MuseModel
     let currentID: String?
+    let remotePlay: (([Song], Song) -> Void)?
     @State private var selection = Set<String>()
     @State private var order: [KeyPathComparator<Song>]
 
-    init(_ songs: [Song], model: MuseModel, albumOrder: Bool = false) {
+    init(_ songs: [Song], model: MuseModel, albumOrder: Bool = false, remotePlay: (([Song], Song) -> Void)? = nil) {
         self.songs = songs
         self.model = model
+        self.remotePlay = remotePlay
         currentID = model.current?.id
         _order = State(initialValue: albumOrder ? [] : [KeyPathComparator(\Song.museTitle)])
     }
@@ -19,14 +21,14 @@ struct MuseTrackTable: View {
         VStack(spacing: 0) {
             HStack {
                 Button {
-                    if let first = rows.first { model.play(rows, from: first) }
+                    if let first = rows.first { play(rows, first) }
                 } label: { Label(L10n.text("tracks.playAll"), systemImage: "play.fill") }
                 .buttonStyle(.borderedProminent)
-                Menu {
+                if remotePlay == nil { Menu {
                     Button(L10n.text("tracks.nextAll")) { model.enqueue(rows, next: true) }
                     Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
                 } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
-                .fixedSize()
+                .fixedSize() }
                 Spacer()
                 Text(L10n.text("tracks.count", "\(rows.count)")).font(.callout).foregroundStyle(.secondary)
             }
@@ -64,21 +66,26 @@ struct MuseTrackTable: View {
                     TableRow(song).contextMenu {
                         let picked = selection.contains(song.id) ? rows.filter { selection.contains($0.id) } : [song]
                         Button(picked.count == 1 ? L10n.text("tracks.playFrom") : L10n.text("tracks.playSelection")) {
-                            model.play(picked.count == 1 ? rows : picked, from: picked.first ?? song)
+                            play(picked.count == 1 ? rows : picked, picked.first ?? song)
                         }
+                        if remotePlay == nil {
                         Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
                         Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
                         Divider()
                         Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
+                        }
                     }
                 }
             }
             .contextMenu(forSelectionType: String.self) { _ in EmptyView() } primaryAction: { ids in
                 if let first = rows.first(where: { ids.contains($0.id) }) {
-                    model.play(rows, from: first)
+                    play(rows, first)
                 }
             }
         }
+    }
+    private func play(_ songs: [Song], _ first: Song) {
+        if let remotePlay { remotePlay(songs, first) } else { model.play(songs, from: first) }
     }
 }
 
@@ -211,6 +218,7 @@ struct MuseAlbumDetail: View {
     let back: () -> Void
     let showArtist: (String) -> Void
     @Binding var chosenArea: String?
+    var remotePlay: (([Song], Song) -> Void)? = nil
 
     var body: some View {
         let areas = album.areas
@@ -244,7 +252,7 @@ struct MuseAlbumDetail: View {
             if rows.isEmpty {
                 MuseNoResults()
             } else {
-                MuseTrackTable(rows, model: model, albumOrder: true).id(area)
+                MuseTrackTable(rows, model: model, albumOrder: true, remotePlay: remotePlay).id(area)
             }
         }
     }

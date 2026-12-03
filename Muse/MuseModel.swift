@@ -55,6 +55,9 @@ final class MuseModel: ObservableObject {
     @Published private(set) var devices: [MuseDevice] = []
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
+    @Published var allowNetworkDSDConversion: Bool {
+        didSet { preferences.set(allowNetworkDSDConversion, forKey: "allowNetworkDSDConversion") }
+    }
     @Published private(set) var matchUSBRate: Bool
     @Published private(set) var preferDSDPCMRate: Bool
     @Published private(set) var preferExclusivePCM: Bool
@@ -100,6 +103,7 @@ final class MuseModel: ObservableObject {
 
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true) {
         self.preferences = preferences; self.directory = directory
+        allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
@@ -210,8 +214,9 @@ final class MuseModel: ObservableObject {
     }
     func refreshDevices() {
         devices = AudioOutputs.list()
-        confirmedMultiplier = effectiveDevice.map { preferences.integer(forKey: "confirmed.\($0.uid)") } ?? 0
+        confirmedMultiplier = effectiveDevice.map(dopLimit(for:)) ?? 0
     }
+    func dopLimit(for device: MuseDevice) -> Int { preferences.integer(forKey: "confirmed.\(device.uid)") }
     func chooseDevice(_ uid: String) {
         if uid == selectedUID { return }
         selectedUID = uid; preferences.set(uid, forKey: "outputUID")

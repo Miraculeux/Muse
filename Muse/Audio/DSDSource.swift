@@ -151,6 +151,12 @@ final class DSDSource {
 
     /// Returns at most one DSF block (or 8192 DFF frames). Start a new marker sequence on seek.
     func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data {
+        let bytes = try rawFrames(frame: frame, limit: limit)
+        return Self.pack(bytes, frame: frame-origin, layout: layout)
+    }
+
+    // Each frame carries two chronological MSB-first bytes per channel, left then right.
+    func rawFrames(frame: UInt64, limit: Int) throws -> Data {
         guard frame < frames, limit > 0 else { return Data() }
         let offset = frame * 2
         let within = block == 0 ? 0 : Int(offset % UInt64(block))
@@ -171,13 +177,31 @@ final class DSDSource {
             }
             return value
         }
+        var result = Data(count:n*4)
+        result.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+            for f in 0..<n {
+                for ch in 0..<2 {
+                    dest[f*4+ch*2] = byte(f*2,ch)
+                    dest[f*4+ch*2+1] = byte(f*2+1,ch)
+                }
+            }
+        }
+        return result
+    }
+
+    static func pack(_ bytes: Data, frame: UInt64, layout: DoPLayout) -> Data {
+        let n = bytes.count/4
         var result = Data(count:n*2*layout.bytes)
+        guard n > 0 else { return result }
         result.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
             let p = dest.bindMemory(to:UInt8.self).baseAddress!
-            for f in 0..<n {
-                let marker: UInt8 = (frame-origin+UInt64(f)).isMultiple(of:2) ? 0x05 : 0xfa
-                for ch in 0..<2 {
-                    layout.write(p+(2*f+ch)*layout.bytes, first:byte(f*2,ch), second:byte(f*2+1,ch), marker:marker)
+            bytes.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                for f in 0..<n {
+                    let marker: UInt8 = (frame+UInt64(f)).isMultiple(of:2) ? 0x05 : 0xfa
+                    for ch in 0..<2 {
+                        let at = 4*f+2*ch
+                        layout.write(p+(2*f+ch)*layout.bytes, first:src[at], second:src[at+1], marker:marker)
+                    }
                 }
             }
         }

@@ -81,9 +81,9 @@ struct MuseAlbum: Identifiable, Equatable {
     let directoryName: String
     let areas: [String]
 
-    init(id: String, songs: [Song]) {
+    init(id: String, songs: [Song], directoryName: String? = nil) {
         self.id = id
-        directoryName = songs.first?.albumDirectory.lastPathComponent ?? ""
+        self.directoryName = directoryName ?? songs.first?.albumDirectory.lastPathComponent ?? ""
         let credits = songs.map { ($0.albumArtist.isEmpty ? $0.artist : $0.albumArtist).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         multipleArtists = Set(credits.map { $0.lowercased() }).count > 1
         creditedArtist = multipleArtists ? nil : credits.first
@@ -187,10 +187,20 @@ private actor MuseThumbnails {
     }
 }
 
+private struct RemoteCoverRevision: EnvironmentKey { static let defaultValue = 0 }
+extension EnvironmentValues {
+    var remoteCoverRevision: Int {
+        get { self[RemoteCoverRevision.self] }
+        set { self[RemoteCoverRevision.self] = newValue }
+    }
+}
+
 struct MuseCover: View {
     let url: URL?
     var radius: CGFloat = 9
     @State private var image: NSImage?
+    @Environment(\.remoteCoverRevision) private var revision
+    private struct CoverKey: Equatable { let url: URL?; let revision: Int }
 
     var body: some View {
         Rectangle().fill(.teal.opacity(0.13)).aspectRatio(1, contentMode: .fit)
@@ -206,7 +216,7 @@ struct MuseCover: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .accessibilityHidden(true)
-            .task(id: url) {
+            .task(id: CoverKey(url: url, revision: revision)) {
                 image = nil
                 guard let url else { return }
                 let result = await MuseThumbnails.shared.image(url)

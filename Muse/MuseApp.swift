@@ -16,16 +16,18 @@ private final class MuseAppDelegate: NSObject, NSApplicationDelegate {
 struct MuseApp: App {
     @NSApplicationDelegateAdaptor(MuseAppDelegate.self) private var appDelegate
     @StateObject private var raatMonitor = RAATMonitor()
+    @StateObject private var lan = LANAudio()
     @StateObject private var model = MuseModel(activate: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
     var body: some Scene {
         let locale = L10n.current.locale
         let add = L10n.text("menu.add"), rescan = L10n.text("menu.rescan")
         Window("Muse", id: "library") {
-            MuseWindow().environmentObject(model).environmentObject(raatMonitor)
+            MuseWindow().environmentObject(model).environmentObject(raatMonitor).environmentObject(lan)
                 .environment(\.locale, locale)
                 .onAppear {
                     if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
                         raatMonitor.refresh()
+                        lan.startOnLaunch(model)
                         model.connectMediaKeys()
                     }
                 }

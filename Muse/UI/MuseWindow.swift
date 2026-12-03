@@ -1,12 +1,16 @@
 import SwiftUI
 
 private enum MusePage: Hashable {
-    case albums, artists, folder(URL)
+    case albums, artists, folder(URL), remoteAlbums(String), remoteArtists(String)
+
+    var peer: String? {
+        switch self { case .remoteAlbums(let id), .remoteArtists(let id): return id; default: return nil }
+    }
 
     var title: String {
         switch self {
-        case .albums: return L10n.text("browser.albums")
-        case .artists: return L10n.text("browser.artists")
+        case .albums, .remoteAlbums: return L10n.text("browser.albums")
+        case .artists, .remoteArtists: return L10n.text("browser.artists")
         case .folder(let url): return url.lastPathComponent
         }
     }
@@ -24,6 +28,9 @@ struct MuseWindow: View {
     @State private var artists: [MuseArtist] = []
     @State private var outputOpen = false
     @State private var lanOpen = false
+    @EnvironmentObject private var lan: LANAudio
+    @State private var renameID: String?
+    @State private var alias = ""
     @State private var queueOpen = false
     @State private var pendingRemoval: URL?
     @State private var hiddenNotice: String?
@@ -67,10 +74,16 @@ struct MuseWindow: View {
                         }.font(.callout).padding(10)
                         Divider()
                     }
-                    MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
+                    if let id = page?.peer, lan.activeLibrary != id {
+                        Label(L10n.text("lan.offline"), systemImage: "network.slash").font(.callout).padding(8)
+                    }
+                    if let id = page?.peer {
+                        if let error = lan.error { Text(error).font(.callout).foregroundStyle(.secondary) }
+                        browser.id(id).environment(\.remoteCoverRevision, lan.catalogRevision)
+                    } else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
                                         wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
                                         busy: model.busy != nil) { browser }
-                        .equatable()
+                        .equatable() }
                 }
                 .navigationTitle(page?.title ?? L10n.text("browser.library"))
                 .toolbar { toolbar }
@@ -88,7 +101,9 @@ struct MuseWindow: View {
                 }.inspectorColumnWidth(min: 238, ideal: 280, max: 400)
             }
             Divider()
-            MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
+            if lan.receivingAudio {
+                HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
+            } else { MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
                 guard albums.contains(where: { $0.id == song.albumID }) else { return }
                 if page != .albums { wallQuery = "" }
                 else if albumID == nil { wallQuery = query }
@@ -96,11 +111,23 @@ struct MuseWindow: View {
                 query = ""
                 chosenArea = song.area
                 albumID = song.albumID
-            }, canOpenAlbum: model.current.map { song in albums.contains { $0.id == song.albumID } } ?? false)
+            }, canOpenAlbum: model.current.map { song in albums.contains { $0.id == song.albumID } } ?? false) }
         }
         .frame(minWidth: 850, minHeight: 520)
         .sheet(isPresented: $outputOpen) { MuseOutputSettings().environmentObject(model) }
-        .sheet(isPresented: $lanOpen) { MuseLANWindow().environmentObject(model) }
+        .sheet(isPresented: $lanOpen) { MuseLANWindow(lan: lan).environmentObject(model) }
+        .onChange(of: model.busy == nil) { _, finished in if finished { lan.refreshLibrary() } }
+        .onChange(of: model.playing) { _, playing in if playing && lan.receivingAudio { lan.stopAudio() } }
+        .onChange(of: lan.pending) { _, pending in if pending != nil { lanOpen = true } }
+        .onChange(of: page?.peer) { _, id in if let id { lan.loadCached(id) } }
+        .onChange(of: lan.trusted) { previous, current in
+            if let id = page?.peer, previous[id] != nil && current[id] == nil { page = .albums; leaveAlbum() }
+        }
+        .alert(L10n.text("lan.rename"), isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } })) {
+            TextField(L10n.text("lan.name"), text: $alias)
+            Button(L10n.text("common.done")) { if let renameID { lan.rename(renameID, alias) } }
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+        }
         .alert(L10n.text("folder.confirm"),
                isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                presenting: pendingRemoval) { url in
@@ -112,7 +139,7 @@ struct MuseWindow: View {
         .onChange(of: model.tracks, initial: true) { _, tracks in
             albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted(by: albumSort.precedes)
             artists = MuseArtist.list(from: albums)
-            if let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
+            if page?.peer == nil, let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
             folders = MuseFolder.tree(roots: model.roots, tracks: tracks)
         }
         .onChange(of: albumSort) { _, sort in albums.sort(by: sort.precedes) }
@@ -140,6 +167,16 @@ struct MuseWindow: View {
                 Section(L10n.text("browser.library")) {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.artists)
+                    ForEach(Array(Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 })).sorted { lan.name($0) < lan.name($1) }, id: \.self) { id in
+                        DisclosureGroup {
+                            Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.remoteAlbums(id))
+                            Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.remoteArtists(id))
+                        } label: {
+                            Label(lan.name(id), systemImage: "desktopcomputer").contextMenu {
+                                Button(L10n.text("lan.rename")) { alias = lan.name(id); renameID = id }
+                            }
+                        }
+                    }
                 }
                 Section(L10n.text("folder.section")) {
                     ForEach(folders) { root in
@@ -190,7 +227,11 @@ struct MuseWindow: View {
     }
 
     @ViewBuilder private var browser: some View {
-        if model.tracks.isEmpty && (page == .albums || page == .artists || page == nil) {
+        let peer = page?.peer
+        let albums = peer.map { lan.index($0)?.sorted(albumSort) ?? [] } ?? self.albums
+        let artists = peer.map { lan.index($0)?.artists ?? [] } ?? self.artists
+        if peer != nil && albums.isEmpty { MuseNoResults() }
+        else if model.tracks.isEmpty && (page == .albums || page == .artists || page == nil) {
             ContentUnavailableView {
                 Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
@@ -199,17 +240,17 @@ struct MuseWindow: View {
                 Button(L10n.text("menu.add")) { model.addFolder() }
                     .buttonStyle(.borderedProminent).disabled(model.busy != nil)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if page == .artists {
+        } else if page == .artists || peer.map({ page == .remoteArtists($0) }) == true {
             let matches = query.isEmpty ? artists : artists.filter { $0.name.localizedStandardContains(query) }
             if matches.isEmpty { MuseNoResults() }
             else {
                 MuseCoverWall(items: matches, active: !searching, cover: \.cover, title: \.name,
                               subtitle: { L10n.text("library.albums.count", "\($0.albumIDs.count)") }) { artist in
-                    page = .albums; albumID = nil; chosenArea = nil; query = ""; wallQuery = ""
+                    page = peer.map(MusePage.remoteAlbums) ?? .albums; albumID = nil; chosenArea = nil; query = ""; wallQuery = ""
                     wallArtist = artist.name; includeParticipation = true
                 }
             }
-        } else if page == .albums || page == nil {
+        } else if page == .albums || page == nil || peer != nil {
             let detail = albumID.flatMap { id in albums.first { $0.id == id } }
             let filter = detail == nil ? query : wallQuery
             let artistAlbums = wallArtist.map { artist in
@@ -255,7 +296,9 @@ struct MuseWindow: View {
                 if let detail {
                     MuseAlbumDetail(album: detail, query: query, model: model, back: leaveAlbum, showArtist: { artist in
                         wallArtist = artist; includeParticipation = false; wallQuery = ""; chosenArea = nil; leaveAlbum()
-                    }, chosenArea: $chosenArea).id(detail.id)
+                    }, chosenArea: $chosenArea, remotePlay: peer.map { id in
+                        { songs, first in lan.play(songs, starting: first, from: id) }
+                    }).id(detail.id)
                 }
             }
         } else if case .folder(let directory) = page {

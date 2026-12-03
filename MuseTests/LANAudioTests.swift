@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import XCTest
 @testable import Muse
 
@@ -35,6 +36,8 @@ final class LANAudioTests: XCTestCase {
         let dir = fm.temporaryDirectory.appendingPathComponent(key)
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
+        let icon = try XCTUnwrap(Bundle.main.url(forResource: "Muse", withExtension: "icns"))
+        try RemoteLibrary.thumbnail(icon).write(to: dir.appendingPathComponent("cover.jpg"))
         let url = dir.appendingPathComponent("Silent.flac")
         let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 44100))
@@ -43,12 +46,31 @@ final class LANAudioTests: XCTestCase {
         for c in 0..<2 { channels[c].initialize(repeating: 0, count: 44100) }
         try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100,
                                                      AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 16]).write(from: buf)
+        let dsfURL = dir.appendingPathComponent("SilentDSD.dsf")
+        var fixture = Data("DSD ".utf8)
+        func le<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { fixture.append(contentsOf: $0) }
+        }
+        le(UInt64(28)); le(UInt64(8284)); le(UInt64(0)); fixture.append(Data("fmt ".utf8)); le(UInt64(52))
+        for value: UInt32 in [1,0,2,2,2822400,8] { le(value) }
+        le(UInt64(32768)); le(UInt32(4096)); le(UInt32(0)); fixture.append(Data("data".utf8))
+        le(UInt64(8204)); fixture.append(Data(repeating: 0x69, count: 8192)); try fixture.write(to: dsfURL)
         let prefs = try XCTUnwrap(UserDefaults(suiteName: key))
         defer { prefs.removePersistentDomain(forName: key) }
         prefs.set([dir.path], forKey: "roots")
         let model = MuseModel(preferences: prefs, directory: dir, activate: false)
         model.rescan()
-        let a = LANAudio(displayName: "A-\(key)"), b = LANAudio(displayName: "B-\(key)")
+        let bPrefs = try XCTUnwrap(UserDefaults(suiteName: key + "-b"))
+        defer { bPrefs.removePersistentDomain(forName: key + "-b") }
+        let aKey = LANPairing(key: .init()), bKey = LANPairing(key: .init())
+        defer {
+            for id in [aKey.id, bKey.id] {
+                let dir = RemoteLibrary.directory(id)
+                if fm.fileExists(atPath: dir.path) { try? fm.removeItem(at: dir) }
+            }
+        }
+        var a = LANAudio(displayName: "A-\(key)", preferences: prefs, pairing: aKey)
+        var b = LANAudio(displayName: "B-\(key)", preferences: bPrefs, pairing: bKey)
         defer { a.disable(); b.disable(); model.shutdown() }
         func until(_ stage: String, _ condition: () -> Bool) async throws {
             let end = Date().addingTimeInterval(12)
@@ -58,7 +80,10 @@ final class LANAudioTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(50))
             }
         }
-        try await until("scan") { !model.tracks.isEmpty }
+        try await until("scan") { model.tracks.count == 2 }
+        a.startOnLaunch(model)
+        XCTAssertFalse(a.enabled)
+        a.discoverOnLaunch = true; b.discoverOnLaunch = true
         a.start(model); b.start(model)
         try await until("Bonjour discovery") { a.peers.contains { $0.displayName == "B-\(key)" } }
         a.invite(try XCTUnwrap(a.peers.first { $0.displayName == "B-\(key)" }))
@@ -66,12 +91,65 @@ final class LANAudioTests: XCTestCase {
         XCTAssertTrue(b.remoteTracks.isEmpty)
         b.accept(true)
         try await until("authorized catalogs") { !a.remoteTracks.isEmpty && !b.remoteTracks.isEmpty }
-        a.push(try XCTUnwrap(model.tracks.first))
+        let pcm = try XCTUnwrap(model.tracks.first { !$0.isDSD })
+        a.push(pcm)
         try await until("push reception") { !b.title.isEmpty }
         try await until("push playback drained") { a.title.isEmpty && b.title.isEmpty }
-        a.pull(try XCTUnwrap(a.remoteTracks.first))
+        try await until("remote album index") { a.index(bKey.id) != nil }
+        let rows = try XCTUnwrap(a.index(bKey.id)).albums.flatMap(\.songs)
+        let selected = try XCTUnwrap(rows.first { $0.museTitle == pcm.museTitle })
+        XCTAssertFalse(selected.url.isFileURL)
+        let cachedArt = try XCTUnwrap(selected.cover)
+        try await until("cached JPEG thumbnail") { fm.fileExists(atPath: cachedArt.path) }
+        XCTAssertEqual(try Data(contentsOf: cachedArt).prefix(2), Data([0xff, 0xd8]))
+        a.play([selected], starting: selected, from: bKey.id)
         try await until("pull reception") { !a.title.isEmpty }
         try await until("pull playback drained") { a.title.isEmpty && b.title.isEmpty }
         XCTAssertNil(a.error); XCTAssertNil(b.error)
+        let dsd = try XCTUnwrap(model.tracks.first { $0.isDSD })
+        a.pull(try XCTUnwrap(a.remoteTracks.first { $0.title == dsd.museTitle }))
+        let deadline = Date().addingTimeInterval(5)
+        while a.error == nil || b.error == nil {
+            guard Date() < deadline else { return XCTFail("Both peers should report refused DoP") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(a.error, DoPError.unsafeRoute(L10n.text("dop.noCarrier")).localizedDescription)
+        XCTAssertEqual(b.error, a.error)
+        XCTAssertTrue(a.title.isEmpty && b.title.isEmpty)
+        model.refreshDevices()
+        XCTAssertNotNil(model.effectiveDevice)
+        model.allowNetworkDSDConversion = true
+        let converted = expectation(description: "Receiving peer started decoded PCM on its selected output")
+        let observation = a.$title.filter { $0.contains("DSD → PCM") }.prefix(1).sink { _ in converted.fulfill() }
+        a.pull(try XCTUnwrap(a.remoteTracks.first { $0.title == dsd.museTitle }))
+        await fulfillment(of: [converted], timeout: 8)
+        observation.cancel()
+        try await until("converted DSD drained") { a.title.isEmpty && b.title.isEmpty }
+        XCTAssertNil(a.error); XCTAssertNil(b.error)
+        a.disable(); b.disable()
+        a = LANAudio(displayName: "renamed-A-\(key)", preferences: prefs, pairing: aKey)
+        b = LANAudio(displayName: "renamed-B-\(key)", preferences: bPrefs, pairing: bKey)
+        a.loadCached(bKey.id)
+        try await until("offline catalog") { a.index(bKey.id)?.albums.flatMap(\.songs).count == 2 }
+        a.rename(bKey.id, "Listening room")
+        XCTAssertEqual(a.name(bKey.id), "Listening room")
+        a.startOnLaunch(model); b.startOnLaunch(model)
+        try await until("automatic verified reconnection") { !a.remoteTracks.isEmpty && !b.remoteTracks.isEmpty }
+        b.forget(aKey.id)
+        b.startOnLaunch(model)
+        XCTAssertFalse(b.enabled)
+        XCTAssertNil(b.trusted[aKey.id])
+        XCTAssertFalse(fm.fileExists(atPath: RemoteLibrary.directory(aKey.id).path))
+    }
+
+    func testRememberedIdentityCannotBeReplacedByNameOrReplayedProof() throws {
+        let a = LANPairing(key: .init()), b = LANPairing(key: .init()), other = LANPairing(key: .init())
+        let x = Data(repeating: 1, count: 32), y = Data(repeating: 2, count: 32)
+        let channel = try a.channel(peerID: b.id, localNonce: x, remoteNonce: y)
+        let payload = Data("proof".utf8)
+        let sealed = try b.channel(peerID: a.id, localNonce: y, remoteNonce: x).seal(payload)
+        XCTAssertEqual(try channel.open(sealed), payload)
+        XCTAssertThrowsError(try channel.open(other.channel(peerID: a.id, localNonce: y, remoteNonce: x).seal(payload)))
+        XCTAssertThrowsError(try a.channel(peerID: b.id, localNonce: Data(repeating: 3, count: 32), remoteNonce: y).open(sealed))
     }
 }
