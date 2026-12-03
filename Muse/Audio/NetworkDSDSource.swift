@@ -17,11 +17,19 @@ final class NetworkDSDSource: IntegerStreamSource {
         UInt64(buffered) >= min(frames, UInt64(ceil(carrier * 0.016)))
     }
 
-    init(rate: Int, frames: UInt64) throws {
+    func needsCredit(outstanding: Int) -> Bool {
+        lock.withLock {
+            let remaining = frames-received
+            // Each packet (including the separate EOF message) consumes one credit.
+            return UInt64(outstanding) <= (remaining+8191)/8192
+        }
+    }
+
+    init(rate: Int, frames: UInt64, maxCredits: Int? = nil) throws {
         guard [64,128,256,512].contains(where: { $0 * 44100 == rate }),
               frames > 0, frames <= UInt64(Int64.max) else { throw MuseError.message(L10n.text("lan.format")) }
         self.frames = frames; carrier = Double(rate)/16
-        window = LANBufferWindow(rate: carrier)
+        window = LANBufferWindow(rate: carrier, maxCredits: maxCredits)
     }
     func append(_ bytes: Data, at frame: UInt64) throws {
         try lock.withLock {

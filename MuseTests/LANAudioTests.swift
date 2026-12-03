@@ -5,6 +5,30 @@ import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    func testHighRatePCMStaysAheadWithDelayedCreditsAndBoundedLookahead() {
+        // 192 kHz stereo; 250 ms round trip and room for one 8192-frame packet every 20 ms.
+        func simulate(_ peerLimit: Int?) -> (starved: Bool, finalFrames: Int) {
+            let window = LANBufferWindow(rate: 192000, maxCredits: peerLimit)
+            var due: [Int] = [], buffered = 0, started = false, starved = false
+            for tick in 0..<1500 {
+                if tick.isMultiple(of: 2), let first = due.first, first <= tick {
+                    due.removeFirst(); buffered += 8192; started = true
+                }
+                if started {
+                    if buffered < 1920 { starved = true }
+                    buffered = max(0, buffered-1920)
+                }
+                while window.canRequest(buffered: buffered, outstanding: due.count) { due.append(tick+25) }
+                XCTAssertLessThanOrEqual(buffered + due.count*8192, window.capacity)
+            }
+            return (starved, buffered)
+        }
+        XCTAssertTrue(simulate(nil).starved)
+        let updated = simulate(LANBufferWindow.pcmCreditLimit)
+        XCTAssertFalse(updated.starved)
+        XCTAssertGreaterThan(updated.finalFrames, 192000*4)
+    }
+
     func testPCMOnlyRebuffersAfterUnderrunAndPlaysShortTail() {
         for rate in [44100, 88200, 192000] {
             var recovery = LANPCMRecovery()
@@ -32,7 +56,11 @@ final class LANAudioTests: XCTestCase {
         }
         for multiplier in [64,128,256,512] {
             let rate = 44100*multiplier
-            let source = try NetworkDSDSource(rate: rate, frames: UInt64(rate))
+            let source = try NetworkDSDSource(rate: rate, frames: UInt64(rate), maxCredits: LANBufferWindow.dsdCreditLimit)
+            var credits = 0
+            while source.window.canRequest(buffered: 0, outstanding: credits) { credits += 1 }
+            XCTAssertGreaterThanOrEqual(Double(credits*8192), source.carrier)
+            XCTAssertLessThan(Double((credits-1)*8192), source.carrier)
             XCTAssertFalse(source.readyForOutput)
             for frame in stride(from: 0, to: 24576, by: 8192) where !source.readyForOutput {
                 try source.append(Data(repeating: 0x69, count: 8192*4), at: UInt64(frame))
@@ -41,6 +69,18 @@ final class LANAudioTests: XCTestCase {
             XCTAssertLessThan(Double(source.buffered)/source.carrier, 0.05)
             XCTAssertTrue(source.window.canRequest(buffered: source.buffered, outstanding: 0))
         }
+    }
+
+    func testDSDCreditsRespectLegacyLimitAndShortTail() throws {
+        let legacy = try NetworkDSDSource(rate: 44100*512, frames: 8193)
+        XCTAssertFalse(legacy.window.canRequest(buffered: 0, outstanding: 4))
+        let short = try NetworkDSDSource(rate: 44100*512, frames: 8193, maxCredits: LANBufferWindow.dsdCreditLimit)
+        XCTAssertTrue(short.needsCredit(outstanding: 2))
+        XCTAssertFalse(short.needsCredit(outstanding: 3))
+        try short.append(Data(repeating: 0x69, count: 8192*4), at: 0)
+        try short.append(Data(repeating: 0x69, count: 4), at: 8192)
+        XCTAssertTrue(short.needsCredit(outstanding: 0))
+        XCTAssertFalse(short.needsCredit(outstanding: 1))
     }
 
     func testPCMChunksPreserveChannelsAndFinalPartialBuffer() throws {
@@ -224,6 +264,30 @@ final class LANAudioTests: XCTestCase {
         fallbackObserver.cancel()
         try await until("fallback audio drained") { model.current == nil && a.title.isEmpty && b.title.isEmpty }
         XCTAssertNil(a.error); XCTAssertNil(b.error)
+        a.play([remoteDSD, selected, remoteDSD], starting: selected, from: bKey.id)
+        model.seek(2)
+        try await until("playing before quit") { a.receivingAudio && a.position > 2.1 }
+        model.shutdown()
+        b.disable(); a.disable()
+        let relaunched = MuseModel(preferences: prefs, directory: dir, activate: false)
+        defer { relaunched.shutdown() }
+        relaunched.rescan()
+        try await until("restore without network") { relaunched.busy == nil }
+        XCTAssertEqual(relaunched.current, selected)
+        XCTAssertEqual(relaunched.upcoming, [remoteDSD])
+        XCTAssertEqual(relaunched.remotePeer, bKey.id)
+        let savedPosition = relaunched.position
+        XCTAssertGreaterThan(savedPosition, 2)
+        XCTAssertFalse(relaunched.playing)
+        a = LANAudio(displayName: "restarted-A-\(key)", preferences: prefs, pairing: aKey)
+        b.setRole(.server, model: model)
+        a.startOnLaunch(relaunched)
+        try await until("restore connection, not playback") { !a.remoteTracks.isEmpty }
+        XCTAssertFalse(a.receivingAudio)
+        XCTAssertFalse(relaunched.playing)
+        relaunched.toggle()
+        try await until("explicit remote resume after restart") { a.receivingAudio && a.position >= savedPosition }
+        relaunched.toggle()
         b.forget(aKey.id)
         b.startOnLaunch(model)
         XCTAssertTrue(b.enabled)

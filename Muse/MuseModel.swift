@@ -102,6 +102,8 @@ final class MuseModel: ObservableObject {
     private struct SavedQueue: Codable {
         var current: String?, upcoming: [String], history: [String], seconds: Double
         var playlist: [String]?
+        var peer: String?
+        var remoteSongs: [Song]?
     }
 
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true) {
@@ -185,7 +187,13 @@ final class MuseModel: ObservableObject {
                 if self.restoreOnScan, self.current == nil, self.upcoming.isEmpty,
                    let data = self.preferences.data(forKey: "lastQueue"),
                    let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
-                    let byID = Dictionary(self.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    var byID = Dictionary(self.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    if let peer = saved.peer, self.preferences.dictionary(forKey: "lanTrustedDevices")?[peer] != nil {
+                        self.remotePeer = peer
+                        for song in saved.remoteSongs ?? [] where song.url.scheme == "muse-peer" {
+                            byID[song.id] = song
+                        }
+                    }
                     self.current = saved.current.flatMap { byID[$0] }
                     self.playbackClock.duration = self.current?.duration ?? 0
                     self.upcoming = saved.upcoming.compactMap { byID[$0] }
@@ -300,6 +308,7 @@ final class MuseModel: ObservableObject {
         remoteLAN = lan; remotePeer = peer
         play(songs, from: song)
     }
+    func attachRemoteTransport(_ lan: LANAudio) { remoteLAN = lan }
 
     func remoteReady(_ path: String, dop: Bool) {
         isDoP = dop
@@ -487,9 +496,17 @@ final class MuseModel: ObservableObject {
         mediaKeys?.stop(); mediaKeys = nil
         scanTask?.cancel()
         if !restoreOnScan || current != nil || !upcoming.isEmpty {
-            let saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
+            var saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
                                    history: history.map(\.id), seconds: position, playlist: playlist.map(\.id))
-            if let data = try? JSONEncoder().encode(saved) { preferences.set(data, forKey: "lastQueue") }
+            if let peer = remotePeer, remoteLAN?.trusted[peer] != nil {
+                var seen = Set<String>()
+                let songs = (playlist + upcoming + history + [current].compactMap { $0 })
+                    .filter { $0.url.scheme == "muse-peer" && seen.insert($0.id).inserted }
+                if !songs.isEmpty { saved.peer = peer; saved.remoteSongs = songs }
+                if remoteLAN?.managed == true, let remoteLAN { saved.seconds = remoteLAN.position }
+            }
+            do { preferences.set(try JSONEncoder().encode(saved), forKey: "lastQueue") }
+            catch { NSLog("Muse: could not save playback queue: %@", error.localizedDescription) }
         }
         stopTransport()
     }
