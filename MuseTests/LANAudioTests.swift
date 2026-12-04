@@ -5,6 +5,47 @@ import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    func testDirectEndpointRejectsNonlocalNamesAndZeroPort() {
+        XCTAssertNoThrow(try LANFLACTCPEndpoint(localName: "Studio-Mac-2", port: 49152).destination())
+        for name in ["", "studio.example.org", "studio.local.", "::1", "-studio", "studio-"] {
+            XCTAssertThrowsError(try LANFLACTCPEndpoint(localName: name, port: 49152).destination())
+        }
+        XCTAssertThrowsError(try LANFLACTCPEndpoint(localName: "studio", port: 0).destination())
+    }
+
+    func testNativeFLACMatchesLocalDecodeAfterSeekThroughPartialTail() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rate = 192000.0, n = 37123
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let signal = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n)))
+        signal.frameLength = UInt32(n)
+        let src = try XCTUnwrap(signal.floatChannelData)
+        for i in 0..<n {
+            src[0][i] = Float(sin(Double(i)*0.02))*0.7
+            src[1][i] = Float(cos(Double(i)*0.03))*0.6
+        }
+        try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 24]).write(from: signal)
+        let reference = try AVAudioFile(forReading: url)
+        try reference.read(into: signal)
+        for offset in [0, 13001] {
+            let id = UUID(), reader = try LANFLACReader(url, id: id, start: Double(offset)/rate)
+            let decoder = try LANFLACDecoder(reader.format)
+            var pos = offset, byteCount = 0
+            while case .flac(id, let batch) = try reader.next() {
+                let pcm = try decoder.decode(batch)
+                let frames = Int(pcm.frameLength), planes = try XCTUnwrap(pcm.floatChannelData)
+                XCTAssertLessThanOrEqual(pos+frames, n)
+                for c in 0..<2 { XCTAssertEqual(memcmp(planes[c], src[c]+pos, frames*4), 0) }
+                pos += frames; byteCount += batch.bytes.count
+            }
+            XCTAssertEqual(pos, n)
+            XCTAssertLessThan(byteCount, (n-offset)*8)
+            XCTAssertThrowsError(try decoder.decode(LANFLACBatch(sizes: [32], bytes: Data(), skip: 0, frames: 1)))
+        }
+    }
+
     func testHighRatePCMStaysAheadWithDelayedCreditsAndBoundedLookahead() {
         // 192 kHz stereo; 250 ms round trip and room for one 8192-frame packet every 20 ms.
         func simulate(_ peerLimit: Int?) -> (starved: Bool, finalFrames: Int) {
@@ -27,6 +68,23 @@ final class LANAudioTests: XCTestCase {
         let updated = simulate(LANBufferWindow.pcmCreditLimit)
         XCTAssertFalse(updated.starved)
         XCTAssertGreaterThan(updated.finalFrames, 192000*4)
+    }
+
+    func testFLACWindowRefillsInBatchesWithoutIncreasingLookahead() {
+        let window = LANBufferWindow(rate: 192000, maxCredits: LANBufferWindow.pcmCreditLimit)
+        var outstanding = 0, buffered = 0, controls = 0
+        for _ in 0..<1200 {
+            let grant = window.grant(buffered: buffered, outstanding: outstanding)
+            if grant > 0 { controls += 1; outstanding += grant }
+            XCTAssertLessThanOrEqual(outstanding, window.creditLimit)
+            XCTAssertLessThanOrEqual(buffered + outstanding*8192, window.capacity)
+            XCTAssertGreaterThan(outstanding, 0)
+            outstanding -= 1
+            buffered += 8064
+            if buffered >= 4*192000 { buffered -= 8064 }
+        }
+        XCTAssertLessThan(controls, 120)
+        XCTAssertEqual(window.grant(buffered: window.capacity, outstanding: 0), 0)
     }
 
     func testPCMOnlyRebuffersAfterUnderrunAndPlaysShortTail() {
@@ -191,6 +249,7 @@ final class LANAudioTests: XCTestCase {
         XCTAssertEqual(max(image.width, image.height), 480)
         a.play([selected, selected], starting: selected, from: bKey.id)
         try await until("pull reception") { !a.title.isEmpty }
+        XCTAssertTrue(model.signal.contains("TCP · FLAC → PCM"))
         XCTAssertEqual(model.current?.id, selected.id)
         XCTAssertEqual(model.upcoming.count, 1)
         try await until("remote clock") { a.position > 0.1 }
@@ -206,8 +265,11 @@ final class LANAudioTests: XCTestCase {
         model.toggle()
         model.seek(2)
         XCTAssertFalse(a.receivingAudio)
+        prefs.set(true, forKey: "lanFLACUseMultipeer")
         model.toggle()
         try await until("resume from seek") { a.receivingAudio && a.position > 2.1 }
+        XCTAssertTrue(model.signal.contains("LAN · FLAC → PCM"))
+        prefs.removeObject(forKey: "lanFLACUseMultipeer")
         model.next()
         try await until("next remote track") { a.receivingAudio && a.position < 2 }
         XCTAssertTrue(model.upcoming.isEmpty)
@@ -215,7 +277,9 @@ final class LANAudioTests: XCTestCase {
         try await until("previous remote track") { a.receivingAudio }
         XCTAssertEqual(model.upcoming.count, 1)
         model.removeQueued(at: IndexSet(integer: 0))
+        prefs.set(true, forKey: "lanForcePCMForFLAC")
         model.seek(5)
+        try await until("PCM compatibility path") { a.receivingAudio && model.signal.contains("LAN · PCM ·") }
         try await until("pull playback drained") { a.title.isEmpty && b.title.isEmpty }
         try await until("queue ended") { model.current == nil && !model.playing }
         XCTAssertNil(a.error); XCTAssertNil(b.error)
@@ -291,6 +355,16 @@ final class LANAudioTests: XCTestCase {
         a.startOnLaunch(relaunched)
         try await until("restore connection, not playback") { !a.remoteTracks.isEmpty }
         XCTAssertFalse(a.receivingAudio)
+        XCTAssertFalse(relaunched.playing)
+        b.restartAfterWake()
+        XCTAssertNil(b.connected)
+        XCTAssertEqual(b.role, .server)
+        let reconnectDeadline = Date().addingTimeInterval(20)
+        while b.connected == nil || a.connected == nil || a.remoteTracks.isEmpty {
+            guard Date() < reconnectDeadline else { return XCTFail("Paired client did not reconnect after server wake") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNil(b.pending)
         XCTAssertFalse(relaunched.playing)
         relaunched.toggle()
         try await until("explicit remote resume after restart") { a.receivingAudio && a.position >= savedPosition }

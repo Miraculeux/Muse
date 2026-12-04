@@ -13,7 +13,8 @@ struct LANTrack: Codable, Identifiable {
 
 enum LANMessage: Codable {
     case requestCover(UUID), cover(UUID, Data)
-    case requestPlayback(UUID, track: UUID, seconds: Double, allowPCM: Bool? = nil)
+    case requestPlayback(UUID, track: UUID, seconds: Double, allowPCM: Bool? = nil, nativeFLAC: Bool? = nil, windowedFLAC: Bool? = nil, directTCPFLAC: Bool? = nil)
+    case beginFLAC(UUID, String, LANFLACFormat), flac(UUID, LANFLACBatch), flacWindow(UUID, Int)
     case offerPCM(UUID, reason: String)
     case playbackPCM(UUID, String, Double, Int, maxCredits: Int? = nil), playbackDSD(UUID, String, Int, UInt64, maxCredits: Int? = nil), playbackFailure(UUID, String)
     case library([LANTrack]), requestTrack(UUID), begin(UUID, String, Double, Int, maxCredits: Int? = nil)
@@ -144,6 +145,11 @@ struct LANBufferWindow {
     func canRequest(buffered: Int, outstanding: Int) -> Bool {
         outstanding < creditLimit && buffered + (outstanding+1)*8192 <= capacity
     }
+
+    func grant(buffered: Int, outstanding: Int) -> Int {
+        let available = min(creditLimit, (capacity-buffered)/8192) - outstanding
+        return available >= max(1, creditLimit/2) ? available : 0
+    }
 }
 
 enum LANRole: String, CaseIterable {
@@ -172,6 +178,7 @@ struct LANPCMRecovery {
 final class LANAudio: NSObject, ObservableObject {
     private static let service = "muse-audio"
     private static let pcmLog = Logger(subsystem: "app.muse.local-player", category: "LAN.PCM")
+    private static let connectionLog = Logger(subsystem: "app.muse.local-player", category: "LAN.Connection")
     private let identity: MCPeerID
     private let preferences: UserDefaults
     @Published private(set) var role: LANRole
@@ -228,7 +235,31 @@ final class LANAudio: NSObject, ObservableObject {
             loadTasks[id] = nil
         }
     }
-    private var reader: (any LANPacketReader)?
+    private var reader: (any LANPacketReader)? {
+        didSet {
+            if reader != nil {
+                releaseActivity?.cancel(); releaseActivity = nil
+                if sendingActivity == nil {
+                    sendingActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Serving LAN audio")
+                }
+            } else if oldValue != nil {
+                // EOF can precede audible completion by the full lookahead. A stop
+                // message can also be followed immediately by the next track request.
+                releaseActivity = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(PCMHead.seconds + 10)) } catch { return }
+                    self?.endSendingActivity()
+                }
+            }
+        }
+    }
+    private var releaseActivity: Task<Void, Never>?
+    private var sendingActivity: NSObjectProtocol?
+    private func endSendingActivity() {
+        releaseActivity?.cancel(); releaseActivity = nil
+        if let sendingActivity { ProcessInfo.processInfo.endActivity(sendingActivity); self.sendingActivity = nil }
+    }
+    private var remainingGrant = 0
+    private var tcpAudio: LANFLACTCP?
     private var dsdPeers = Set<MCPeerID>()
     @Published private(set) var supportsDSD = false
     private var preparation: Task<Void, Never>?
@@ -271,6 +302,10 @@ final class LANAudio: NSObject, ObservableObject {
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
     private var pcmWindow: LANBufferWindow?
+    private var flacDecoder: LANFLACDecoder?
+    private var decodingFLAC = 0
+    private var flacEndPending = false
+    private var audioPayloadBytes: Int64 = 0
     private(set) var queuedFrames = 0
     private var queuedPackets = 0
     private var recovery = LANPCMRecovery()
@@ -280,6 +315,8 @@ final class LANAudio: NSObject, ObservableObject {
     private var underrunAt: TimeInterval?
     private var pcmRateTask: Task<Void, Never>?
     private var pcmTotalFrames: Int64 = 0
+    private var controlCount = 0
+    private var audioPacketCount = 0
     private var pcmReadSeconds = 0.0
     private var atEnd = false
     private weak var model: MuseModel?
@@ -295,6 +332,8 @@ final class LANAudio: NSObject, ObservableObject {
         while name.utf8.count > 63 { name.removeLast() }
         identity = MCPeerID(displayName: name.isEmpty ? "Muse" : name)
         super.init()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restartAfterWake),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     func startOnLaunch(_ model: MuseModel) {
@@ -319,9 +358,7 @@ final class LANAudio: NSObject, ObservableObject {
         } catch { self.error = error.localizedDescription; return }
         guard let pairing else { return }
         self.model = model
-        let session = MCSession(peer: identity, securityIdentity: nil, encryptionPreference: .required)
-        session.delegate = self
-        self.session = session
+        session = makeSession()
         enabled = true; error = nil
         if role.shares {
             let advertiser = MCNearbyServiceAdvertiser(peer: identity, discoveryInfo: ["protocol": "1", "dsd": "1", "pair": pairing.id, "role": role.rawValue], serviceType: Self.service)
@@ -337,6 +374,25 @@ final class LANAudio: NSObject, ObservableObject {
         advertiser?.stopAdvertisingPeer(); browser?.stopBrowsingForPeers()
         advertiser = nil; browser = nil; session?.disconnect(); session = nil
         clearPeer(); peers = []; dsdPeers = []; serverOnly = []; discoveredIDs = [:]; enabled = false
+    }
+
+    @objc func restartAfterWake() {
+        guard enabled, let model else { return }
+        Self.connectionLog.notice("Rebuilding LAN session and discovery after system wake")
+        disable()
+        start(model)
+    }
+
+    private func makeSession() -> MCSession {
+        let fresh = MCSession(peer: identity, securityIdentity: nil, encryptionPreference: .required)
+        fresh.delegate = self
+        return fresh
+    }
+
+    private func replaceDisconnectedSession() {
+        session?.disconnect()
+        clearPeer()
+        session = makeSession()
     }
     func invite(_ peer: MCPeerID) {
         guard let session, let browser, connected == nil, connecting == nil, pending == nil else { return }
@@ -363,6 +419,7 @@ final class LANAudio: NSObject, ObservableObject {
         catalogTask?.cancel(); publishingTask?.cancel(); missingCovers = []; requestedCover = nil; coverFiles = [:]
         pairingID = nil; localNonce = nil; channel = nil
         connected = nil; connecting = nil; supportsDSD = false; remoteTracks = []; files = [:]; resetAudio()
+        endSendingActivity()
     }
 
     func forget(_ id: String) {
@@ -405,14 +462,16 @@ final class LANAudio: NSObject, ObservableObject {
         } else { throw MuseError.message(L10n.text("lan.identityError")) }
     }
     private func resetAudio() {
+        tcpAudio?.stop(); tcpAudio = nil
         pcmRateTask?.cancel(); pcmRateTask = nil
-        pcmTotalFrames = 0; pcmReadSeconds = 0
+        flacDecoder = nil; decodingFLAC = 0; flacEndPending = false; audioPayloadBytes = 0
+        pcmTotalFrames = 0; pcmReadSeconds = 0; controlCount = 0; audioPacketCount = 0
         servingID = nil
         (reader as? LANDSDPCMReader)?.cancel()
         conversionSource = nil; conversionTarget = nil
         preparation?.cancel(); preparation = nil
         pump?.cancel(); pump = nil; dop?.stop(); dop = nil; networkDSD = nil; outstanding = 0
-        streamID = nil; reader = nil; pendingReads = 0; player?.stop(); engine?.stop()
+        streamID = nil; reader = nil; pendingReads = 0; remainingGrant = 0; player?.stop(); engine?.stop()
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
         pcmWindow = nil; pausedPCMPosition = nil; recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
         maxHandlingDelay = 0; underrunAt = nil
@@ -477,9 +536,12 @@ final class LANAudio: NSObject, ObservableObject {
         let token = UUID()
         requestID = token; startOffset = seconds; error = nil
         send(legacyRequest ? .requestTrack(id) : .requestPlayback(token, track: id, seconds: seconds,
-                                                                  allowPCM: song.isDSD && model?.allowNetworkDSDConversion == true))
+                                                                  allowPCM: song.isDSD && model?.allowNetworkDSDConversion == true,
+                                                                  nativeFLAC: song.url.pathExtension.lowercased() == "flac" && !preferences.bool(forKey: "lanForcePCMForFLAC"),
+                                                                  windowedFLAC: channel != nil && !preferences.bool(forKey: "lanLegacyFLACCredits"),
+                                                                  directTCPFLAC: channel != nil && !preferences.bool(forKey: "lanFLACUseMultipeer")))
     }
-    func push(_ song: Song, token: UUID? = nil, start: Double = 0, allowPCM: Bool = false) {
+    func push(_ song: Song, token: UUID? = nil, start: Double = 0, allowPCM: Bool = false, nativeFLAC: Bool = false, windowedFLAC: Bool = false, tcpFLAC: Bool = false) {
         guard connected != nil, role.shares else { return }
         if managed { audioFailed(L10n.text("status.paused")) }
         if token == nil { stopAudio() } else { resetAudio() }
@@ -510,6 +572,31 @@ final class LANAudio: NSObject, ObservableObject {
             }
             return
         }
+        if nativeFLAC, let token, song.url.pathExtension.lowercased() == "flac" {
+            do {
+                let source = try LANFLACReader(song.url, id: token, start: start, windowed: windowedFLAC && channel != nil)
+                reader = source; title = song.museTitle
+                startPCMRateLog(token, rate: source.format.rate, sending: true)
+                if tcpFLAC, source.format.windowed == true, let channel {
+                    let tcp = LANFLACTCP(id: token, channel: channel) { [weak self] error in self?.report(error) }
+                    tcpAudio = tcp
+                    do {
+                        try tcp.listen(ready: { [weak self] endpoint in
+                            guard let self, self.reader === source else { return }
+                            var format = source.format; format.endpoint = endpoint
+                            self.send(.beginFLAC(token, self.title, format))
+                        })
+                    } catch {
+                        tcp.stop(); tcpAudio = nil
+                        Self.pcmLog.notice("TCP listener unavailable; using paired messages: \(error.localizedDescription)")
+                        send(.beginFLAC(token, title, source.format))
+                    }
+                } else { send(.beginFLAC(token, title, source.format)) }
+                return
+            } catch {
+                Self.pcmLog.notice("FLAC packet reader unavailable; using PCM: \(error.localizedDescription)")
+            }
+        }
         do {
             let source = try LANReader(song.url, id: token ?? UUID(), start: start)
             let f = source.file.processingFormat
@@ -527,7 +614,12 @@ final class LANAudio: NSObject, ObservableObject {
         do {
             let bytes = try PropertyListEncoder().encode(message)
             try session.send(try channel?.seal(bytes) ?? bytes, toPeers: [connected], with: .reliable)
-            if case .samples(_, let frames, _) = message { pcmTotalFrames += Int64(frames) }
+            if case .samples(_, let frames, let payload) = message {
+                pcmTotalFrames += Int64(frames); audioPayloadBytes += Int64(payload.count)
+            }
+            if case .flac(_, let batch) = message {
+                pcmTotalFrames += Int64(batch.frames); audioPayloadBytes += Int64(batch.bytes.count); audioPacketCount += 1
+            }
         } catch { audioFailed(error.localizedDescription) }
     }
     private func audioFailed(_ text: String) {
@@ -551,18 +643,40 @@ final class LANAudio: NSObject, ObservableObject {
             let readSeconds = ProcessInfo.processInfo.systemUptime - start
             DispatchQueue.main.async {
                 guard self.reader === source else { return }
-                self.pendingReads -= 1
                 switch result {
                 case .success(let packet):
                     if case .samples = packet { self.pcmReadSeconds += readSeconds }
-                    self.send(packet)
-                    if case .end = packet { self.reader = nil }
+                    if case .flac = packet { self.pcmReadSeconds += readSeconds }
+                    let advance = {
+                        guard self.reader === source else { return }
+                        self.pendingReads -= 1
+                        if case .end = packet { self.reader = nil }
+                        else if self.remainingGrant > 0 {
+                            self.remainingGrant -= 1
+                            self.read(id)
+                        }
+                    }
+                    if let tcp = self.tcpAudio {
+                        do {
+                            try tcp.send(packet) {
+                                guard self.reader === source else { return }
+                                if case .flac(_, let batch) = packet {
+                                    self.pcmTotalFrames += Int64(batch.frames)
+                                    self.audioPayloadBytes += Int64(batch.bytes.count)
+                                    self.audioPacketCount += 1
+                                }
+                                advance()
+                            }
+                        } catch { self.report(error) }
+                    } else {
+                        self.send(packet); advance()
+                    }
                 case .failure(let error): self.report(error)
                 }
             }
         }
     }
-    private func receive(_ message: LANMessage, arrivedAt: TimeInterval? = nil) throws {
+    private func receive(_ message: LANMessage, arrivedAt: TimeInterval? = nil, decoder: LANFLACDecoder? = nil) throws {
         switch message {
         case .library(let tracks):
             guard let peer = activeLibrary else { return }
@@ -608,12 +722,28 @@ final class LANAudio: NSObject, ObservableObject {
                 throw MuseError.message(L10n.text("lan.missing"))
             }
             push(song)
-        case .requestPlayback(let token, let id, let seconds, let allowPCM):
+        case .requestPlayback(let token, let id, let seconds, let allowPCM, let nativeFLAC, let windowedFLAC, let tcpFLAC):
             guard seconds.isFinite, seconds >= 0, let song = files[id],
                   model?.tracks.contains(where: { $0.id == song.id }) == true else {
                 send(.playbackFailure(token, L10n.text("lan.missing"))); return
             }
-            push(song, token: token, start: seconds, allowPCM: allowPCM == true)
+            push(song, token: token, start: seconds, allowPCM: allowPCM == true, nativeFLAC: nativeFLAC == true, windowedFLAC: windowedFLAC == true, tcpFLAC: tcpFLAC == true)
+        case .beginFLAC(let id, let name, let format):
+            guard requestID == id else { return }
+            let decoder = try LANFLACDecoder(format)
+            let begin = LANMessage.begin(id, name, format.rate, Int(format.channels), maxCredits: LANBufferWindow.pcmCreditLimit)
+            if let endpoint = format.endpoint {
+                guard let channel, format.windowed == true else { throw MuseError.message(L10n.text("lan.format")) }
+                let tcp = LANFLACTCP(id: id, channel: channel) { [weak self] error in self?.report(error) }
+                try receive(begin, decoder: decoder)
+                tcpAudio = tcp
+                try tcp.connect(to: endpoint) { [weak self, weak tcp] in
+                    guard let self, let tcp, self.tcpAudio === tcp, let window = self.pcmWindow else { return }
+                    tcp.receive { [weak self] packet in try self?.receive(packet) }
+                    self.requestAudio(id, window: window, buffered: self.queuedFrames)
+                }
+            } else { try receive(begin, decoder: decoder) }
+            Self.pcmLog.notice("nativeFLAC stream=\(id.uuidString, privacy: .public) blockFrames=\(format.block) windowed=\(format.windowed == true) tcp=\(format.tcp)")
         case .offerPCM(let id, let reason):
             guard requestID == id else { return }
             guard model?.allowNetworkDSDConversion == true else { throw MuseError.message(reason) }
@@ -655,12 +785,16 @@ final class LANAudio: NSObject, ObservableObject {
             p.volume = Float(model?.volume ?? 1)
             e.attach(p); e.connect(p, to: e.mainMixerNode, format: f); try e.start()
             engine = e; player = p; format = f; streamID = id; title = name; error = nil
-            if managed { model?.remoteReady("LAN · PCM · \(rate/1000) kHz", dop: false) }
+            flacDecoder = decoder
+            if managed {
+                let path = decoder?.format.tcp == true ? "TCP · FLAC → PCM" : (decoder == nil ? "PCM" : "FLAC → PCM")
+                model?.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false)
+            }
             let window = LANBufferWindow(rate: rate, maxCredits: maxCredits)
             pcmWindow = window
             startPCMRateLog(id, rate: rate, sending: false)
             Self.pcmLog.notice("start stream=\(id.uuidString, privacy: .public) rateHz=\(rate) channels=\(channels) credits=\(window.creditLimit) legacy=\(maxCredits == nil) capacityFrames=\(window.capacity)")
-            requestAudio(id, window: window, buffered: queuedFrames)
+            if decoder?.format.tcp != true { requestAudio(id, window: window, buffered: queuedFrames) }
         case .convertDSD(let id):
             guard let original = conversionSource, original.id == id else { throw MuseError.message(L10n.text("lan.format")) }
             guard let decoder = PCMStream.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
@@ -723,11 +857,44 @@ final class LANAudio: NSObject, ObservableObject {
             outstanding -= 1
             try networkDSD.append(bytes, at: frame); lastPacket = Date()
             requestAudio(id, window: networkDSD.window, buffered: networkDSD.buffered)
-        case .credit(let id): read(id)
+        case .flacWindow(let id, let count):
+            guard reader?.id == id else { return }
+            guard let source = reader as? LANFLACReader, source.format.windowed == true,
+                  (1...LANBufferWindow.pcmCreditLimit).contains(count),
+                  pendingReads + remainingGrant + count <= LANBufferWindow.pcmCreditLimit else {
+                throw MuseError.message(L10n.text("lan.format"))
+            }
+            remainingGrant += count
+            controlCount += 1
+            if pendingReads == 0 { remainingGrant -= 1; read(id) }
+        case .credit(let id):
+            guard reader?.id == id else { return }
+            guard (reader as? LANFLACReader)?.format.windowed != true else { throw MuseError.message(L10n.text("lan.format")) }
+            controlCount += 1
+            read(id)
+        case .flac(let id, let batch):
+            guard id == streamID else { return }
+            guard let decoder = flacDecoder, !flacEndPending, !atEnd, outstanding > decodingFLAC,
+                  batch.bytes.count <= 524288, batch.sizes.count <= 8192 else {
+                throw MuseError.message(L10n.text("lan.format"))
+            }
+            decodingFLAC += 1
+            decoder.queue.async {
+                let result = Result { try decoder.decode(batch) }
+                DispatchQueue.main.async {
+                    guard self.flacDecoder === decoder, let player = self.player, let window = self.pcmWindow else { return }
+                    self.decodingFLAC -= 1
+                    do {
+                        try self.schedulePCM(result.get(), id: id, player: player, window: window, arrivedAt: arrivedAt)
+                        self.audioPayloadBytes += Int64(batch.bytes.count)
+                        self.audioPacketCount += 1
+                        if self.flacEndPending && self.decodingFLAC == 0 { try self.receive(.end(id)) }
+                    } catch { self.report(error) }
+                }
+            }
         case let .samples(id, n, bytes):
             guard id == streamID, let format, let player, let window = pcmWindow else { return }
-            guard outstanding > 0, (1...8192).contains(n), bytes.count == n * 4 * Int(format.channelCount),
-                  queuedFrames+n <= window.capacity, queuedPackets < window.capacity/8192+2,
+            guard flacDecoder == nil, outstanding > 0, (1...8192).contains(n), bytes.count == n * 4 * Int(format.channelCount),
                   let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n)),
                   let planes = b.floatChannelData else { throw MuseError.message(L10n.text("lan.format")) }
             b.frameLength = UInt32(n)
@@ -735,35 +902,11 @@ final class LANAudio: NSObject, ObservableObject {
                 _ = bytes.copyBytes(to: UnsafeMutableRawBufferPointer(start: planes[c], count: n * 4),
                                     from: c*n*4..<(c+1)*n*4)
             }
-            outstanding -= 1
-            queuedFrames += n; queuedPackets += 1
-            let now = ProcessInfo.processInfo.systemUptime
-            let arrival = arrivedAt ?? now
-            if let lastPCMPacket { maxPacketGap = max(maxPacketGap, arrival - lastPCMPacket) }
-            lastPCMPacket = arrival
-            maxHandlingDelay = max(maxHandlingDelay, now - arrival)
-            player.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.streamID == id else { return }
-                    self.queuedFrames -= n; self.queuedPackets -= 1
-                    if !self.atEnd {
-                        if self.queuedFrames == 0 && !self.holdingPCM {
-                            self.player?.pause()
-                            self.recovery.drained()
-                            let drainedAt = ProcessInfo.processInfo.systemUptime
-                            self.underrunAt = drainedAt
-                            let age = drainedAt - (self.lastPCMPacket ?? arrival)
-                            Self.pcmLog.notice("underrun stream=\(id.uuidString, privacy: .public) count=\(self.recovery.underruns) queuedFrames=0 sincePacketMs=\(Int(age*1000)) maxGapMs=\(Int(self.maxPacketGap*1000)) maxHandlingMs=\(Int(self.maxHandlingDelay*1000)) outstanding=\(self.outstanding)")
-                        }
-                        self.requestAudio(id, window: window, buffered: self.queuedFrames)
-                    } else if self.queuedFrames == 0 && !self.holdingPCM { self.finishedTrack() }
-                }
-            }
-            pcmTotalFrames += Int64(n)
-            startPCMIfReady()
-            requestAudio(id, window: window, buffered: queuedFrames)
+            try schedulePCM(b, id: id, player: player, window: window, arrivedAt: arrivedAt)
+            audioPayloadBytes += Int64(bytes.count)
         case .end(let id):
             guard streamID == id else { return }
+            if decodingFLAC > 0 { flacEndPending = true; return }
             if let networkDSD {
                 guard networkDSD.complete else { throw DoPError.io(L10n.text("dop.unexpectedEOF")) }
                 atEnd = true; return
@@ -784,20 +927,61 @@ final class LANAudio: NSObject, ObservableObject {
         send(.convertDSD(id))
     }
 
+    private func schedulePCM(_ b: AVAudioPCMBuffer, id: UUID, player: AVAudioPlayerNode, window: LANBufferWindow,
+                             arrivedAt: TimeInterval?) throws {
+        let n = Int(b.frameLength), batchFrames = flacDecoder?.format.packetFrames ?? 8192
+        guard queuedFrames+n <= window.capacity, queuedPackets < window.capacity/batchFrames+3 else {
+            throw MuseError.message(L10n.text("lan.format"))
+        }
+        outstanding -= 1
+        queuedFrames += n; queuedPackets += 1
+        let now = ProcessInfo.processInfo.systemUptime
+        let arrival = arrivedAt ?? now
+        if let lastPCMPacket { maxPacketGap = max(maxPacketGap, arrival - lastPCMPacket) }
+        lastPCMPacket = arrival
+        maxHandlingDelay = max(maxHandlingDelay, now - arrival)
+        player.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.streamID == id else { return }
+                self.queuedFrames -= n; self.queuedPackets -= 1
+                if !self.atEnd {
+                    if self.queuedFrames == 0 && !self.holdingPCM {
+                        self.player?.pause()
+                        self.recovery.drained()
+                        let drainedAt = ProcessInfo.processInfo.systemUptime
+                        self.underrunAt = drainedAt
+                        let age = drainedAt - (self.lastPCMPacket ?? arrival)
+                        Self.pcmLog.notice("underrun stream=\(id.uuidString, privacy: .public) count=\(self.recovery.underruns) queuedFrames=0 sincePacketMs=\(Int(age*1000)) maxGapMs=\(Int(self.maxPacketGap*1000)) maxHandlingMs=\(Int(self.maxHandlingDelay*1000)) outstanding=\(self.outstanding)")
+                    }
+                    self.requestAudio(id, window: window, buffered: self.queuedFrames)
+                } else if self.queuedFrames == 0 && !self.holdingPCM { self.finishedTrack() }
+            }
+        }
+        pcmTotalFrames += Int64(n)
+        startPCMIfReady()
+        requestAudio(id, window: window, buffered: queuedFrames)
+    }
+
     private func startPCMRateLog(_ id: UUID, rate: Double, sending: Bool) {
         let start = ProcessInfo.processInfo.systemUptime
         pcmRateTask = Task { [weak self] in
-            var previous = start, frames: Int64 = 0
+            var previous = start, frames: Int64 = 0, bytes: Int64 = 0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard !Task.isCancelled, let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime, interval = now - previous
                 let total = self.pcmTotalFrames, delta = total - frames
                 let fps = Int(Double(delta)/interval)
+                let bytesPerSecond = Int(Double(self.audioPayloadBytes-bytes)/interval)
+                bytes = self.audioPayloadBytes
+                if self.flacDecoder != nil || self.reader is LANFLACReader {
+                    Self.pcmLog.notice("flow stream=\(id.uuidString, privacy: .public) sending=\(sending) controls=\(self.controlCount) packets=\(self.audioPacketCount)")
+                }
+                self.controlCount = 0; self.audioPacketCount = 0
                 if sending {
-                    Self.pcmLog.notice("tx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) intervalMs=\(Int(interval*1000)) readMs=\(Int(self.pcmReadSeconds*1000)) pendingReads=\(self.pendingReads) eof=\(self.reader == nil)")
+                    Self.pcmLog.notice("tx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) payloadBps=\(bytesPerSecond) intervalMs=\(Int(interval*1000)) readMs=\(Int(self.pcmReadSeconds*1000)) pendingReads=\(self.pendingReads) eof=\(self.reader == nil)")
                 } else {
-                    Self.pcmLog.notice("rx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) intervalMs=\(Int(interval*1000)) queuedMs=\(Int(Double(self.queuedFrames)*1000/rate)) outstanding=\(self.outstanding) held=\(self.holdingPCM) recovering=\(self.recovery.waiting) eof=\(self.atEnd)")
+                    Self.pcmLog.notice("rx stream=\(id.uuidString, privacy: .public) targetFps=\(Int(rate)) fps=\(fps) frames=\(delta) totalFrames=\(total) payloadBps=\(bytesPerSecond) intervalMs=\(Int(interval*1000)) queuedMs=\(Int(Double(self.queuedFrames)*1000/rate)) outstanding=\(self.outstanding) held=\(self.holdingPCM) recovering=\(self.recovery.waiting) eof=\(self.atEnd)")
                 }
                 previous = now; frames = total; self.pcmReadSeconds = 0
             }
@@ -822,9 +1006,15 @@ final class LANAudio: NSObject, ObservableObject {
     }
 
     private func requestAudio(_ id: UUID, window: LANBufferWindow, buffered: Int) {
-        while streamID == id && !atEnd && window.canRequest(buffered: buffered, outstanding: outstanding) {
+        if flacDecoder?.format.windowed == true {
+            guard streamID == id, !atEnd, !flacEndPending else { return }
+            let count = window.grant(buffered: buffered, outstanding: outstanding)
+            if count > 0 { outstanding += count; controlCount += 1; send(.flacWindow(id, count)) }
+            return
+        }
+        while streamID == id && !atEnd && !flacEndPending && window.canRequest(buffered: buffered, outstanding: outstanding) {
             if let networkDSD, !networkDSD.needsCredit(outstanding: outstanding) { break }
-            outstanding += 1; send(.credit(id))
+            outstanding += 1; controlCount += 1; send(.credit(id))
         }
     }
 }
@@ -853,7 +1043,14 @@ extension LANAudio: MCNearbyServiceBrowserDelegate, MCNearbyServiceAdvertiserDel
                                 withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
         DispatchQueue.main.async {
             let key = context.flatMap { $0.count == 33 && $0.first == 2 ? Data($0.dropFirst()).base64EncodedString() : nil }
-            guard self.advertiser === advertiser, key != nil || context == Data([1]) || context == Data([1,1]), self.connected == nil, self.connecting == nil,
+            guard self.advertiser === advertiser, key != nil || context == Data([1]) || context == Data([1,1]) else {
+                invitationHandler(false, nil); return
+            }
+            if let connected = self.connected, let session = self.session, !session.connectedPeers.contains(connected) {
+                Self.connectionLog.notice("Discarding disconnected session before handling invitation")
+                self.replaceDisconnectedSession()
+            }
+            guard self.connected == nil, self.connecting == nil,
                   self.pending == nil else { invitationHandler(false, nil); return }
             self.supportsDSD = key != nil || context == Data([1,1]); self.pairingID = key
             self.pending = peer; self.invitation = invitationHandler
@@ -872,10 +1069,11 @@ extension LANAudio: MCNearbyServiceBrowserDelegate, MCNearbyServiceAdvertiserDel
                     catch { self.disable(); self.error = error.localizedDescription }
                 } else { self.authorize(peer) }
             } else if state == .notConnected && (self.connected == peer || self.connecting == peer) {
-                self.clearPeer(); self.error = L10n.text("lan.disconnected")
+                self.replaceDisconnectedSession(); self.error = L10n.text("lan.disconnected")
+                let retrySession = self.session
                 Task {
                     try? await Task.sleep(for: .seconds(2))
-                    if self.session === session { self.autoConnect() }
+                    if self.session === retrySession { self.autoConnect() }
                 }
             }
         }
