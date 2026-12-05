@@ -73,7 +73,7 @@
 "lan.nearby" = "Nearby Muse players";
 "lan.format" = "Unsupported or invalid network audio format.";
 "lan.preferDoP" = "Network DSD: prefer DoP, allow PCM";
-"lan.preferDoP.help" = "If DoP cannot start, ask the source Mac to decode to stereo PCM for the selected output. Once DoP is playing, disconnects and underruns stop playback instead of switching outputs.";
+"lan.preferDoP.help" = "Allow the source Mac to decode DSD for the selected output when DoP cannot start. With network adaptation enabled, insufficient bandwidth or a network underrun may also switch an active stream to PCM/AAC. Device loss and unsafe output changes still stop playback.";
 "lan.missing" = "This track is no longer shared.";
 "lan.timeout" = "The peer did not accept the connection.";
 "lan.disconnected" = "The peer disconnected.";
@@ -285,3 +285,11 @@
 "dff.data" = "DSD data";
 "dff.missing" = "missing DFF properties/data";
 "dsd.seek" = "non-finite seek";
+"lan.noCompatibleFormat" = "No mutually supported audio format is permitted by the current output and DSD conversion settings.";
+"lan.adaptive.title" = "Network playback";
+"lan.adaptive.setting" = "Adapt audio quality to network conditions";
+"lan.adaptive.help" = "Prefer the original format. Increase buffering up to 15 seconds, then reduce PCM rate or use 48 kHz AAC-LC (at least 192 kbps, preserving channels). Quality changes resume at the current position and may briefly interrupt playback. DSD conversion requires separate permission, including during playback.";
+"lan.adaptive.active" = "Adaptive playback · Buffer limit: %@ seconds";
+"lan.adaptive.original" = "Original quality · Buffer limit: %@ seconds";
+"lan.adaptive.legacy" = "This peer does not support adaptive playback; using the original fixed-quality protocol.";
+"lan.adaptive.insufficient" = "The network cannot sustain an allowed audio quality. Playback stopped; no further quality reduction was applied.";

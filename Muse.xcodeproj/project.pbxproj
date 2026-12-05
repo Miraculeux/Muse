@@ -12,6 +12,7 @@
 		0AD27D5533798C6B97229D78 /* MuseBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */; };
 		0E58A15904829B908F24E5F8 /* MuseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922674B410164ED7298F5EC8 /* MuseApp.swift */; };
 		1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */; };
+		24E4702481B52128CADBCA0C /* LANTranscoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC438D094E31E9E4EB34BDD /* LANTranscoding.swift */; };
 		255350326DABA39066F27E05 /* MuseModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C83E6836170736275AE929F /* MuseModel.swift */; };
 		2783A710ADDD55AA49C26FED /* AVIFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42E24E9EFFF888CC486CD336 /* AVIFile.swift */; };
 		29C6DC5C8566C2A1787D6F01 /* LocalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A923207B4EC399096290649 /* LocalizationTests.swift */; };
@@ -29,6 +30,7 @@
 		5E8BC546513346F2C9F6DD04 /* LANAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACB0A2AFB75D6158CBB6494E /* LANAudioTests.swift */; };
 		64BBAD84A692F87772C44866 /* ExclusiveFilePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */; };
 		68C7FA7A98BB0A6E8A05DD75 /* RAATDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */; };
+		6E3A17226BCA44827419FCE6 /* LANAdaptationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CEE42D265A7D1CD6A978BA /* LANAdaptationTests.swift */; };
 		75F404DCCC2C05AE3C84C0E9 /* Muse.icns in Resources */ = {isa = PBXBuildFile; fileRef = 7A65133AAC4F2BD54F2BFBFB /* Muse.icns */; };
 		76E68F2B295C8C44FFD0E9C0 /* ID3v2File.swift in Sources */ = {isa = PBXBuildFile; fileRef = 448E99072BEBEA5086E7F99F /* ID3v2File.swift */; };
 		7778E4BB23945AD2393B36C1 /* PCMStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40454937BA3DBBDEBBDB5291 /* PCMStream.swift */; };
@@ -50,6 +52,7 @@
 		B58410514D83D20B1EC21B1F /* PCMRateMatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B7D616E4B4DC803699DBC6 /* PCMRateMatchTests.swift */; };
 		B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3AEAF7A5E21CFF59D448B01 /* MP4File.swift */; };
 		BAB151CAEFCE8F8EBAE778C2 /* PCMRateMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40B5DD633ED499D18C60519C /* PCMRateMatch.swift */; };
+		C18EB8C179964223C5AC3C3D /* LANAdaptation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56F3B1169A7A28AD65B975AC /* LANAdaptation.swift */; };
 		C7DB5A4E4E9599035620ABF1 /* IOStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B04B8E257172E314D0EED9B /* IOStreaming.swift */; };
 		CC1C7D3415264E1F6E31907E /* OutputMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D84145BDA944ECC69312F59 /* OutputMonitor.swift */; };
 		D71AC85B3E84C54575A1C581 /* MediaMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D869C72F2035D87D231046D /* MediaMetadata.swift */; };
@@ -92,10 +95,12 @@
 		40B5DD633ED499D18C60519C /* PCMRateMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMRateMatch.swift; sourceTree = "<group>"; };
 		418261A9D2ED51549ED89267 /* DSFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSFFile.swift; sourceTree = "<group>"; };
 		42E24E9EFFF888CC486CD336 /* AVIFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVIFile.swift; sourceTree = "<group>"; };
+		43CEE42D265A7D1CD6A978BA /* LANAdaptationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAdaptationTests.swift; sourceTree = "<group>"; };
 		448E99072BEBEA5086E7F99F /* ID3v2File.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ID3v2File.swift; sourceTree = "<group>"; };
 		4B04B8E257172E314D0EED9B /* IOStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOStreaming.swift; sourceTree = "<group>"; };
 		4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExclusiveFilePlayer.swift; sourceTree = "<group>"; };
 		4D84145BDA944ECC69312F59 /* OutputMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputMonitor.swift; sourceTree = "<group>"; };
+		56F3B1169A7A28AD65B975AC /* LANAdaptation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAdaptation.swift; sourceTree = "<group>"; };
 		58527BEF8CB2B350D5147A6D /* MuseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MuseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5D13B67B15654E3B6208E1BD /* LANAudioTCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAudioTCP.swift; sourceTree = "<group>"; };
 		64F443A34B701362A34C750E /* RemoteLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLibrary.swift; sourceTree = "<group>"; };
@@ -130,6 +135,7 @@
 		D2D9A5DA2F557A89835E0F68 /* ImageFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageFile.swift; sourceTree = "<group>"; };
 		D5AAF812C74F267CAEE76183 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		DA2FDF247260832C5B6D2860 /* MuseWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseWindow.swift; sourceTree = "<group>"; };
+		DAC438D094E31E9E4EB34BDD /* LANTranscoding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANTranscoding.swift; sourceTree = "<group>"; };
 		E1B7D616E4B4DC803699DBC6 /* PCMRateMatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCMRateMatchTests.swift; sourceTree = "<group>"; };
 		E244D3C47462A291B5240A35 /* LANFLAC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANFLAC.swift; sourceTree = "<group>"; };
 		E35E077E58810428253E9097 /* DSDSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DSDSource.swift; sourceTree = "<group>"; };
@@ -168,6 +174,7 @@
 			children = (
 				07A95EFF2D5A586025C605B1 /* DecoderTests.swift */,
 				BBA85B04608D57D6BD4FD876 /* DoPTests.swift */,
+				43CEE42D265A7D1CD6A978BA /* LANAdaptationTests.swift */,
 				ACB0A2AFB75D6158CBB6494E /* LANAudioTests.swift */,
 				882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */,
 				2A923207B4EC399096290649 /* LocalizationTests.swift */,
@@ -282,11 +289,13 @@
 			isa = PBXGroup;
 			children = (
 				4C5937A55A1E9452ECF70B42 /* ExclusiveFilePlayer.swift */,
+				56F3B1169A7A28AD65B975AC /* LANAdaptation.swift */,
 				D09971F3D5B735A90FD13503 /* LANAudio.swift */,
 				5D13B67B15654E3B6208E1BD /* LANAudioTCP.swift */,
 				AE71A5C4ED181B1277C540F8 /* LANControl.swift */,
 				E244D3C47462A291B5240A35 /* LANFLAC.swift */,
 				1B2936F44811EF0048946FF1 /* LANPairing.swift */,
+				DAC438D094E31E9E4EB34BDD /* LANTranscoding.swift */,
 				8E3221E969B534A5A0E7B6B7 /* MediaKeys.swift */,
 				4D84145BDA944ECC69312F59 /* OutputMonitor.swift */,
 				40454937BA3DBBDEBBDB5291 /* PCMStream.swift */,
@@ -444,11 +453,13 @@
 				C7DB5A4E4E9599035620ABF1 /* IOStreaming.swift in Sources */,
 				F157D36A833977D4692E430C /* ImageFile.swift in Sources */,
 				9BBA13F44037BDEFFE8DF8A8 /* IntegerPCMSource.swift in Sources */,
+				C18EB8C179964223C5AC3C3D /* LANAdaptation.swift in Sources */,
 				4F79119267C7645C71C0EE01 /* LANAudio.swift in Sources */,
 				851C0377C10163FF031F7F1D /* LANAudioTCP.swift in Sources */,
 				8DA2597123FE26AF8821017A /* LANControl.swift in Sources */,
 				086915971BA0462D40930B12 /* LANFLAC.swift in Sources */,
 				39BE6B82C4978648370EC158 /* LANPairing.swift in Sources */,
+				24E4702481B52128CADBCA0C /* LANTranscoding.swift in Sources */,
 				00778CCABD2A0A2AC8E9CBD8 /* Library.swift in Sources */,
 				44CD1DB7700149AB65E3A2A1 /* Localization.swift in Sources */,
 				B96BFAE6C27AC41A8061910E /* MP4File.swift in Sources */,
@@ -483,6 +494,7 @@
 			files = (
 				E5675ABA8F483363A3745684 /* DecoderTests.swift in Sources */,
 				F5D162D8C84A88B736B5E662 /* DoPTests.swift in Sources */,
+				6E3A17226BCA44827419FCE6 /* LANAdaptationTests.swift in Sources */,
 				5E8BC546513346F2C9F6DD04 /* LANAudioTests.swift in Sources */,
 				1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */,
 				29C6DC5C8566C2A1787D6F01 /* LocalizationTests.swift in Sources */,

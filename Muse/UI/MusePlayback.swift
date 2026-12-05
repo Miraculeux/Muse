@@ -290,6 +290,11 @@ struct MuseOutputSettings: View {
                     if !model.signalDetail.isEmpty {
                         Text(model.signalDetail).foregroundStyle(.secondary).textSelection(.enabled)
                     }
+                    Section(L10n.text("lan.adaptive.title")) {
+                        Toggle(L10n.text("lan.adaptive.setting"), isOn: $model.adaptiveNetworkPlayback)
+                        Text(L10n.text("lan.adaptive.help")).font(.caption).foregroundStyle(.secondary)
+                        if !model.networkStatus.isEmpty { Text(model.networkStatus).foregroundStyle(.secondary) }
+                    }
                 }
                 Section(L10n.text("dop.capability")) {
                     Toggle(L10n.text("lan.preferDoP"), isOn: $model.allowNetworkDSDConversion)

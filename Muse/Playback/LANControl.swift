@@ -16,6 +16,7 @@ struct LANHello: Codable {
     let id: String
     let name: String
     let role: String
+    var capabilitiesVersion: Int?
 
     func validate() throws -> LANRole {
         guard version == 2, let key = Data(base64Encoded: id), key.count == 32,

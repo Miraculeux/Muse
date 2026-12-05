@@ -61,8 +61,27 @@ final class MuseModel: ObservableObject {
     @Published private(set) var selectedUID: String
     @Published private(set) var confirmedMultiplier = 0
     @Published var allowNetworkDSDConversion: Bool {
-        didSet { preferences.set(allowNetworkDSDConversion, forKey: "allowNetworkDSDConversion") }
+        didSet {
+            preferences.set(allowNetworkDSDConversion, forKey: "allowNetworkDSDConversion")
+            remoteLAN?.updateCapabilities(resetSelection: true)
+            if playing, let current, !current.url.isFileURL, current.isDSD { begin(current, at: remoteLAN?.position ?? position) }
+            else if !playing, current?.isDSD == true, remoteLAN?.holdingPCM == true {
+                position = remoteLAN?.position ?? position; stopTransport()
+            }
+        }
     }
+    @Published var adaptiveNetworkPlayback: Bool {
+        didSet {
+            preferences.set(adaptiveNetworkPlayback, forKey: "adaptiveNetworkPlayback")
+            remoteLAN?.updateCapabilities(resetSelection: true)
+            if playing, let current, !current.url.isFileURL { begin(current, at: remoteLAN?.position ?? position) }
+            else if !playing, remoteLAN?.holdingPCM == true {
+                position = remoteLAN?.position ?? position; stopTransport()
+            }
+        }
+    }
+    @Published private(set) var networkStatus = ""
+    func remoteNetworkStatus(_ text: String) { networkStatus = text }
     @Published private(set) var matchUSBRate: Bool
     @Published private(set) var preferDSDPCMRate: Bool
     @Published private(set) var preferExclusivePCM: Bool
@@ -113,6 +132,7 @@ final class MuseModel: ObservableObject {
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true) {
         self.preferences = preferences; self.directory = directory
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
+        adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
@@ -236,6 +256,7 @@ final class MuseModel: ObservableObject {
     func refreshDevices() {
         devices = AudioOutputs.list()
         confirmedMultiplier = effectiveDevice.map(dopLimit(for:)) ?? 0
+        remoteLAN?.updateCapabilities()
     }
     func dopLimit(for device: MuseDevice) -> Int { preferences.integer(forKey: "confirmed.\(device.uid)") }
     func chooseDevice(_ uid: String) {
@@ -248,6 +269,7 @@ final class MuseModel: ObservableObject {
         guard [0,64,128,256,512].contains(multiplier), let device = effectiveDevice else { return }
         preferences.set(multiplier, forKey: "confirmed.\(device.uid)")
         confirmedMultiplier = multiplier
+        remoteLAN?.updateCapabilities(resetSelection: true)
         if playing, let current, current.isDSD { begin(current, at: position) }
     }
     func setMatchUSBRate(_ enabled: Bool) {
@@ -544,7 +566,12 @@ final class MuseModel: ObservableObject {
     private func fail(_ message: L10n.Message) {
         stopTransport(); signalMessage = .key("status.failed"); detailMessage = message; noticeMessage = message
     }
+    func restartRemotePlayback(_ lan: LANAudio, at seconds: Double) {
+        guard remoteLAN === lan, lan.managed, playing, let current, !current.url.isFileURL else { return }
+        begin(current, at: seconds)
+    }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
+        if song.url.isFileURL { networkStatus = "" }
         if current?.url.isFileURL == false, signalMessage == .key("status.failed"), noticeMessage == detailMessage {
             noticeMessage = nil
         }
@@ -570,7 +597,7 @@ final class MuseModel: ObservableObject {
                 guard self?.generation == token else { return }
                 if !song.url.isFileURL {
                     guard let self, let remoteLAN = self.remoteLAN else { throw MuseError.message(L10n.text("lan.offline")) }
-                    try remoteLAN.request(song, peer: self.remotePeer, at: seconds)
+                    try await remoteLAN.request(song, peer: self.remotePeer, at: seconds)
                     return
                 }
                 let url: URL

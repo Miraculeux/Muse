@@ -1,18 +1,19 @@
 import AVFoundation
 
-struct LANFLACFormat: Codable {
+struct LANCompressedFormat: Codable {
     let rate: Double
     let channels: UInt32
     let flags: UInt32
     let block: UInt32
     let cookie: Data
+    var encoding: LANEncoding?
     var windowed: Bool?
     var endpoint: LANAudioTCPEndpoint?
     var tcp: Bool { endpoint != nil }
     var packetFrames: Int { (8192 / Int(block)) * Int(block) }
 }
 
-struct LANFLACBatch: Codable {
+struct LANCompressedBatch: Codable {
     let sizes: [Int]
     let bytes: Data
     let skip: Int
@@ -22,7 +23,7 @@ struct LANFLACBatch: Codable {
 final class LANFLACReader: LANPacketReader, @unchecked Sendable {
     let id: UUID
     let queue = DispatchQueue(label: "Muse.LANFLACReader", qos: .userInitiated)
-    let format: LANFLACFormat
+    let format: LANCompressedFormat
     private let file: AudioFileID
     private var packet: Int64 = 0
     private var skip = 0
@@ -37,7 +38,7 @@ final class LANFLACReader: LANPacketReader, @unchecked Sendable {
               (8000...384000).contains(f.mSampleRate), (1...2).contains(f.mChannelsPerFrame),
               let cookie = info.fileFormat.magicCookie, (1...4096).contains(cookie.count),
               start.isFinite, start >= 0, info.length > 0 else { throw FlacError.notFlac }
-        format = LANFLACFormat(rate: f.mSampleRate, channels: f.mChannelsPerFrame, flags: f.mFormatFlags,
+        format = LANCompressedFormat(rate: f.mSampleRate, channels: f.mChannelsPerFrame, flags: f.mFormatFlags,
                                block: f.mFramesPerPacket, cookie: cookie, windowed: windowed ? true : nil)
         var handle: AudioFileID?
         guard AudioFileOpenURL(url as CFURL, .readPermission, kAudioFileFLACType, &handle) == noErr,
@@ -74,23 +75,28 @@ final class LANFLACReader: LANPacketReader, @unchecked Sendable {
         guard sizes.reduce(0,+) == Int(size) else { throw FlacError.truncated }
         let frames = min(Int64(count) * Int64(format.block) - Int64(skip), remaining)
         guard frames > 0 else { throw FlacError.truncated }
-        let batch = LANFLACBatch(sizes: sizes, bytes: bytes.prefix(Int(size)), skip: skip, frames: Int(frames))
+        let batch = LANCompressedBatch(sizes: sizes, bytes: bytes.prefix(Int(size)), skip: skip, frames: Int(frames))
         packet += Int64(count); remaining -= frames; skip = 0
         return .flac(id, batch)
     }
 }
 
-final class LANFLACDecoder: @unchecked Sendable {
-    let queue = DispatchQueue(label: "Muse.LANFLACDecoder", qos: .userInitiated)
-    let format: LANFLACFormat
+final class LANCompressedDecoder: @unchecked Sendable {
+    let queue = DispatchQueue(label: "Muse.LANCompressedDecoder", qos: .userInitiated)
+    let format: LANCompressedFormat
     private let converter: AVAudioConverter
     private let input: AVAudioFormat
     let output: AVAudioFormat
 
-    init(_ format: LANFLACFormat) throws {
+    init(_ format: LANCompressedFormat) throws {
+        let encoding = format.encoding ?? .flac
         guard (8000...384000).contains(format.rate), (1...2).contains(format.channels),
-              (1...8192).contains(format.block), (1...4096).contains(format.cookie.count) else { throw FlacError.notFlac }
-        var desc = AudioStreamBasicDescription(mSampleRate: format.rate, mFormatID: kAudioFormatFLAC,
+              (1...8192).contains(format.block), (1...4096).contains(format.cookie.count),
+              encoding == .flac || (encoding == .aac && format.rate == 48000 && format.block == 1024) else {
+            throw MuseError.message(L10n.text("lan.format"))
+        }
+        var desc = AudioStreamBasicDescription(mSampleRate: format.rate,
+            mFormatID: encoding == .aac ? kAudioFormatMPEG4AAC : kAudioFormatFLAC,
             mFormatFlags: format.flags, mBytesPerPacket: 0, mFramesPerPacket: format.block,
             mBytesPerFrame: 0, mChannelsPerFrame: format.channels, mBitsPerChannel: 0, mReserved: 0)
         guard let input = AVAudioFormat(streamDescription: &desc),
@@ -98,12 +104,14 @@ final class LANFLACDecoder: @unchecked Sendable {
         else { throw FlacError.notFlac }
         input.magicCookie = format.cookie
         guard let converter = AVAudioConverter(from: input, to: output) else { throw FlacError.notFlac }
+        if encoding == .aac { converter.primeMethod = .none }
         self.format = format; self.input = input; self.output = output; self.converter = converter
     }
 
-    func decode(_ batch: LANFLACBatch) throws -> AVAudioPCMBuffer {
+    func decode(_ batch: LANCompressedBatch) throws -> AVAudioPCMBuffer {
         let sizes = batch.sizes, block = Int(format.block)
-        guard (1...(8192/block)).contains(sizes.count), (0..<block).contains(batch.skip),
+        let maximumSkip = format.encoding == .aac ? sizes.count * block : block
+        guard (1...(8192/block)).contains(sizes.count), (0..<maximumSkip).contains(batch.skip),
               (1...(sizes.count*block-batch.skip)).contains(batch.frames),
               sizes.allSatisfy({ (1...524288).contains($0) }), let largest = sizes.max(),
               largest*sizes.count <= 524288, sizes.reduce(0,+) == batch.bytes.count,

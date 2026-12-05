@@ -225,7 +225,7 @@ final class LANAudioTests: XCTestCase {
         try reference.read(into: signal)
         for offset in [0, 13001] {
             let id = UUID(), reader = try LANFLACReader(url, id: id, start: Double(offset)/rate)
-            let decoder = try LANFLACDecoder(reader.format)
+            let decoder = try LANCompressedDecoder(reader.format)
             var pos = offset, byteCount = 0
             while case .flac(id, let batch) = try reader.next() {
                 let pcm = try decoder.decode(batch)
@@ -236,7 +236,7 @@ final class LANAudioTests: XCTestCase {
             }
             XCTAssertEqual(pos, n)
             XCTAssertLessThan(byteCount, (n-offset)*8)
-            XCTAssertThrowsError(try decoder.decode(LANFLACBatch(sizes: [32], bytes: Data(), skip: 0, frames: 1)))
+            XCTAssertThrowsError(try decoder.decode(LANCompressedBatch(sizes: [32], bytes: Data(), skip: 0, frames: 1)))
         }
     }
 
@@ -480,12 +480,12 @@ final class LANAudioTests: XCTestCase {
         let dsd = try XCTUnwrap(model.tracks.first { $0.isDSD })
         a.pull(try XCTUnwrap(a.remoteTracks.first { $0.title == dsd.museTitle }))
         let deadline = Date().addingTimeInterval(5)
-        while a.error == nil || b.error == nil {
-            guard Date() < deadline else { return XCTFail("Both peers should report refused DoP") }
+        while model.notice?.contains(L10n.text("lan.noCompatibleFormat")) != true || model.playing {
+            guard Date() < deadline else { return XCTFail("Negotiation should refuse unauthorized DSD conversion") }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertEqual(a.error, DoPError.unsafeRoute(L10n.text("dop.noCarrier")).localizedDescription)
-        XCTAssertEqual(b.error, a.error)
+        XCTAssertTrue(model.notice?.contains(L10n.text("lan.noCompatibleFormat")) == true)
+        XCTAssertNil(b.error)
         XCTAssertTrue(a.title.isEmpty && b.title.isEmpty)
         model.refreshDevices()
         XCTAssertNotNil(model.effectiveDevice)
@@ -518,8 +518,8 @@ final class LANAudioTests: XCTestCase {
         let remoteDSD = try XCTUnwrap(rows.first { $0.isDSD })
         model.allowNetworkDSDConversion = false
         a.play([remoteDSD], starting: remoteDSD, from: bKey.id)
-        let reason = DoPError.malformed(L10n.text("dsd.blocks")).localizedDescription
-        try await until("raw DSF error reaches requesting player's main window") { model.notice == reason && !model.playing }
+        let reason = L10n.text("lan.noCompatibleFormat")
+        try await until("unauthorized conversion fails before requesting source audio") { model.notice?.contains(reason) == true && !model.playing }
         XCTAssertNil(b.error)
         model.allowNetworkDSDConversion = true
         let fallback = expectation(description: "PCM fallback despite raw block-count failure")
@@ -570,6 +570,99 @@ final class LANAudioTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: RemoteLibrary.directory(aKey.id).path))
     }
 
+    @MainActor
+    func testAdaptiveLoopbackRecoversAndPreservesLegacyPeer() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MUSE_LAN_INTEGRATION"] == "1",
+                          "Requires Local Network permission and a working output device")
+        let key = UUID().uuidString, fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent(key)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let serverPrefs = try XCTUnwrap(UserDefaults(suiteName: key))
+        let clientPrefs = try XCTUnwrap(UserDefaults(suiteName: key + "-client"))
+        defer { serverPrefs.removePersistentDomain(forName: key); clientPrefs.removePersistentDomain(forName: key + "-client") }
+        serverPrefs.set([dir.path], forKey: "roots")
+        clientPrefs.set(true, forKey: "lanForcePCMForFLAC")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+        buffer.frameLength = 44100
+        let planes = try XCTUnwrap(buffer.floatChannelData)
+        for channel in 0..<2 {
+            for frame in 0..<44100 { planes[channel][frame] = Float(sin(Double(frame) * 0.15)) * 0.4 }
+        }
+        do {
+            let file = try AVAudioFile(forWriting: dir.appendingPathComponent("Network.flac"),
+                settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100,
+                           AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 24])
+            for _ in 0..<80 { try file.write(from: buffer) }
+        }
+        let serverModel = MuseModel(preferences: serverPrefs, directory: dir, activate: false)
+        let clientModel = MuseModel(preferences: clientPrefs, directory: dir, activate: false)
+        clientModel.volume = 0
+        let serverKey = LANPairing(key: .init()), clientKey = LANPairing(key: .init())
+        defer {
+            for id in [serverKey.id, clientKey.id] {
+                let cache = RemoteLibrary.directory(id)
+                if fm.fileExists(atPath: cache.path) { try? fm.removeItem(at: cache) }
+            }
+        }
+        let limit = LANTestDeliveryLimit(bytesPerSecond: 125000)
+        let server = LANAudio(displayName: "Adaptive-server-\(key)", preferences: serverPrefs, pairing: serverKey,
+                              deliveryDelay: { limit.delay($0) })
+        var client = LANAudio(displayName: "Adaptive-client-\(key)", preferences: clientPrefs, pairing: clientKey)
+        defer { client.disable(); server.disable(); clientModel.shutdown(); serverModel.shutdown() }
+        func until(_ stage: String, timeout: Double = 12, _ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() {
+                if let error = server.error ?? client.error { throw MuseError.message("\(stage): \(error)") }
+                guard Date() < deadline else {
+                    throw MuseError.message("Timeout: \(stage); \(clientModel.signal); \(client.networkStatus)")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        serverModel.rescan()
+        try await until("scan") { serverModel.tracks.count == 1 }
+        server.setRole(.server, model: serverModel); client.setRole(.client, model: clientModel)
+        try await until("discover") { client.peers.contains { $0.id == serverKey.id } }
+        client.invite(try XCTUnwrap(client.peers.first { $0.id == serverKey.id }))
+        try await until("invitation") { server.pending != nil }
+        server.accept(true)
+        try await until("catalog") { client.index(serverKey.id) != nil }
+        let song = try XCTUnwrap(client.index(serverKey.id)?.albums.first?.songs.first)
+        client.play([song, song], starting: song, from: serverKey.id)
+        try await until("limited link selects AAC") { clientModel.signal.contains("AAC-LC") && client.position > 0.1 }
+        XCTAssertTrue(client.networkStatus.contains("15"))
+        XCTAssertLessThanOrEqual(client.queuedFrames, 15*48000 + 4*8192)
+        XCTAssertEqual(clientModel.upcoming.count, 1)
+        let before = client.position
+        limit.set(bytesPerSecond: 2500000)
+        try await until("stable link restores original PCM", timeout: 50) { clientModel.signal.contains("LAN · PCM ·") && client.position > before }
+        XCTAssertEqual(clientModel.current?.id, song.id)
+        XCTAssertEqual(clientModel.upcoming.count, 1)
+        XCTAssertLessThanOrEqual(client.queuedFrames, 15*44100 + 4*8192)
+        clientModel.toggle()
+        let paused = client.position
+        clientModel.adaptiveNetworkPlayback = false
+        XCTAssertFalse(client.receivingAudio)
+        XCTAssertFalse(clientModel.playing)
+        XCTAssertEqual(clientModel.position, paused, accuracy: 0.05)
+        clientModel.toggle()
+        try await until("disabled adaptation restores fixed quality") { client.receivingAudio && client.networkStatus.contains("5") }
+        clientModel.shutdown()
+        client.disable()
+        try await until("disconnect") { server.connected == nil }
+        server.disable(); server.setRole(.server, model: serverModel)
+        client = LANAudio(displayName: "Legacy-client-\(key)", preferences: clientPrefs, pairing: clientKey,
+                          negotiateCapabilities: false)
+        client.setRole(.client, model: clientModel)
+        try await until("legacy reconnect") { client.index(serverKey.id) != nil }
+        client.play([song], starting: song, from: serverKey.id)
+        try await until("legacy fixed-quality playback") { client.receivingAudio && client.position > 0.1 }
+        XCTAssertEqual(client.networkStatus, L10n.text("lan.adaptive.legacy"))
+        XCTAssertTrue(clientModel.signal.contains("LAN · PCM ·"))
+    }
+
     func testRememberedIdentityCannotBeReplacedByNameOrReplayedProof() throws {
         let a = LANPairing(key: .init()), b = LANPairing(key: .init()), other = LANPairing(key: .init())
         let x = Data(repeating: 1, count: 32), y = Data(repeating: 2, count: 32)
@@ -579,5 +672,16 @@ final class LANAudioTests: XCTestCase {
         XCTAssertEqual(try channel.open(sealed), payload)
         XCTAssertThrowsError(try channel.open(other.channel(peerID: a.id, localNonce: y, remoteNonce: x).seal(payload)))
         XCTAssertThrowsError(try a.channel(peerID: b.id, localNonce: Data(repeating: 3, count: 32), remoteNonce: y).open(sealed))
+    }
+
+    private final class LANTestDeliveryLimit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytesPerSecond: Double
+        init(bytesPerSecond: Double) { self.bytesPerSecond = bytesPerSecond }
+        func set(bytesPerSecond: Double) { lock.withLock { self.bytesPerSecond = bytesPerSecond } }
+        func delay(_ bytes: Int) {
+            let delay = lock.withLock { Double(bytes) / bytesPerSecond }
+            Thread.sleep(forTimeInterval: delay)
+        }
     }
 }

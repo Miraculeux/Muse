@@ -34,6 +34,7 @@ final class ExclusiveIntegerSession: @unchecked Sendable {
     var position: Double { driver.position }
     var finished: Bool { driver.finished }
     var failure: String? { driver.failure }
+    var networkUnderrun: Bool { driver.networkUnderrun }
     var sampleRate: Double { driver.sampleRate }
 
     init(url: URL, device: MuseDevice, confirmedMultiplier: Int, start: Double) async throws {
@@ -164,6 +165,9 @@ private final class ExclusiveIntegerDriver {
     }
     var finished: Bool { ended }
     var failure: String? { errorText }
+    var networkUnderrun: Bool {
+        source is NetworkDSDSource && playbackStatus.withLock { $0.ring?.fault == 2 }
+    }
 
     private var sameDevice: Bool { HAL.uid(id) == device.uid && HAL.alive(id) && HAL.usb(id) }
     private var owns: Bool { sameDevice && HAL.value(id,kAudioDevicePropertyHogMode,zero:pid_t(-1)) == getpid() }
