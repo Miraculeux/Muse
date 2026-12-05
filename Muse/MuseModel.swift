@@ -4,6 +4,29 @@ import Combine
 import CoreAudio
 import SwiftUI
 
+final class PlaybackActivity {
+    private let begin: (ProcessInfo.ActivityOptions) -> NSObjectProtocol
+    private let end: (NSObjectProtocol) -> Void
+    private var token: NSObjectProtocol?
+
+    init(begin: @escaping (ProcessInfo.ActivityOptions) -> NSObjectProtocol = {
+        ProcessInfo.processInfo.beginActivity(options: $0, reason: "Playing Muse audio")
+    }, end: @escaping (NSObjectProtocol) -> Void = { ProcessInfo.processInfo.endActivity($0) }) {
+        self.begin = begin; self.end = end
+    }
+
+    func setActive(_ active: Bool) {
+        if active {
+            if token == nil { token = begin(.userInitiated) }
+        } else if let token {
+            self.token = nil
+            end(token)
+        }
+    }
+
+    deinit { if let token { end(token) } }
+}
+
 enum PlaybackMode: String, CaseIterable {
     case repeatOne, repeatAll, sequential, shuffle
 
@@ -43,7 +66,10 @@ final class MuseModel: ObservableObject {
     private var playlist: [Song] = []
     private weak var remoteLAN: LANAudio?
     private(set) var remotePeer: String?
-    @Published private(set) var playing = false
+    private let playbackActivity: PlaybackActivity
+    @Published private(set) var playing = false {
+        didSet { playbackActivity.setActive(playing) }
+    }
     let playbackClock = MusePlaybackClock()
     private(set) var position: Double {
         get { playbackClock.seconds }
@@ -129,8 +155,10 @@ final class MuseModel: ObservableObject {
         var remoteSongs: [Song]?
     }
 
-    init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true) {
+    init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true,
+         playbackActivity: PlaybackActivity = PlaybackActivity()) {
         self.preferences = preferences; self.directory = directory
+        self.playbackActivity = playbackActivity
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential

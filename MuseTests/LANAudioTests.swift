@@ -660,7 +660,12 @@ final class LANAudioTests: XCTestCase {
             for _ in 0..<80 { try file.write(from: buffer) }
         }
         let serverModel = MuseModel(preferences: serverPrefs, directory: dir, activate: false)
-        let clientModel = MuseModel(preferences: clientPrefs, directory: dir, activate: false)
+        var playbackActivities = 0, legacyActivities = 0
+        let activity = PlaybackActivity(begin: { _ in playbackActivities += 1; return NSObject() },
+                                        end: { _ in playbackActivities -= 1 })
+        let legacyActivity = PlaybackActivity(begin: { _ in legacyActivities += 1; return NSObject() },
+                                              end: { _ in legacyActivities -= 1 })
+        let clientModel = MuseModel(preferences: clientPrefs, directory: dir, activate: false, playbackActivity: activity)
         clientModel.volume = 0
         let serverKey = LANPairing(key: .init()), clientKey = LANPairing(key: .init())
         defer {
@@ -672,7 +677,8 @@ final class LANAudioTests: XCTestCase {
         let limit = LANTestDeliveryLimit(bytesPerSecond: 125000)
         let server = LANAudio(displayName: "Adaptive-server-\(key)", preferences: serverPrefs, pairing: serverKey,
                               deliveryDelay: { limit.delay($0) })
-        var client = LANAudio(displayName: "Adaptive-client-\(key)", preferences: clientPrefs, pairing: clientKey)
+        var client = LANAudio(displayName: "Adaptive-client-\(key)", preferences: clientPrefs, pairing: clientKey,
+                              playbackActivity: legacyActivity)
         defer { client.disable(); server.disable(); clientModel.shutdown(); serverModel.shutdown() }
         func until(_ stage: String, timeout: Double = 12, _ condition: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(timeout)
@@ -692,14 +698,17 @@ final class LANAudioTests: XCTestCase {
         try await until("invitation") { server.pending != nil }
         server.accept(true)
         try await until("catalog") { client.index(serverKey.id) != nil }
+        XCTAssertEqual(playbackActivities, 0); XCTAssertEqual(legacyActivities, 0)
         let indexed = try XCTUnwrap(client.index(serverKey.id)?.albums.first?.songs.first)
         let song = Song(url: indexed.url, title: indexed.title, artist: indexed.artist,
                         album: indexed.album, albumArtist: indexed.albumArtist, disc: indexed.disc, number: indexed.number,
                         duration: 0, rate: indexed.rate, channels: indexed.channels, cover: indexed.cover,
                         sacd: indexed.sacd, flacBits: indexed.flacBits)
         client.play([song, song], starting: song, from: serverKey.id)
+        XCTAssertEqual(playbackActivities, 1)
         try await until("limited link selects AAC") { clientModel.signal.contains("AAC-LC") && client.position > 0.1 }
         XCTAssertEqual(clientModel.current?.duration, 0)
+        XCTAssertEqual(playbackActivities, 1); XCTAssertEqual(legacyActivities, 0)
         XCTAssertTrue(client.networkStatus.contains("15"))
         XCTAssertLessThanOrEqual(client.queuedFrames, 15*48000 + 4*8192)
         XCTAssertEqual(clientModel.upcoming.count, 1)
@@ -716,25 +725,39 @@ final class LANAudioTests: XCTestCase {
         XCTAssertEqual(clientModel.upcoming.count, 1)
         XCTAssertLessThanOrEqual(client.queuedFrames, 15*44100 + 4*8192)
         clientModel.toggle()
+        XCTAssertEqual(playbackActivities, 0); XCTAssertEqual(legacyActivities, 0)
+        XCTAssertTrue(client.holdingPCM)
         let paused = client.position
         clientModel.adaptiveNetworkPlayback = false
         XCTAssertFalse(client.receivingAudio)
         XCTAssertFalse(clientModel.playing)
         XCTAssertEqual(clientModel.position, paused, accuracy: 0.05)
         clientModel.toggle()
+        XCTAssertEqual(playbackActivities, 1)
         try await until("disabled adaptation restores fixed quality") { client.receivingAudio && client.networkStatus.contains("5") }
         clientModel.shutdown()
+        XCTAssertEqual(playbackActivities, 0)
         client.disable()
         try await until("disconnect") { server.connected == nil }
         server.disable(); server.setRole(.server, model: serverModel)
         client = LANAudio(displayName: "Legacy-client-\(key)", preferences: clientPrefs, pairing: clientKey,
-                          negotiateCapabilities: false)
+                          negotiateCapabilities: false, playbackActivity: legacyActivity)
         client.setRole(.client, model: clientModel)
         try await until("legacy reconnect") { client.index(serverKey.id) != nil }
         client.play([song], starting: song, from: serverKey.id)
         try await until("legacy fixed-quality playback") { client.receivingAudio && client.position > 0.1 }
         XCTAssertEqual(client.networkStatus, L10n.text("lan.adaptive.legacy"))
         XCTAssertTrue(clientModel.signal.contains("LAN · PCM ·"))
+        XCTAssertEqual(playbackActivities, 1); XCTAssertEqual(legacyActivities, 0)
+        clientModel.toggle(); client.stopAudio()
+        try await until("legacy request stopped") { server.title.isEmpty }
+        XCTAssertEqual(playbackActivities, 0); XCTAssertEqual(legacyActivities, 0)
+        server.push(try XCTUnwrap(serverModel.tracks.first))
+        try await until("unmanaged legacy push") { client.receivingAudio && client.position > 0.1 }
+        XCTAssertFalse(clientModel.playing)
+        XCTAssertEqual(playbackActivities, 0); XCTAssertEqual(legacyActivities, 1)
+        client.disable()
+        XCTAssertEqual(legacyActivities, 0)
     }
 
     func testRememberedIdentityCannotBeReplacedByNameOrReplayedProof() throws {

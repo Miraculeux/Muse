@@ -131,6 +131,44 @@ final class LibraryTests: XCTestCase {
              duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
     }
 
+    func testPlaybackActivityBalancesLifetimesWithoutKeepingDisplayAwake() {
+        var starts = 0, ends = 0
+        var activity: PlaybackActivity? = PlaybackActivity(begin: { options in
+            XCTAssertTrue(options.contains(.idleSystemSleepDisabled))
+            XCTAssertFalse(options.contains(.idleDisplaySleepDisabled))
+            starts += 1
+            return NSObject()
+        }, end: { _ in ends += 1 })
+        activity?.setActive(false)
+        XCTAssertEqual(starts, 0); XCTAssertEqual(ends, 0)
+        activity?.setActive(true); activity?.setActive(true)
+        XCTAssertEqual(starts, 1); XCTAssertEqual(ends, 0)
+        activity?.setActive(false); activity?.setActive(false)
+        XCTAssertEqual(starts, 1); XCTAssertEqual(ends, 1)
+        activity?.setActive(true)
+        XCTAssertEqual(starts, 2)
+        activity = nil
+        XCTAssertEqual(ends, 2)
+    }
+
+    @MainActor func testPlaybackSleepProtectionReleasesWhenOutputIsUnavailable() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set("missing-output-\(suite)", forKey: "outputUID")
+        var starts = 0, ends = 0
+        let activity = PlaybackActivity(begin: { _ in starts += 1; return NSObject() }, end: { _ in ends += 1 })
+        let model = MuseModel(preferences: prefs, activate: false, playbackActivity: activity)
+        defer { model.shutdown() }
+        XCTAssertEqual(starts, 0)
+        model.play([song(1)], from: song(1))
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.notice, L10n.text("output.unavailable"))
+        XCTAssertEqual(starts, 1); XCTAssertEqual(ends, 1)
+        model.shutdown()
+        XCTAssertEqual(ends, 1)
+    }
+
     @MainActor func testRepeatModesHandleCompletionAndManualSkip() {
         let model = MuseModel(preferences: UserDefaults(suiteName: UUID().uuidString)!, activate: false)
         defer { model.shutdown() }
@@ -248,7 +286,10 @@ final class LibraryTests: XCTestCase {
                          duration: duration / 2, rate: file.processingFormat.sampleRate, channels: 2, cover: nil, sacd: nil)
         let next = song(2), prefs = UserDefaults(suiteName: UUID().uuidString)!
         prefs.set(0.0, forKey: "volume"); prefs.set(false, forKey: "preferExclusivePCM"); prefs.set(false, forKey: "matchUSBRate")
-        let model = MuseModel(preferences: prefs, directory: tmp)
+        var playbackActivities = 0
+        let activity = PlaybackActivity(begin: { _ in playbackActivities += 1; return NSObject() },
+                                        end: { _ in playbackActivities -= 1 })
+        let model = MuseModel(preferences: prefs, directory: tmp, playbackActivity: activity)
         defer { model.shutdown() }
         guard model.effectiveDevice != nil else { throw XCTSkip("No PCM output available") }
         let gate = DispatchSemaphore(value: 0)
@@ -260,17 +301,20 @@ final class LibraryTests: XCTestCase {
         defer { gate.signal() }
         await fulfillment(of: [restoring], timeout: 1)
         model.play([first, next], from: first)
+        XCTAssertEqual(playbackActivities, 1)
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(model.signal, L10n.text("status.preparing"))
         XCTAssertEqual(model.position, 0)
         model.toggle()
         XCTAssertFalse(model.playing)
+        XCTAssertEqual(playbackActivities, 0)
         gate.signal()
         await ExclusiveAudioControl.drain()
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertFalse(model.playing)
         XCTAssertEqual(model.position, 0)
         model.toggle()
+        XCTAssertEqual(playbackActivities, 1)
         func waitForPlayback(after seconds: Double) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while model.position <= seconds + 0.1, model.current == first, ContinuousClock.now < deadline {
@@ -291,7 +335,16 @@ final class LibraryTests: XCTestCase {
             let latency = started.duration(to: .now)
             print("Seek to \(Int(target))s: playback clock advanced after \(latency)")
             XCTAssertLessThan(latency, .seconds(1.5))
+            XCTAssertEqual(playbackActivities, 1)
         }
+        model.removeQueued(at: IndexSet(integer: 0))
+        model.trackFinished()
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(playbackActivities, 0)
+        model.play([first], from: first)
+        XCTAssertEqual(playbackActivities, 1)
+        model.shutdown()
+        XCTAssertEqual(playbackActivities, 0)
     }
 
     func testAlbumWallSortUsesAlbumDirectoryAndAlbumArtist() {

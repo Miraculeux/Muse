@@ -348,7 +348,11 @@ final class LANAudio: NSObject, ObservableObject {
     private var lastPacket = Date()
     private var pump: Task<Void, Never>?
     private var pendingReads = 0
-    private var streamID: UUID?
+    private let playbackActivity: PlaybackActivity
+    private var streamID: UUID? {
+        // Managed playback is protected by MuseModel; legacy pushes have no model playback state.
+        didSet { playbackActivity.setActive(streamID != nil && !managed) }
+    }
     var receivingAudio: Bool { streamID != nil }
     private var requestID: UUID?
     private var servingID: UUID?
@@ -404,8 +408,9 @@ final class LANAudio: NSObject, ObservableObject {
 
     init(displayName: String = Host.current().localizedName ?? "Muse", preferences: UserDefaults = .standard,
          pairing: LANPairing? = nil, negotiateCapabilities: Bool = true,
-         deliveryDelay: (@Sendable (Int) -> Void)? = nil) {
+         deliveryDelay: (@Sendable (Int) -> Void)? = nil, playbackActivity: PlaybackActivity = PlaybackActivity()) {
         self.preferences = preferences; self.pairing = pairing
+        self.playbackActivity = playbackActivity
         self.deliveryDelay = deliveryDelay
         capabilitiesVersion = negotiateCapabilities ? 1 : nil
         role = preferences.string(forKey: "lanRole").flatMap(LANRole.init(rawValue:))
