@@ -4,6 +4,54 @@ import ImageIO
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    func testVolumeSliderQuantizationPreservesStepsAndClampsRange() {
+        XCTAssertEqual(MuseVolumeScale.sliderValue(-20.6, in: -60...0, step: 1), -21)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(-20.4, in: -60...0, step: 1), -20)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(-21.6, in: -60...0, step: 1), -22)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(-61, in: -60...0, step: 1), -60)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(1, in: -60...0, step: 1), 0)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(19.1, in: 0...100, step: 2.5), 20)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(4.9, in: -7...5, step: 2.5), 5)
+        XCTAssertEqual(MuseVolumeScale.sliderValue(100, in: 0...100, step: 30), 100)
+    }
+
+    @MainActor func testDecibelVolumeStepsAreSymmetricAndPreserveMuteAndPreferences() throws {
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(0.7, forKey: "volume")
+        let model = MuseModel(preferences: preferences, activate: false)
+        defer { model.shutdown() }
+        XCTAssertEqual(model.volume, 0.7, "Existing linear gain preferences must not change on upgrade")
+        for start in [-50.0, -20, -6] {
+            for step in [1.0, 0.1] {
+                model.setVolumeDecibels(start)
+                let before = model.volume
+                model.setVolumeDecibels(model.volumeDecibels + step)
+                XCTAssertEqual(20 * log10(model.volume / before), step, accuracy: 1e-10)
+                model.setVolumeDecibels(model.volumeDecibels - step)
+                XCTAssertEqual(model.volume, before, accuracy: 1e-10)
+            }
+        }
+        model.setVolumeDecibels(-20.1)
+        let beforeMute = model.volume
+        model.toggleMute()
+        XCTAssertEqual(model.volume, 0)
+        XCTAssertEqual(model.volumeDecibels, -.infinity)
+        model.toggleMute()
+        XCTAssertEqual(model.volume, beforeMute)
+        let restored = MuseModel(preferences: preferences, activate: false)
+        XCTAssertEqual(restored.volumeDecibels, -20.1, accuracy: 1e-10)
+        model.setVolumeDecibels(6)
+        XCTAssertEqual(model.volume, 1, "Software volume must not amplify above unity")
+        model.setVolumeDecibels(-100)
+        XCTAssertEqual(model.volumeDecibels, -60, accuracy: 1e-10)
+        let previous = model.volume
+        model.setVolumeDecibels(.nan)
+        XCTAssertEqual(model.volume, previous)
+        XCTAssertNotNil(model.notice)
+    }
+
     private func metadataDirectory() throws -> URL {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let directory = root.appendingPathComponent(".metadata-test-\(UUID())")

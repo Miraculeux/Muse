@@ -131,6 +131,14 @@ final class MuseModel: ObservableObject {
         guard !hardwareVolume else { return }
         volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
     }
+    var volumeDecibels: Double { MuseVolumeScale.decibels(for: volume) }
+    func setVolumeDecibels(_ decibels: Double) {
+        guard !hardwareVolume else { return }
+        guard decibels.isFinite || decibels == -.infinity else {
+            noticeMessage = .key("volume.invalid"); return
+        }
+        volume = MuseVolumeScale.gain(for: decibels)
+    }
     private let preferences: UserDefaults, directory: URL
     private let deviceProvider: () -> [MuseDevice]
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?

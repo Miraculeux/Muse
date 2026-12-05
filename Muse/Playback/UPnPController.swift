@@ -8,6 +8,9 @@ struct UPnPRenderer: Identifiable {
         let actions: Set<String>
         var volumeRange: ClosedRange<Double> = 0...100
         var volumeStep = 1.0
+        var volumeDBRange: ClosedRange<Double>?
+        var volumeDBStep = 1.0 / 256
+        var volumeDBWarning: String?
     }
     let id, name, host: String
     let transport: Service
@@ -46,6 +49,28 @@ struct UPnPRenderer: Identifiable {
                 service.volumeRange = min...max
                 if let step = Double(range.value("step")), step.isFinite, step > 0 { service.volumeStep = step }
             }
+            if family == "RenderingControl",
+               Set(["GetVolumeDB", "SetVolumeDB", "GetVolumeDBRange"]).isSubset(of: service.actions) {
+                do {
+                    let values = try await UPnPClient.action("GetVolumeDBRange", service: type, url: control,
+                                                            arguments: [("InstanceID", "0"), ("Channel", "Master")])
+                    let lower = try UPnP.volumeDB(values.value("MinValue"))
+                    let upper = try UPnP.volumeDB(values.value("MaxValue"))
+                    guard lower < upper else { throw UPnP.Fault(code: 402, text: "Invalid VolumeDB range") }
+                    if let variable = xml.descendants("stateVariable").first(where: { $0.value("name") == "VolumeDB" }),
+                       let range = variable.child("allowedValueRange"), !range.value("step").isEmpty {
+                        guard let step = Int(range.value("step")), (1...65535).contains(step) else {
+                            throw UPnP.Fault(code: 402, text: "Invalid VolumeDB step")
+                        }
+                        service.volumeDBStep = Double(step) / 256
+                    }
+                    service.volumeDBRange = lower...upper
+                } catch {
+                    try Task.checkCancellation()
+                    service.volumeDBWarning = error.localizedDescription
+                    NSLog("Muse UPnP VolumeDB: %@", error.localizedDescription)
+                }
+            }
             services[family] = service
         }
         guard let transport = services["AVTransport"], let connection = services["ConnectionManager"],
@@ -83,6 +108,8 @@ final class UPnPController: ObservableObject {
     @Published private(set) var position = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var volume = 0.0
+    @Published private(set) var volumeDecibels: Double?
+    @Published private(set) var volumeDBError: String?
     @Published private(set) var muted = false
     @Published private(set) var busy = false
     @Published private(set) var error: String?
@@ -92,6 +119,7 @@ final class UPnPController: ObservableObject {
     var canPause: Bool { renderer?.transport.actions.contains("Pause") == true }
     var canSeek: Bool { renderer?.transport.actions.contains("Seek") == true && ownedURI != nil }
     var canVolume: Bool { renderer?.rendering?.actions.contains("SetVolume") == true }
+    var volumeDBRange: ClosedRange<Double>? { volumeDBError == nil ? renderer?.rendering?.volumeDBRange : nil }
     var canMute: Bool { renderer?.rendering?.actions.contains("SetMute") == true }
 
     private var server: UPnPServer?
@@ -166,7 +194,7 @@ final class UPnPController: ObservableObject {
             try Task.checkCancellation()
             await unsubscribe()
             try Task.checkCancellation()
-            renderer = device; queue = songs; index = 0
+            renderer = device; volumeDecibels = nil; volumeDBError = nil; queue = songs; index = 0
             try await startTrack()
         }
     }
@@ -231,7 +259,32 @@ final class UPnPController: ObservableObject {
                 range.lowerBound + ((raw - range.lowerBound) / service.volumeStep).rounded() * service.volumeStep))
             let revision = volumeRevision
             _ = try await action("SetVolume", service: service, arguments: [("Channel", "Master"), ("DesiredVolume", "\(Int(value))")])
-            if revision == volumeRevision { volume = (value - range.lowerBound) / (range.upperBound - range.lowerBound) }
+            if revision == volumeRevision {
+                volume = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+                volumeDecibels = nil
+            }
+        }
+    }
+    func setVolumeDecibels(_ decibels: Double) {
+        run { [self] in
+            guard let service = renderer?.rendering, let range = volumeDBRange, decibels.isFinite else {
+                throw UPnP.Fault(code: 402, text: L10n.text("volume.invalid"))
+            }
+            let bounded = min(range.upperBound, max(range.lowerBound, decibels))
+            let value = min(range.upperBound, max(range.lowerBound, range.lowerBound +
+                ((bounded - range.lowerBound) / service.volumeDBStep).rounded() * service.volumeDBStep))
+            volumeDecibels = nil
+            do {
+                _ = try await action("SetVolumeDB", service: service,
+                                     arguments: [("Channel", "Master"), ("DesiredVolume", "\(Int((value * 256).rounded()))")])
+                let revision = volumeRevision
+                let result = try await action("GetVolumeDB", service: service, arguments: [("Channel", "Master")])
+                if revision == volumeRevision { volumeDecibels = try UPnP.volumeDB(result.value("CurrentVolume")) }
+            } catch {
+                try Task.checkCancellation()
+                volumeDBError = error.localizedDescription
+                throw error
+            }
         }
     }
     func toggleMute() {
@@ -382,19 +435,25 @@ final class UPnPController: ObservableObject {
     private func pollRenderingControl() async {
         guard let service = renderer?.rendering, !busy else { return }
         let token = generation
-        if service.actions.contains("GetVolume") {
+        let useDecibels = volumeDBRange != nil
+        if useDecibels || service.actions.contains("GetVolume") {
             let revision = volumeRevision
             do {
-                let result = try await action("GetVolume", service: service, arguments: [("Channel", "Master")])
+                let result = try await action(useDecibels ? "GetVolumeDB" : "GetVolume", service: service, arguments: [("Channel", "Master")])
                 guard token == generation else { return }
                 if revision == volumeRevision {
-                    guard let value = Double(result.value("CurrentVolume")), value.isFinite else { throw URLError(.badServerResponse) }
-                    volume = min(1, max(0, (value - service.volumeRange.lowerBound) /
-                        (service.volumeRange.upperBound - service.volumeRange.lowerBound)))
+                    if useDecibels {
+                        volumeDecibels = try UPnP.volumeDB(result.value("CurrentVolume"))
+                    } else {
+                        guard let value = Double(result.value("CurrentVolume")), value.isFinite else { throw URLError(.badServerResponse) }
+                        volume = min(1, max(0, (value - service.volumeRange.lowerBound) /
+                            (service.volumeRange.upperBound - service.volumeRange.lowerBound)))
+                    }
                 }
             } catch is CancellationError { return }
             catch {
                 guard token == generation, !Task.isCancelled else { return }
+                if useDecibels { volumeDBError = error.localizedDescription; volumeDecibels = nil }
                 self.error = error.localizedDescription
             }
         }
@@ -510,6 +569,7 @@ final class UPnPController: ObservableObject {
                     }
                     var nextMute: Bool?
                     var nextVolume: Double?
+                    var nextVolumeDB: Double?
                     for node in instance.children where node.attributes["channel"] == "Master" {
                         if node.name == "Mute" { nextMute = try UPnP.boolean(node.attributes["val"] ?? "") }
                         if node.name == "Volume" {
@@ -518,6 +578,7 @@ final class UPnPController: ObservableObject {
                             }
                             nextVolume = value
                         }
+                        if node.name == "VolumeDB" { nextVolumeDB = try UPnP.volumeDB(node.attributes["val"] ?? "") }
                     }
                     if let state = nextState, !busy {
                         transportRevision &+= 1
@@ -532,7 +593,9 @@ final class UPnPController: ObservableObject {
                     }
                     if let nextVolume, let range = renderer?.rendering?.volumeRange {
                         volume = min(1, max(0, (nextVolume - range.lowerBound) / (range.upperBound - range.lowerBound)))
-                        volumeRevision &+= 1
+                    }
+                    if nextVolume != nil || nextVolumeDB != nil {
+                        volumeDecibels = nextVolumeDB; volumeRevision &+= 1
                     }
                 }
             }
@@ -560,7 +623,7 @@ final class UPnPController: ObservableObject {
     func disconnected(_ id: String) {
         guard renderer?.id == id else { return }
         command?.cancel(); generation &+= 1; command = nil; busy = false
-        stopMonitors(); ownedURI = nil; observedPlaying = false
+        stopMonitors(); ownedURI = nil; observedPlaying = false; volumeDecibels = nil; volumeDBError = nil
         state = "OFFLINE"; activity.setActive(false)
         error = L10n.text("upnp.disconnected")
         subscriptions.removeAll(); eventWarning = nil

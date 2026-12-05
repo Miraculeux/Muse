@@ -63,8 +63,6 @@ private struct MuseUPnPControls: View {
     @ObservedObject var controller: UPnPController
     @State private var seek = 0.0
     @State private var seeking = false
-    @State private var volume = 0.0
-    @State private var changingVolume = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let renderer = controller.renderer {
@@ -97,12 +95,31 @@ private struct MuseUPnPControls: View {
                     Button { controller.toggleMute() } label: {
                         Image(systemName: controller.muted ? "speaker.slash" : "speaker.wave.2")
                     }.disabled(!controller.canMute).help(L10n.text("upnp.mute"))
-                    Slider(value: Binding(get: { changingVolume ? volume : controller.volume }, set: { volume = $0 }),
-                           in: 0...1, onEditingChanged: { editing in
-                        changingVolume = editing
-                        if !editing { controller.setVolume(volume) }
-                    }).disabled(!controller.canVolume).accessibilityLabel(L10n.text("player.volume"))
+                    if let service = renderer.rendering {
+                        if let range = controller.volumeDBRange {
+                            let width = range.upperBound - range.lowerBound
+                            MuseVolumeControl(value: controller.volumeDecibels, range: range,
+                                              step: min(width, max(1, service.volumeDBStep)),
+                                              fineStep: min(width, max(0.1, service.volumeDBStep)),
+                                              unit: .decibels, muted: controller.muted, commit: controller.setVolumeDecibels)
+                                .id(renderer.id)
+                        } else {
+                            let step = min(100, 100 * service.volumeStep / (service.volumeRange.upperBound - service.volumeRange.lowerBound))
+                            MuseVolumeControl(value: 100 * controller.volume, range: 0...100, step: step, fineStep: step,
+                                              unit: .percent, muted: controller.muted,
+                                              commit: { controller.setVolume($0 / 100) })
+                                .disabled(!controller.canVolume).id(renderer.id)
+                        }
+                    }
                 }.disabled(controller.busy)
+                if controller.volumeDBRange == nil {
+                    Text(L10n.text("upnp.volumeNoDB")).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(L10n.text("upnp.volumePrecision")).font(.caption).foregroundStyle(.secondary)
+                }
+                if let warning = controller.volumeDBError ?? renderer.rendering?.volumeDBWarning {
+                    Text(L10n.text("upnp.volumeDBFailed", warning)).font(.caption).foregroundStyle(.secondary)
+                }
                 if !controller.queue.isEmpty {
                     ScrollView {
                         LazyVStack(alignment: .leading) {

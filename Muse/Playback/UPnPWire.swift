@@ -74,6 +74,14 @@ enum UPnP {
         }
     }
 
+    static func volumeDB(_ text: String) throws -> Double {
+        guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (-32767...32767).contains(value) else {
+            throw Fault(code: 402, text: "Invalid VolumeDB value")
+        }
+        return Double(value) / 256
+    }
+
     static func mime(_ url: URL) -> String? {
         switch url.pathExtension.lowercased() {
         case "flac": return "audio/flac"

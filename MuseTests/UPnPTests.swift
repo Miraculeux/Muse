@@ -555,6 +555,106 @@ final class UPnPTests: XCTestCase {
         }
     }
 
+    @MainActor func testNativeDecibelVolumeNegotiatesFixedPointAndReadsBackActualLevel() async throws {
+        for (advertisedStep, actualStep) in [(1, 1), (256, 256), (1, 256)] {
+            let fixture = UPnPTestRenderer(volumeDBStep: advertisedStep)
+            await fixture.setActualVolumeDBStep(actualStep)
+            let activity = PlaybackActivity(begin: { _ in NSObject() }, end: { _ in })
+            try await withController(fixture, activity: activity) { controller, renderer, tracks in
+                XCTAssertEqual(renderer.rendering?.volumeDBRange, -60...0)
+                controller.play([tracks[0]], on: renderer)
+                try await wait { controller.volumeDecibels == -20 }
+                controller.setVolumeDecibels(-19.9)
+                try await wait { !controller.busy }
+                XCTAssertNil(controller.error)
+                let target = await fixture.lastVolumeDBTarget
+                XCTAssertEqual(target, advertisedStep == 1 ? -5094 : -5120)
+                XCTAssertEqual(try XCTUnwrap(controller.volumeDecibels), actualStep == 1 ? -5094.0 / 256 : -20)
+                controller.toggleMute()
+                try await wait { !controller.busy }
+                XCTAssertTrue(controller.muted)
+                XCTAssertNotNil(controller.volumeDecibels, "Mute must retain the device's gain setting")
+                controller.setVolumeDecibels(10)
+                try await wait { !controller.busy }
+                XCTAssertEqual(controller.volumeDecibels, 0)
+                XCTAssertTrue(controller.muted, "Adjusting a muted renderer must not unexpectedly unmute it")
+            }
+        }
+    }
+
+    @MainActor func testNativeDecibelEventsInvalidateOlderReadsAndRejectMalformedUpdatesAtomically() async throws {
+        let fixture = UPnPTestRenderer(volumeDelay: .milliseconds(500), volumeDBStep: 1)
+        let activity = PlaybackActivity(begin: { _ in NSObject() }, end: { _ in })
+        try await withController(fixture, activity: activity) { controller, renderer, tracks in
+            controller.play([tracks[0]], on: renderer)
+            try await wait {
+                let reads = await fixture.volumeDBRequests, subscriptions = await fixture.subscriptions.count
+                return reads == 1 && subscriptions == 2
+            }
+            await fixture.setReportedVolumeDB(-2560)
+            let reply = try await fixture.notify("<VolumeDB channel=\"Master\" val=\"-2560\"/>", service: "/rc/events")
+            XCTAssertEqual(reply, 200)
+            try await wait { await fixture.muteRequests > 0 }
+            XCTAssertEqual(controller.volumeDecibels, -10)
+            let oldVolume = controller.volume
+            let bad = try await fixture.notify("<Volume channel=\"Master\" val=\"90\"/><VolumeDB channel=\"Master\" val=\"-32768\"/>",
+                                               service: "/rc/events")
+            XCTAssertEqual(bad, 400)
+            XCTAssertEqual(controller.volume, oldVolume)
+            XCTAssertEqual(controller.volumeDecibels, -10)
+            let changed = try await fixture.notify("<Volume channel=\"Master\" val=\"40\"/>", service: "/rc/events")
+            XCTAssertEqual(changed, 200)
+            XCTAssertNil(controller.volumeDecibels, "Percent events must invalidate a now-unknown dB value")
+            try await wait { controller.volumeDecibels == -10 }
+        }
+    }
+
+    @MainActor func testUnavailableDecibelControlKeepsDeviceVolumeStepsWithoutInventingDB() async throws {
+        for invalidRange in [false, true] {
+            let fixture = UPnPTestRenderer(volumeDBStep: invalidRange ? 1 : nil)
+            if invalidRange { await fixture.rejectVolumeDBRange() }
+            let activity = PlaybackActivity(begin: { _ in NSObject() }, end: { _ in })
+            try await withController(fixture, activity: activity) { controller, renderer, tracks in
+                XCTAssertNil(renderer.rendering?.volumeDBRange)
+                XCTAssertEqual(renderer.rendering?.volumeDBWarning != nil, invalidRange)
+                controller.play([tracks[0]], on: renderer)
+                try await wait { controller.volume == 0.25 }
+                controller.setVolume(0.26)
+                try await wait { !controller.busy }
+                let volume = await fixture.volumeValue(), dbReads = await fixture.volumeDBRequests
+                XCTAssertEqual(volume, 26)
+                XCTAssertEqual(dbReads, 0)
+                XCTAssertNil(controller.volumeDecibels)
+            }
+        }
+    }
+
+    func testVolumeDBRejectsReservedValueAndNonIntegerUnits() throws {
+        XCTAssertEqual(try UPnP.volumeDB("-2560"), -10)
+        XCTAssertEqual(try UPnP.volumeDB("256"), 1)
+        for text in ["-32768", "32768", "nan", "25.6", ""] {
+            XCTAssertThrowsError(try UPnP.volumeDB(text))
+        }
+    }
+
+    @MainActor func testFailingAdvertisedDBActionsFallBackWithoutDisablingVolume() async throws {
+        let fixture = UPnPTestRenderer(volumeDBStep: 1)
+        await fixture.rejectDecibelQueries()
+        let activity = PlaybackActivity(begin: { _ in NSObject() }, end: { _ in })
+        try await withController(fixture, activity: activity) { controller, renderer, tracks in
+            XCTAssertNotNil(renderer.rendering?.volumeDBRange)
+            controller.play([tracks[0]], on: renderer)
+            try await wait { controller.volume == 0.25 }
+            XCTAssertNil(controller.volumeDBRange)
+            XCTAssertNotNil(controller.volumeDBError)
+            controller.setVolume(0.26)
+            try await wait { !controller.busy }
+            let volume = await fixture.volumeValue()
+            XCTAssertEqual(volume, 26)
+            XCTAssertEqual(controller.state, "PLAYING")
+        }
+    }
+
     @MainActor func testMuteEventDuringCommandDoesNotInvertAcknowledgedValue() async throws {
         let fixture = UPnPTestRenderer()
         await fixture.enableMuteEvents()
@@ -1078,6 +1178,14 @@ private actor UPnPTestRenderer {
     var descriptionRequests = 0
     var volumeRequests = 0
     var volumeReplies = 0
+    var volumeDBRequests = 0
+    var volumeDBReplies = 0
+    var lastVolumeDBTarget: Int?
+    private var volumeDB = -5120
+    private let volumeDBStep: Int?
+    private var actualVolumeDBStep = 1
+    private var invalidVolumeDBRange = false
+    private var rejectVolumeDBQuery = false
     var muteRequests = 0
     var transportRequests = 0
     var newSubscriptions = 0
@@ -1105,13 +1213,19 @@ private actor UPnPTestRenderer {
 
     init(duration: Double = 8, automatic: Bool = false, eventDelay: Duration = .zero,
          stopDelay: Duration = .zero, volumeDelay: Duration = .zero, transportDelay: Duration = .zero,
-         id: String = "uuid:renderer-test", muteDelay: Duration = .zero) {
+         id: String = "uuid:renderer-test", muteDelay: Duration = .zero, volumeDBStep: Int? = nil) {
         self.id = id
         trackDuration = duration; self.automatic = automatic; self.eventDelay = eventDelay; self.stopDelay = stopDelay
         self.volumeDelay = volumeDelay
         self.transportDelay = transportDelay
         self.muteDelay = muteDelay
+        self.volumeDBStep = volumeDBStep
+        actualVolumeDBStep = volumeDBStep ?? 1
     }
+    func setActualVolumeDBStep(_ value: Int) { actualVolumeDBStep = value }
+    func setReportedVolumeDB(_ value: Int) { volumeDB = value }
+    func rejectVolumeDBRange() { invalidVolumeDBRange = true }
+    func rejectDecibelQueries() { rejectVolumeDBQuery = true }
     func failNextDescription() { failedDescriptions += 1 }
     func volumeValue() -> Int { volume }
     func setReportedVolume(_ value: Int) { volume = value }
@@ -1167,10 +1281,14 @@ private actor UPnPTestRenderer {
             """.utf8))
         }
         if request.path.hasSuffix(".xml") {
-            let actions = request.path == "/avt.xml" ? avt : request.path == "/rc.xml" ? rc : ["GetProtocolInfo"]
+            let rendering = rc + (volumeDBStep == nil ? [] : ["GetVolumeDB", "SetVolumeDB", "GetVolumeDBRange"])
+            let actions = request.path == "/avt.xml" ? avt : request.path == "/rc.xml" ? rendering : ["GetProtocolInfo"]
+            let db = volumeDBStep.map {
+                "<stateVariable sendEvents=\"no\"><name>VolumeDB</name><dataType>i2</dataType><allowedValueRange><minimum>-15360</minimum><maximum>0</maximum><step>\($0)</step></allowedValueRange></stateVariable>"
+            } ?? ""
             let xml = "<scpd xmlns=\"urn:schemas-upnp-org:service-1-0\"><actionList>" +
                 actions.map { "<action><name>\($0)</name></action>" }.joined() +
-                "</actionList><serviceStateTable><stateVariable sendEvents=\"no\"><name>Volume</name><dataType>ui2</dataType><allowedValueRange><minimum>0</minimum><maximum>100</maximum><step>1</step></allowedValueRange></stateVariable></serviceStateTable></scpd>"
+                "</actionList><serviceStateTable><stateVariable sendEvents=\"no\"><name>Volume</name><dataType>ui2</dataType><allowedValueRange><minimum>0</minimum><maximum>100</maximum><step>1</step></allowedValueRange></stateVariable>\(db)</serviceStateTable></scpd>"
             return .xml(Data(xml.utf8))
         }
         if request.method == "SUBSCRIBE" {
@@ -1245,6 +1363,20 @@ private actor UPnPTestRenderer {
                 polls += 1
                 values = [("Track", "1"), ("TrackDuration", UPnP.time(trackDuration)), ("TrackMetaData", ""), ("TrackURI", uri),
                                                ("RelTime", UPnP.time(position)), ("AbsTime", "NOT_IMPLEMENTED"), ("RelCount", "-1"), ("AbsCount", "-1")]
+            case "GetVolumeDBRange":
+                values = [("MinValue", invalidVolumeDBRange ? "-32768" : "-15360"), ("MaxValue", "0")]
+            case "GetVolumeDB":
+                volumeDBRequests += 1
+                if rejectVolumeDBQuery { return .xml(UPnP.fault(UPnP.Fault(code: 501, text: "Decibel query unavailable")), status: 500) }
+                values = [("CurrentVolume", "\(volumeDB)")]
+                try await Task.sleep(for: volumeDelay)
+                volumeDBReplies += 1
+            case "SetVolumeDB":
+                guard let value = Int(action.value("DesiredVolume")), volumeDBStep != nil else {
+                    return UPnPResponse(status: 400)
+                }
+                lastVolumeDBTarget = value
+                volumeDB = min(0, max(-15360, Int((Double(value) / Double(actualVolumeDBStep)).rounded()) * actualVolumeDBStep))
             case "GetVolume":
                 volumeRequests += 1
                 if rejectVolumeQuery { return .xml(UPnP.fault(UPnP.Fault(code: 501, text: "Volume query unavailable")), status: 500) }

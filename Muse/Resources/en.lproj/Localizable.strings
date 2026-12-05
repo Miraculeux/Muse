@@ -148,6 +148,16 @@
 "player.next" = "Next";
 "player.progress" = "Playback position";
 "player.volume" = "Volume";
+"volume.precision" = "Click to fine-tune volume";
+"volume.relative" = "Relative gain, not measured sound pressure. 0 dB means no attenuation.";
+"volume.silentDB" = "−∞ dB";
+"volume.unknownDB" = "— dB";
+"volume.muted" = "Muted";
+"volume.hardware" = "Hardware";
+"volume.invalid" = "Invalid volume or decibel control is unavailable.";
+"upnp.volumeNoDB" = "The device does not provide usable dB control. Showing its volume scale; adjustment uses its supported step.";
+"upnp.volumePrecision" = "Device-reported dB, not measured sound pressure. Actual precision depends on the renderer; values are read back after adjustment.";
+"upnp.volumeDBFailed" = "Decibel control unavailable: %1$@";
 "player.mute" = "Mute";
 "player.unmute" = "Unmute";
 "player.volume.hardware" = "Use the hardware volume control during passthrough";

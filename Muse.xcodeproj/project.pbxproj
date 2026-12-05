@@ -12,6 +12,7 @@
 		0AD27D5533798C6B97229D78 /* MuseBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 726CDF4E482A95ED94E1C988 /* MuseBrowser.swift */; };
 		0B356424ED6A2EECF2BBAFF5 /* UPnPCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB4ABFF5786153D5D65C294A /* UPnPCatalog.swift */; };
 		0E58A15904829B908F24E5F8 /* MuseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 922674B410164ED7298F5EC8 /* MuseApp.swift */; };
+		1591585C328499F1E6D1E2D3 /* MuseVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22BE23928DFDC067CF5B8797 /* MuseVolume.swift */; };
 		1E05FFA20F94D24C1134AD3F /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */; };
 		24E4702481B52128CADBCA0C /* LANTranscoding.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAC438D094E31E9E4EB34BDD /* LANTranscoding.swift */; };
 		255350326DABA39066F27E05 /* MuseModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C83E6836170736275AE929F /* MuseModel.swift */; };
@@ -99,6 +100,7 @@
 		1C83E6836170736275AE929F /* MuseModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseModel.swift; sourceTree = "<group>"; };
 		1E333FC5337C3679FE173064 /* SACD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SACD.swift; sourceTree = "<group>"; };
 		1FFB1D13BE47E5C8237B2712 /* SACDTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SACDTests.swift; sourceTree = "<group>"; };
+		22BE23928DFDC067CF5B8797 /* MuseVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseVolume.swift; sourceTree = "<group>"; };
 		2A923207B4EC399096290649 /* LocalizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizationTests.swift; sourceTree = "<group>"; };
 		343986A9AC216C762DFD2AD2 /* DFFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DFFFile.swift; sourceTree = "<group>"; };
 		3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseLibrary.swift; sourceTree = "<group>"; };
@@ -240,6 +242,7 @@
 				3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */,
 				04483D64A358B6C5D29E114F /* MusePlayback.swift */,
 				B4F8C4FC30AEBC488F2807AC /* MuseUPnP.swift */,
+				22BE23928DFDC067CF5B8797 /* MuseVolume.swift */,
 				DA2FDF247260832C5B6D2860 /* MuseWindow.swift */,
 			);
 			path = UI;
@@ -503,6 +506,7 @@
 				255350326DABA39066F27E05 /* MuseModel.swift in Sources */,
 				9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */,
 				89DEECE74EF2D0E05CFCC4C8 /* MuseUPnP.swift in Sources */,
+				1591585C328499F1E6D1E2D3 /* MuseVolume.swift in Sources */,
 				D8C2F69C147F07D1EC44E393 /* MuseWindow.swift in Sources */,
 				B53FEC33771A256C4711A097 /* NetworkDSDSource.swift in Sources */,
 				CC1C7D3415264E1F6E31907E /* OutputMonitor.swift in Sources */,

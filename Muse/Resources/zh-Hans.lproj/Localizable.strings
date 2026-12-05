@@ -148,6 +148,16 @@
 "player.next" = "下一首";
 "player.progress" = "播放进度";
 "player.volume" = "音量";
+"volume.precision" = "点击数值精细调节音量";
+"volume.relative" = "相对增益，并非实测声压。0 dB 表示不衰减。";
+"volume.silentDB" = "−∞ dB";
+"volume.unknownDB" = "— dB";
+"volume.muted" = "静音";
+"volume.hardware" = "硬件音量";
+"volume.invalid" = "音量无效或分贝控制不可用。";
+"upnp.volumeNoDB" = "设备不提供可用的 dB 控制，显示其音量刻度，按设备支持的步进调节。";
+"upnp.volumePrecision" = "显示设备报告的 dB，并非实测声压。实际精度由设备决定，调节后会读取真实值。";
+"upnp.volumeDBFailed" = "分贝控制不可用：%1$@";
 "player.mute" = "静音";
 "player.unmute" = "取消静音";
 "player.volume.hardware" = "直通播放时请使用硬件调节音量";

@@ -36,7 +36,7 @@ struct MusePlayer: View {
                         if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
                     }
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 2) {
                 ForEach(PlaybackMode.allCases, id: \.self) { mode in
                     let selected = model.playbackMode == mode
@@ -65,7 +65,7 @@ struct MusePlayer: View {
             }
             .toggleStyle(.button)
             .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
-            outputControls.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+            outputControls.frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -78,7 +78,11 @@ struct MusePlayer: View {
                 }.buttonStyle(.plain)
                     .accessibilityLabel(L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
                     .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
-                Slider(value: $model.volume, in: 0...1).frame(width: 74).accessibilityLabel(L10n.text("player.volume"))
+                MuseVolumeControl(value: model.volumeDecibels, range: MuseVolumeScale.range,
+                                  step: 1, fineStep: 0.1, unit: .decibels, muted: model.volume == 0, live: true,
+                                  unavailableLabel: model.hardwareVolume ? L10n.text("volume.hardware") : nil,
+                                  commit: model.setVolumeDecibels)
+                    .frame(width: 280)
             }.foregroundStyle(.secondary).disabled(model.hardwareVolume)
                 .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))
             Button(action: showOutput) {
