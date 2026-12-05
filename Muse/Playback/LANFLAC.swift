@@ -7,7 +7,7 @@ struct LANFLACFormat: Codable {
     let block: UInt32
     let cookie: Data
     var windowed: Bool?
-    var endpoint: LANFLACTCPEndpoint?
+    var endpoint: LANAudioTCPEndpoint?
     var tcp: Bool { endpoint != nil }
     var packetFrames: Int { (8192 / Int(block)) * Int(block) }
 }

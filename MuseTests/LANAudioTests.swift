@@ -6,11 +6,11 @@ import XCTest
 
 final class LANAudioTests: XCTestCase {
     func testDirectEndpointRejectsNonlocalNamesAndZeroPort() {
-        XCTAssertNoThrow(try LANFLACTCPEndpoint(localName: "Studio-Mac-2", port: 49152).destination())
+        XCTAssertNoThrow(try LANAudioTCPEndpoint(localName: "Studio-Mac-2", port: 49152).destination())
         for name in ["", "studio.example.org", "studio.local.", "::1", "-studio", "studio-"] {
-            XCTAssertThrowsError(try LANFLACTCPEndpoint(localName: name, port: 49152).destination())
+            XCTAssertThrowsError(try LANAudioTCPEndpoint(localName: name, port: 49152).destination())
         }
-        XCTAssertThrowsError(try LANFLACTCPEndpoint(localName: "studio", port: 0).destination())
+        XCTAssertThrowsError(try LANAudioTCPEndpoint(localName: "studio", port: 0).destination())
     }
 
     func testNativeFLACMatchesLocalDecodeAfterSeekThroughPartialTail() throws {

@@ -76,6 +76,51 @@ final class DoPTests: XCTestCase {
         }
     }
 
+    @MainActor func testPairedTCPDeliversNativeDSD128ThroughPartialTail() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MUSE_LAN_INTEGRATION"] == "1")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dff")
+        let payload = Data(repeating: 0x69, count: 8192*4) + Data([0x12,0x56,0x34,0x78])
+        try dff(rate: 44100*128, payload: payload).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try LANDSDReader(url)
+        let source = try NetworkDSDSource(rate: reader.source.sampleRate, frames: reader.source.frames)
+        let a = LANPairing(key: .init()), b = LANPairing(key: .init())
+        let x = Data(repeating: 1, count: 32), y = Data(repeating: 2, count: 32)
+        let end = expectation(description: "Authenticated DSD EOF")
+        let fail: (Error) -> Void = { error in XCTFail(error.localizedDescription); end.fulfill() }
+        let sender = LANAudioTCP(id: reader.id, payload: .dsd,
+                                 channel: try a.channel(peerID: b.id, localNonce: x, remoteNonce: y), failure: fail)
+        let receiver = LANAudioTCP(id: reader.id, payload: .dsd,
+                                   channel: try b.channel(peerID: a.id, localNonce: y, remoteNonce: x), failure: fail)
+        defer { sender.stop(); receiver.stop() }
+        func sendNext() {
+            do {
+                let message = try reader.next()
+                try sender.send(message) { if case .dsd = message { sendNext() } }
+            } catch { fail(error) }
+        }
+        try sender.listen { endpoint in
+            do {
+                try receiver.connect(to: endpoint) {
+                    receiver.receive { message in
+                        switch message {
+                        case .dsd(_, let frame, let bytes): try source.append(bytes, at: frame)
+                        case .end: end.fulfill()
+                        default: XCTFail("Expected native DSD")
+                        }
+                    }
+                    sendNext()
+                }
+            } catch { fail(error) }
+        }
+        await fulfillment(of: [end], timeout: 20)
+        XCTAssertTrue(source.complete)
+        let full = try source.packet(frame: 0, origin: 0, limit: 8192, layout: le24)
+        let tail = try source.packet(frame: 8192, origin: 0, limit: 1, layout: le24)
+        XCTAssertEqual(full, try reader.source.packet(frame: 0, origin: 0, limit: 8192, layout: le24))
+        XCTAssertEqual(tail, Data([0x34,0x12,5,0x78,0x56,5]))
+    }
+
     func testLocalReadAheadBoundsRefillsAndPreservesDoPPhaseAfterSeek() throws {
         let capacity = 176400 * 5, origin: UInt64 = 7, start = origin + 44101
         let total = Int(start) + capacity + 17

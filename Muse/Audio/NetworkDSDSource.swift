@@ -17,13 +17,15 @@ final class NetworkDSDSource: IntegerStreamSource {
         UInt64(buffered) >= min(frames, UInt64(ceil(carrier * 0.016)))
     }
 
-    func needsCredit(outstanding: Int) -> Bool {
+    func remainingCredits(outstanding: Int) -> Int {
         lock.withLock {
             let remaining = frames-received
             // Each packet (including the separate EOF message) consumes one credit.
-            return UInt64(outstanding) <= (remaining+8191)/8192
+            return max(0, Int((remaining+8191)/8192) + 1 - outstanding)
         }
     }
+
+    func needsCredit(outstanding: Int) -> Bool { remainingCredits(outstanding: outstanding) > 0 }
 
     init(rate: Int, frames: UInt64, maxCredits: Int? = nil) throws {
         guard [64,128,256,512].contains(where: { $0 * 44100 == rate }),

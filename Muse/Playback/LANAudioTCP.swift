@@ -2,7 +2,7 @@ import Foundation
 import Network
 import SystemConfiguration
 
-struct LANFLACTCPEndpoint: Codable {
+struct LANAudioTCPEndpoint: Codable {
     let localName: String
     let port: UInt16
 
@@ -18,7 +18,10 @@ struct LANFLACTCPEndpoint: Codable {
 }
 
 @MainActor
-final class LANFLACTCP {
+final class LANAudioTCP {
+    enum Payload: String { case flac = "FLAC", dsd = "DSD" }
+    let payload: Payload
+    private(set) var authenticated = false
     private let id: UUID
     private let channel: LANPairing.Channel
     private let failure: (Error) -> Void
@@ -30,9 +33,10 @@ final class LANFLACTCP {
     private let prefix: Data
     private let limit = 640*1024
 
-    init(id: UUID, channel: LANPairing.Channel, failure: @escaping (Error) -> Void) {
+    init(id: UUID, payload: Payload, channel: LANPairing.Channel, failure: @escaping (Error) -> Void) {
         self.id = id; self.channel = channel; self.failure = failure
-        prefix = Data("Muse FLAC TCP v1:\(id.uuidString):".utf8)
+        self.payload = payload
+        prefix = Data("Muse \(payload.rawValue) TCP v1:\(id.uuidString):".utf8)
     }
 
     func stop() {
@@ -54,7 +58,7 @@ final class LANFLACTCP {
         stop(); failure(error)
     }
 
-    func listen(ready: @escaping (LANFLACTCPEndpoint) -> Void) throws {
+    func listen(ready: @escaping (LANAudioTCPEndpoint) -> Void) throws {
         guard let localName = SCDynamicStoreCopyLocalHostName(nil) as String? else {
             throw MuseError.message(L10n.text("lan.format"))
         }
@@ -65,8 +69,8 @@ final class LANFLACTCP {
             guard let self, !self.stopped else { return }
             switch state {
             case .ready:
-                guard let port = self.listener?.port else { self.fail(FlacError.truncated); return }
-                let endpoint = LANFLACTCPEndpoint(localName: localName, port: port.rawValue)
+                guard let port = self.listener?.port else { self.fail(MuseError.message(L10n.text("lan.format"))); return }
+                let endpoint = LANAudioTCPEndpoint(localName: localName, port: port.rawValue)
                 do { _ = try endpoint.destination(); ready(endpoint) } catch { self.fail(error) }
             case .failed(let error): self.fail(error)
             default: break
@@ -79,7 +83,7 @@ final class LANFLACTCP {
             self.connection = c
             c.start(queue: .main)
             self.receiveRecord { proof in
-                guard proof == self.prefix + Data("client".utf8) else { throw FlacError.notFlac }
+                guard proof == self.prefix + Data("client".utf8) else { throw MuseError.message(L10n.text("lan.identityError")) }
                 self.listener?.cancel(); self.listener = nil
                 self.timeout?.cancel()
                 try self.writeRecord(self.prefix + Data("server".utf8), done: {})
@@ -89,7 +93,7 @@ final class LANFLACTCP {
         startTimeout(); l.start(queue: .main)
     }
 
-    func connect(to endpoint: LANFLACTCPEndpoint, ready: @escaping () -> Void) throws {
+    func connect(to endpoint: LANAudioTCPEndpoint, ready: @escaping () -> Void) throws {
         let c = NWConnection(to: try endpoint.destination(), using: .tcp)
         connection = c
         c.stateUpdateHandler = { [weak self] state in
@@ -100,8 +104,8 @@ final class LANFLACTCP {
                 do {
                     try self.writeRecord(self.prefix + Data("client".utf8)) {
                         self.receiveRecord { proof in
-                            guard proof == self.prefix + Data("server".utf8) else { throw FlacError.notFlac }
-                            self.timeout?.cancel(); ready()
+                            guard proof == self.prefix + Data("server".utf8) else { throw MuseError.message(L10n.text("lan.identityError")) }
+                            self.timeout?.cancel(); self.authenticated = true; ready()
                         }
                     }
                 } catch { self.fail(error) }
@@ -114,9 +118,9 @@ final class LANFLACTCP {
     }
 
     private func writeRecord(_ data: Data, done: @escaping () -> Void) throws {
-        guard let connection else { throw FlacError.truncated }
+        guard let connection else { throw MuseError.message(L10n.text("lan.offline")) }
         let sealed = try channel.seal(data)
-        guard sealed.count <= limit else { throw FlacError.truncated }
+        guard sealed.count <= limit else { throw MuseError.message(L10n.text("lan.format")) }
         var length = UInt32(sealed.count).bigEndian
         let frame = withUnsafeBytes(of: &length) { Data($0) } + sealed
         connection.send(content: frame, completion: .contentProcessed { [weak self] error in
@@ -133,7 +137,7 @@ final class LANFLACTCP {
             guard let self, !self.stopped else { return }
             do {
                 if let error { throw error }
-                guard let data, data.count == n else { throw FlacError.truncated }
+                guard let data, data.count == n else { throw MuseError.message(L10n.text("lan.offline")) }
                 try done(data)
             } catch { self.fail(error) }
             }
@@ -143,7 +147,7 @@ final class LANFLACTCP {
     private func receiveRecord(_ done: @escaping (Data) throws -> Void) {
         exact(4) { header in
             let size = Int(header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
-            guard (28...self.limit).contains(size) else { throw FlacError.truncated }
+            guard (28...self.limit).contains(size) else { throw MuseError.message(L10n.text("lan.format")) }
             self.exact(size) { try done(self.channel.open($0)) }
         }
     }
@@ -162,15 +166,18 @@ final class LANFLACTCP {
     func receive(_ handle: @escaping (LANMessage) throws -> Void) {
         receiveRecord { record in
             let tag = self.recordPrefix()
-            guard record.starts(with: tag) else { throw FlacError.truncated }
+            guard record.starts(with: tag) else { throw MuseError.message(L10n.text("lan.format")) }
             let message = try PropertyListDecoder().decode(LANMessage.self, from: Data(record.dropFirst(tag.count)))
             switch message {
-            case .flac(let id, _) where id == self.id, .end(let id) where id == self.id: break
-            default: throw FlacError.truncated
+            case .flac(let id, _) where self.payload == .flac && id == self.id,
+                 .dsd(let id, _, _) where self.payload == .dsd && id == self.id,
+                 .end(let id) where id == self.id: break
+            default: throw MuseError.message(L10n.text("lan.format"))
             }
             self.sequence += 1
             try handle(message)
-            if case .flac = message, !self.stopped { self.receive(handle) }
+            if case .end = message { return }
+            if !self.stopped { self.receive(handle) }
         }
     }
 }
