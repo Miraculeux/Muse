@@ -1,10 +1,145 @@
 import AVFoundation
 import ImageIO
 import CryptoKit
+import Network
 import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    @MainActor func testNetworkDiscoveryRequiresVersionedValidIdentity() throws {
+        let identity = LANPairing(key: .init()).id
+        let endpoint = NWEndpoint.service(name: "test", type: LANDiscovery.service, domain: "local.", interface: nil)
+        let hello = LANHello(version: 2, id: identity, name: "Studio", role: "server")
+        let peer = try LANHello.discovered(hello.txt, at: endpoint)
+        XCTAssertEqual(peer.id, identity)
+        XCTAssertEqual(peer.displayName, "Studio")
+        XCTAssertEqual(peer.role, .server)
+        for invalid in [
+            LANHello(version: 1, id: identity, name: "Studio", role: "server"),
+            LANHello(version: 2, id: "not a key", name: "Studio", role: "server"),
+            LANHello(version: 2, id: identity, name: String(repeating: "x", count: 64), role: "server"),
+            LANHello(version: 2, id: identity, name: "Studio", role: "off")
+        ] {
+            XCTAssertThrowsError(try invalid.peer(at: endpoint))
+            XCTAssertThrowsError(try LANHello.discovered(invalid.txt, at: endpoint))
+        }
+    }
+
+    @MainActor func testControlCodecRejectsReplayAndOutOfOrderRecords() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let channel = LANPairing.Channel(sendKey: key, receiveKey: key)
+        let encoder = LANMessageCodec(), decoder = LANMessageCodec()
+        func encode(_ message: LANMessage) async throws -> Data {
+            try await withCheckedThrowingContinuation { continuation in
+                encoder.encode(message, channel: channel) { continuation.resume(with: $0) }
+            }
+        }
+        func decode(_ data: Data) async throws -> LANMessage {
+            try await withCheckedThrowingContinuation { continuation in
+                decoder.decode(data, channel: channel) { continuation.resume(with: $0) }
+            }
+        }
+        let first = try await encode(.stop), second = try await encode(.failure("second"))
+        do { _ = try await decode(second); XCTFail("Out-of-order record accepted") } catch is MuseError {}
+        guard case .stop = try await decode(first) else { return XCTFail("First record lost") }
+        do { _ = try await decode(first); XCTFail("Replayed record accepted") } catch is MuseError {}
+        guard case .failure("second") = try await decode(second) else { return XCTFail("Second record lost") }
+    }
+
+    @MainActor private func controlPair(
+        receive: @escaping (Data, @escaping () -> Void) throws -> Void,
+        failure: @escaping (Error) -> Void
+    ) async throws -> (NWListener, NWConnection, LANControlConnection) {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        let listening = expectation(description: "Loopback listener")
+        let accepted = expectation(description: "Loopback accepted"), ready = expectation(description: "Loopback connected")
+        var server: LANControlConnection?
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { listening.fulfill() }
+            if case .failed(let error) = state { XCTFail("\(error)"); listening.fulfill() }
+        }
+        listener.newConnectionHandler = { connection in
+            MainActor.assumeIsolated {
+                let control = LANControlConnection(connection) { _, error in failure(error) }
+                server = control
+                control.start(ready: {}, receive: receive)
+                accepted.fulfill()
+            }
+        }
+        listener.start(queue: .main)
+        await fulfillment(of: [listening], timeout: 3)
+        guard let port = listener.port else { listener.cancel(); throw MuseError.message("Loopback listener unavailable") }
+        let client = NWConnection(to: .hostPort(host: .ipv4(.loopback), port: port), using: .tcp)
+        client.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+            if case .failed(let error) = state { XCTFail("\(error)"); ready.fulfill() }
+        }
+        client.start(queue: .main)
+        await fulfillment(of: [accepted, ready], timeout: 3)
+        guard let server else { client.cancel(); listener.cancel(); throw MuseError.message("Loopback connection unavailable") }
+        return (listener, client, server)
+    }
+
+    private func wire(_ data: Data) -> Data {
+        var size = UInt32(data.count).bigEndian
+        return withUnsafeBytes(of: &size) { Data($0) } + data
+    }
+
+    private func write(_ data: Data, to connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
+
+    @MainActor func testControlFramingHandlesFragmentsBackpressureAndLargeRecords() async throws {
+        let first = expectation(description: "First record"), second = expectation(description: "Second record")
+        let reply = expectation(description: "Framed reply")
+        let small = Data("hello".utf8), large = Data(repeating: 0x69, count: 2*1024*1024)
+        var received: [Data] = [], advance: (() -> Void)?
+        let (listener, client, server) = try await controlPair(receive: { bytes, next in
+            received.append(bytes)
+            if received.count == 1 { advance = next; first.fulfill() }
+            else { next(); second.fulfill() }
+        }, failure: { XCTFail("\($0)") })
+        defer { server.stop(); client.cancel(); listener.cancel() }
+        let packet = wire(small)
+        try await write(Data(packet.prefix(1)), to: client)
+        try await write(Data(packet.dropFirst(1).prefix(5)), to: client)
+        try await write(Data(packet.dropFirst(6)), to: client)
+        await fulfillment(of: [first], timeout: 3)
+        server.authorize()
+        let sending = Task { try await write(wire(large), to: client) }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(received, [small])
+        advance?(); advance = nil
+        try await sending.value
+        await fulfillment(of: [second], timeout: 3)
+        XCTAssertEqual(received, [small, large])
+        let expected = wire(small)
+        client.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) { bytes, _, _, error in
+            XCTAssertNil(error); XCTAssertEqual(bytes, expected); reply.fulfill()
+        }
+        try server.send(small)
+        await fulfillment(of: [reply], timeout: 3)
+    }
+
+    @MainActor func testControlRejectsInvalidLengthsBeforeReadingPayload() async throws {
+        for (authenticated, length) in [(false, 0), (false, 4097), (true, LANControlConnection.maximumRecord + 1)] {
+            let rejected = expectation(description: "Rejected length \(length)")
+            let (listener, client, server) = try await controlPair(receive: { _, _ in XCTFail("Invalid frame delivered") },
+                                                                 failure: { _ in rejected.fulfill() })
+            defer { server.stop(); client.cancel(); listener.cancel() }
+            if authenticated { server.authorize() }
+            var size = UInt32(length).bigEndian
+            try await write(withUnsafeBytes(of: &size) { Data($0) }, to: client)
+            await fulfillment(of: [rejected], timeout: 3)
+        }
+    }
+
     @MainActor func testCatalogCodecPreservesOrderingWithoutBlockingMainActor() async throws {
         let catalog = (0..<50_000).map { i in
             LANTrack(id: UUID(), title: "Track \(i)", artist: "Artist",

@@ -33,16 +33,19 @@ struct ExclusiveRenderStart {
     init(url: URL, device: MuseDevice, start: Double, volume: Double, ended: @escaping @MainActor () -> Void) throws {
         file = try AVAudioFile(forReading: url); offset = start; self.ended = ended
         var id = device.id
-        guard let unit = engine.outputNode.audioUnit,
-              AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                   &id, UInt32(MemoryLayout.size(ofValue: id))) == noErr else {
-            throw MuseError.message(L10n.text("exclusive.openFailed"))
+        try engine.outputNode.withAudioUnit { unit in
+            guard let unit,
+                  AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                       &id, UInt32(MemoryLayout.size(ofValue: id))) == noErr else {
+                throw MuseError.message(L10n.text("exclusive.openFailed"))
+            }
         }
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
+        try engine.connectNode(node, to: engine.mainMixerNode, format: file.processingFormat)
         node.volume = Float(volume)
         try schedule(start)
-        try engine.start(); node.play()
+        do { try engine.start(); try node.playAudio() }
+        catch { node.stop(); engine.stop(); throw error }
     }
 
     func pauseForSeek() {
@@ -54,7 +57,7 @@ struct ExclusiveRenderStart {
         scheduleID = UUID()
         node.stop()
         try schedule(start)
-        node.play()
+        try node.playAudio()
     }
 
     private func schedule(_ start: Double) throws {

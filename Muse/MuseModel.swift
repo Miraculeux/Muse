@@ -130,11 +130,11 @@ final class MuseModel: ObservableObject {
             self.mediaKeys?.update(self)
         }
         let center = NotificationCenter.default
-        endObserver = center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] n in
+        endObserver = center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             guard let item = n.object as? AVPlayerItem else { return }
             Task { @MainActor in self?.didEnd(item) }
         }
-        failedObserver = center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] n in
+        failedObserver = center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             guard let item = n.object as? AVPlayerItem else { return }
             let message = (n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in

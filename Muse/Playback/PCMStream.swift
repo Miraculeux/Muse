@@ -98,16 +98,18 @@ final class PCMStream {
         guard let executable = decoderURL ?? Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
         var target = AudioDeviceID(device.id)
         let output = engine.outputNode
-        guard let unit = output.audioUnit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                          &target, UInt32(MemoryLayout.size(ofValue: target)))
-        guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+        try output.withAudioUnit { unit in
+            guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                              &target, UInt32(MemoryLayout.size(ofValue: target)))
+            guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+        }
         sampleRate = output.outputFormat(forBus: 0).sampleRate
         guard (8_000...768_000).contains(sampleRate),
               let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)
         else { throw MuseError.message(L10n.text("pcm.noRate")) }
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        try engine.connectNode(node, to: engine.mainMixerNode, format: format)
         node.volume = Float(volume)
         process.executableURL = executable
         // The bounded preroll preserves decoder history before the exact output-side trim.
@@ -176,7 +178,7 @@ final class PCMStream {
                         }
                     }
                     leftover = Data(leftover.dropFirst(frames * 8))
-                    await self?.schedule(buffer, permit: permits.continuation)
+                    try await self?.schedule(buffer, permit: permits.continuation)
                     firstBlock = false
                 }
                 guard !Task.isCancelled else { return }
@@ -185,13 +187,13 @@ final class PCMStream {
                 if process.terminationStatus != 0 || !leftover.isEmpty {
                     throw MuseError.message(L10n.text("decoder.failed", "\(message.isEmpty ? L10n.text("decoder.incomplete") : message)"))
                 }
-                await self?.drained()
+                try await self?.drained()
             } catch {
                 if !Task.isCancelled { await self?.end(error.localizedDescription) }
             }
         }
     }
-    private func schedule(_ buffer: AVAudioPCMBuffer, permit: AsyncStream<Void>.Continuation) {
+    private func schedule(_ buffer: AVAudioPCMBuffer, permit: AsyncStream<Void>.Continuation) throws {
         guard active else { return }
         pending += 1
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -202,12 +204,12 @@ final class PCMStream {
                 if self.pending == 0 && self.eof { self.end(nil) }
             }
         }
-        if !node.isPlaying { node.play() }
+        if !node.isPlaying { try node.playAudio() }
     }
-    private func drained() {
+    private func drained() throws {
         eof = true
         if pending == 0 { end(nil) }
-        else if active && !node.isPlaying { node.play() }
+        else if active && !node.isPlaying { try node.playAudio() }
     }
     private func end(_ error: String?) { guard active else { return }; onEnd?(error) }
     func stop() {

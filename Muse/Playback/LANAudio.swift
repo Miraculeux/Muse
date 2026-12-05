@@ -1,7 +1,7 @@
 import AVFoundation
 import CryptoKit
 import os
-@preconcurrency import MultipeerConnectivity
+import Network
 import SwiftUI
 
 struct LANTrack: Codable, Identifiable {
@@ -27,6 +27,11 @@ final class LANMessageCodec: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Muse.LAN.messages", qos: .userInitiated)
     private let lock = NSLock()
     private var cancelled = false
+    private var sendSequence: UInt64 = 0, receiveSequence: UInt64 = 0
+    private static func prefix(_ sequence: UInt64) -> Data {
+        var sequence = sequence.bigEndian
+        return Data("Muse control v2:".utf8) + withUnsafeBytes(of: &sequence) { Data($0) }
+    }
 
     func cancel() { lock.withLock { cancelled = true } }
 
@@ -44,16 +49,27 @@ final class LANMessageCodec: @unchecked Sendable {
 
     func encode(_ message: LANMessage, channel: LANPairing.Channel?,
                 completion: @escaping @MainActor (Result<Data, Error>) -> Void) {
-        submit({
+        submit({ [self] in
             let bytes = try PropertyListEncoder().encode(message)
-            return try channel?.seal(bytes) ?? bytes
+            guard let channel else { return bytes }
+            guard sendSequence < .max else { throw MuseError.message(L10n.text("lan.format")) }
+            let sealed = try channel.seal(Self.prefix(sendSequence) + bytes)
+            sendSequence += 1
+            return sealed
         }, completion: completion)
     }
 
     func decode(_ bytes: Data, channel: LANPairing.Channel?,
                 completion: @escaping @MainActor (Result<LANMessage, Error>) -> Void) {
-        submit({
-            try PropertyListDecoder().decode(LANMessage.self, from: channel?.open(bytes) ?? bytes)
+        submit({ [self] in
+            guard let channel else { return try PropertyListDecoder().decode(LANMessage.self, from: bytes) }
+            let opened = try channel.open(bytes), prefix = Self.prefix(receiveSequence)
+            guard opened.starts(with: prefix), receiveSequence < .max else {
+                throw MuseError.message(L10n.text("lan.identityError"))
+            }
+            let message = try PropertyListDecoder().decode(LANMessage.self, from: opened.dropFirst(prefix.count))
+            receiveSequence += 1
+            return message
         }, completion: completion)
     }
 }
@@ -212,34 +228,30 @@ struct LANPCMRecovery {
 
 @MainActor
 final class LANAudio: NSObject, ObservableObject {
-    private static let service = "muse-audio"
     private static let pcmLog = Logger(subsystem: "app.muse.local-player", category: "LAN.PCM")
     private static let connectionLog = Logger(subsystem: "app.muse.local-player", category: "LAN.Connection")
-    private let identity: MCPeerID
+    private let displayName: String
     private let preferences: UserDefaults
     @Published private(set) var role: LANRole
-    private var serverOnly = Set<MCPeerID>()
     private var appliedLaunchPreference = false
     private var pairing: LANPairing?
-    private var discoveredIDs: [MCPeerID: String] = [:]
     private var pairingID: String?
     private var localNonce: Data?
     private var channel: LANPairing.Channel?
     @Published private(set) var trusted: [String: String]
     var canRememberInvitation: Bool { pairingID != nil }
-    private var session: MCSession?
+    private var session: LANControlConnection?
     private var outgoing = LANMessageCodec(), incoming = LANMessageCodec()
-    private var browser: MCNearbyServiceBrowser?
-    private var advertiser: MCNearbyServiceAdvertiser?
-    @Published private(set) var peers: [MCPeerID] = []
-    @Published private(set) var connected: MCPeerID?
-    @Published private(set) var pending: MCPeerID?
-    @Published private(set) var connecting: MCPeerID?
+    private var discovery: LANDiscovery?
+    @Published private(set) var peers: [LANPeer] = []
+    @Published private(set) var connected: LANPeer?
+    @Published private(set) var pending: LANPeer?
+    @Published private(set) var connecting: LANPeer?
     @Published private(set) var enabled = false
     @Published private(set) var remoteTracks: [LANTrack] = []
     @Published private(set) var title = ""
     @Published private(set) var error: String?
-    private var invitation: ((Bool, MCSession?) -> Void)?
+    private var invitation: ((Bool) -> Void)?
     private var files: [UUID: Song] = [:]
     private var coverFiles: [UUID: URL] = [:]
     private var missingCovers: [UUID] = []
@@ -297,7 +309,6 @@ final class LANAudio: NSObject, ObservableObject {
     }
     private var remainingGrant = 0
     private var tcpAudio: LANAudioTCP?
-    private var dsdPeers = Set<MCPeerID>()
     @Published private(set) var supportsDSD = false
     private var preparation: Task<Void, Never>?
     private var sacdAsset: SACDAsset?
@@ -334,7 +345,10 @@ final class LANAudio: NSObject, ObservableObject {
 
     func resumePCM() {
         pausedPCMPosition = nil
-        if atEnd && queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
+        if atEnd && queuedFrames == 0 { finishedTrack() }
+        else {
+            do { try startPCMIfReady() } catch { report(error) }
+        }
     }
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
@@ -369,7 +383,7 @@ final class LANAudio: NSObject, ObservableObject {
         trusted = preferences.dictionary(forKey: "lanTrustedDevices") as? [String: String] ?? [:]
         var name = displayName
         while name.utf8.count > 63 { name.removeLast() }
-        identity = MCPeerID(displayName: name.isEmpty ? "Muse" : name)
+        self.displayName = name.isEmpty ? "Muse" : name
         super.init()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restartAfterWake),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
@@ -397,22 +411,28 @@ final class LANAudio: NSObject, ObservableObject {
         } catch { self.error = error.localizedDescription; return }
         guard let pairing else { return }
         self.model = model
-        session = makeSession()
-        enabled = true; error = nil
-        if role.shares {
-            let advertiser = MCNearbyServiceAdvertiser(peer: identity, discoveryInfo: ["protocol": "1", "dsd": "1", "pair": pairing.id, "role": role.rawValue], serviceType: Self.service)
-            self.advertiser = advertiser; advertiser.delegate = self; advertiser.startAdvertisingPeer()
-        }
-        if role.browses {
-            let browser = MCNearbyServiceBrowser(peer: identity, serviceType: Self.service)
-            self.browser = browser; browser.delegate = self; browser.startBrowsingForPeers()
+        let discovery = LANDiscovery(hello: LANHello(version: 2, id: pairing.id, name: displayName, role: role.rawValue),
+            peers: { [weak self] discovery, peers in
+                guard let self, self.discovery === discovery else { return }
+                self.peers = peers; self.autoConnect()
+            }, invitation: { [weak self] discovery, connection in
+                guard let self, self.discovery === discovery else { connection.cancel(); return }
+                self.acceptConnection(connection)
+            }, failure: { [weak self] discovery, error in
+                guard let self, self.discovery === discovery else { return }
+                self.disable(); self.error = error.localizedDescription
+            })
+        self.discovery = discovery; enabled = true; error = nil
+        do { try discovery.start() }
+        catch {
+            disable(); self.error = error.localizedDescription
         }
     }
     func disable() {
         accept(false)
-        advertiser?.stopAdvertisingPeer(); browser?.stopBrowsingForPeers()
-        advertiser = nil; browser = nil; session?.disconnect(); session = nil
-        clearPeer(); peers = []; dsdPeers = []; serverOnly = []; discoveredIDs = [:]; enabled = false
+        discovery?.stop(); discovery = nil
+        session?.stop(); session = nil
+        clearPeer(); peers = []; enabled = false
     }
 
     @objc func restartAfterWake() {
@@ -422,36 +442,41 @@ final class LANAudio: NSObject, ObservableObject {
         start(model)
     }
 
-    private func makeSession() -> MCSession {
-        let fresh = MCSession(peer: identity, securityIdentity: nil, encryptionPreference: .required)
-        fresh.delegate = self
-        return fresh
-    }
-
     private func replaceDisconnectedSession() {
-        session?.disconnect()
+        session?.stop(); session = nil
         clearPeer()
-        session = makeSession()
     }
-    func invite(_ peer: MCPeerID) {
-        guard let session, let browser, connected == nil, connecting == nil, pending == nil else { return }
+    func invite(_ peer: LANPeer) {
+        guard enabled, role.browses, session == nil, let pairing, peer.id != pairing.id else { return }
         connecting = peer; error = nil
-        supportsDSD = dsdPeers.contains(peer)
-        pairingID = discoveredIDs[peer]
-        var context = supportsDSD ? Data([1,1]) : Data([1])
-        if pairingID != nil, let pairing { context = Data([2]) + pairing.key.publicKey.rawRepresentation }
-        browser.invitePeer(peer, to: session, withContext: context, timeout: 20)
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(21))
-            if let self, self.session === session && self.connecting == peer, let model = self.model {
-                self.disable(); self.start(model); self.error = L10n.text("lan.timeout")
-            }
-        }
+        supportsDSD = true; pairingID = peer.id
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        let transport = makeConnection(NWConnection(to: peer.endpoint, using: parameters))
+        session = transport
+        var receivedHello = false
+        transport.start(ready: { [weak self, weak transport] in
+            guard let self, let transport, self.session === transport else { return }
+            try self.sendHello(transport)
+        }, receive: { [weak self, weak transport] data, next in
+            guard let self, let transport, self.session === transport else { return }
+            if !receivedHello {
+                let hello = try PropertyListDecoder().decode(LANHello.self, from: data)
+                let remote = try hello.peer(at: transport.endpoint)
+                guard remote.id == peer.id, remote.role.shares else { throw MuseError.message(L10n.text("lan.identityError")) }
+                receivedHello = true
+                try self.startHandshake(transport)
+                next()
+            } else { try self.receiveControl(data, peer: peer, session: transport, next: next) }
+        })
     }
     func accept(_ yes: Bool) {
+        guard let invitation else { return }
+        self.invitation = nil
         if yes { connecting = pending }
         else { pairingID = nil }
-        invitation?(yes, yes ? session : nil); invitation = nil; pending = nil
+        pending = nil
+        invitation(yes)
     }
     private func clearPeer() {
         outgoing.cancel(); incoming.cancel()
@@ -459,6 +484,7 @@ final class LANAudio: NSObject, ObservableObject {
         if managed { audioFailed(L10n.text("lan.disconnected")) }
         catalogTask?.cancel(); publishingTask?.cancel(); missingCovers = []; requestedCover = nil; coverFiles = [:]
         pairingID = nil; localNonce = nil; channel = nil
+        pending = nil; invitation = nil
         connected = nil; connecting = nil; supportsDSD = false; remoteTracks = []; files = [:]; resetAudio()
         endSendingActivity()
     }
@@ -477,26 +503,26 @@ final class LANAudio: NSObject, ObservableObject {
         guard let id = pairing?.id, enabled, connected == nil, connecting == nil, pending == nil else { return }
         // Only one side initiates, including when both see Bonjour updates simultaneously.
         if let peer = peers.first(where: { peer in
-            guard let other = discoveredIDs[peer] else { return false }
-            return trusted[other] != nil && (role == .client || serverOnly.contains(peer) || id < other)
+            trusted[peer.id] != nil && (role == .client || peer.role == .server || id < peer.id)
         }) { invite(peer) }
     }
 
-    private func authorize(_ peer: MCPeerID) {
+    private func authorize(_ peer: LANPeer) {
         if let id = pairingID {
             trusted[id] = peer.displayName; preferences.set(trusted, forKey: "lanTrustedDevices")
         }
+        session?.authorize()
         connecting = nil; connected = peer; error = nil; shareLibrary()
     }
 
-    private func handshake(_ data: Data, peer: MCPeerID, session: MCSession) throws {
+    private func handshake(_ data: Data, peer: LANPeer, session: LANControlConnection) throws {
         guard let pairing, let pairingID, let localNonce, connecting == peer else {
             throw MuseError.message(L10n.text("lan.identityError"))
         }
         if channel == nil, data.count == 33, data.first == 1 {
             let keys = try pairing.channel(peerID: pairingID, localNonce: localNonce, remoteNonce: Data(data.dropFirst()))
             channel = keys
-            try session.send(Data([2]) + keys.seal(Data("Muse paired".utf8)), toPeers: [peer], with: .reliable)
+            try session.send(Data([2]) + keys.seal(Data("Muse paired".utf8)))
         } else if let channel, data.first == 2, data.count < 128,
                   try channel.open(Data(data.dropFirst())) == Data("Muse paired".utf8) {
             authorize(peer)
@@ -674,7 +700,7 @@ final class LANAudio: NSObject, ObservableObject {
         outgoing.encode(message, channel: channel) { [weak self] result in
             guard let self, self.session === session, self.connected == connected else { return }
             do {
-                try session.send(try result.get(), toPeers: [connected], with: .reliable)
+                try session.send(try result.get())
                 guard self.audioGeneration == generation else { return }
                 if case .samples(_, let frames, let payload) = message {
                     self.pcmTotalFrames += Int64(frames); self.audioPayloadBytes += Int64(payload.count)
@@ -682,7 +708,7 @@ final class LANAudio: NSObject, ObservableObject {
                 if case .flac(_, let batch) = message {
                     self.pcmTotalFrames += Int64(batch.frames); self.audioPayloadBytes += Int64(batch.bytes.count); self.audioPacketCount += 1
                 }
-            } catch { self.audioFailed(error.localizedDescription) }
+            } catch { self.connectionFailed(session, error: error) }
         }
     }
     private func audioFailed(_ text: String) {
@@ -839,14 +865,16 @@ final class LANAudio: NSObject, ObservableObject {
                     }
                     let e = AVAudioEngine(), p = AVAudioPlayerNode()
                     if let device = target?.device ?? model?.effectiveDevice {
-                        guard let unit = e.outputNode.audioUnit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
                         var deviceID = device.id
-                        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                                          &deviceID, UInt32(MemoryLayout.size(ofValue: deviceID)))
-                        guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+                        try e.outputNode.withAudioUnit { unit in
+                            guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
+                            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                                              &deviceID, UInt32(MemoryLayout.size(ofValue: deviceID)))
+                            guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+                        }
                     }
                     p.volume = Float(model?.volume ?? 1)
-                    e.attach(p); e.connect(p, to: e.mainMixerNode, format: f); try e.start()
+                    e.attach(p); try e.connectNode(p, to: e.mainMixerNode, format: f); try e.start()
                     engine = e; player = p; format = f; streamID = id; title = name; error = nil
                     conversionTarget = nil
                     flacDecoder = decoder
@@ -1012,7 +1040,7 @@ final class LANAudio: NSObject, ObservableObject {
             }
             atEnd = true
             if !holdingPCM {
-                if queuedFrames == 0 { finishedTrack() } else { startPCMIfReady() }
+                if queuedFrames == 0 { finishedTrack() } else { try startPCMIfReady() }
             }
         case .stop:
             if managed && !legacyRequest { audioFailed(L10n.text("status.paused")) } else { resetAudio() }
@@ -1057,7 +1085,7 @@ final class LANAudio: NSObject, ObservableObject {
             }
         }
         pcmTotalFrames += Int64(n)
-        startPCMIfReady()
+        try startPCMIfReady()
         requestAudio(id, window: window, buffered: queuedFrames)
     }
 
@@ -1087,11 +1115,11 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
 
-    private func startPCMIfReady() {
+    private func startPCMIfReady() throws {
         guard !holdingPCM, let player, !player.isPlaying, let format else { return }
         let recovering = recovery.waiting
         guard recovery.ready(frames: queuedFrames, rate: format.sampleRate, atEnd: atEnd) else { return }
-        player.play()
+        try player.playAudio()
         if recovering, let underrunAt, let streamID {
             let elapsed = ProcessInfo.processInfo.systemUptime - underrunAt
             Self.pcmLog.notice("resumed stream=\(streamID.uuidString, privacy: .public) count=\(self.recovery.underruns) elapsedMs=\(Int(elapsed*1000)) queuedMs=\(Int(Double(self.queuedFrames)*1000/format.sampleRate)) maxGapMs=\(Int(self.maxPacketGap*1000)) maxHandlingMs=\(Int(self.maxHandlingDelay*1000)) outstanding=\(self.outstanding) eof=\(self.atEnd)")
@@ -1122,83 +1150,83 @@ final class LANAudio: NSObject, ObservableObject {
     }
 }
 
-extension LANAudio: MCNearbyServiceBrowserDelegate, MCNearbyServiceAdvertiserDelegate, MCSessionDelegate {
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, foundPeer peer: MCPeerID, withDiscoveryInfo info: [String: String]?) {
-        DispatchQueue.main.async {
-            guard self.browser === browser else { return }
-            if let id = info?["pair"], Data(base64Encoded: id)?.count == 32 { self.discoveredIDs[peer] = id }
-            if info?["role"] == LANRole.server.rawValue { self.serverOnly.insert(peer) } else { self.serverOnly.remove(peer) }
-            if self.browser === browser && info?["dsd"] == "1" { self.dsdPeers.insert(peer) }
-            if self.browser === browser, info?["protocol"] == "1", peer != self.identity, !self.peers.contains(peer) { self.peers.append(peer) }
+extension LANAudio {
+    private func connectionFailed(_ transport: LANControlConnection, error: Error) {
+        guard session === transport else { return }
+        replaceDisconnectedSession()
+        self.error = error.localizedDescription
+        let discovery = self.discovery
+        Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.discovery === discovery else { return }
             self.autoConnect()
         }
     }
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, lostPeer peer: MCPeerID) {
-        DispatchQueue.main.async { if self.browser === browser { self.peers.removeAll { $0 == peer }; self.dsdPeers.remove(peer); self.discoveredIDs.removeValue(forKey: peer) } }
-    }
-    nonisolated func browser(_ browser: MCNearbyServiceBrowser, didNotStartBrowsingForPeers error: Error) {
-        DispatchQueue.main.async { if self.browser === browser { self.disable(); self.error = error.localizedDescription } }
-    }
-    nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
-        DispatchQueue.main.async { if self.advertiser === advertiser { self.disable(); self.error = error.localizedDescription } }
-    }
-    nonisolated func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peer: MCPeerID,
-                                withContext context: Data?, invitationHandler: @escaping (Bool, MCSession?) -> Void) {
-        DispatchQueue.main.async {
-            let key = context.flatMap { $0.count == 33 && $0.first == 2 ? Data($0.dropFirst()).base64EncodedString() : nil }
-            guard self.advertiser === advertiser, key != nil || context == Data([1]) || context == Data([1,1]) else {
-                invitationHandler(false, nil); return
-            }
-            if let connected = self.connected, let session = self.session, !session.connectedPeers.contains(connected) {
-                Self.connectionLog.notice("Discarding disconnected session before handling invitation")
-                self.replaceDisconnectedSession()
-            }
-            guard self.connected == nil, self.connecting == nil,
-                  self.pending == nil else { invitationHandler(false, nil); return }
-            self.supportsDSD = key != nil || context == Data([1,1]); self.pairingID = key
-            self.pending = peer; self.invitation = invitationHandler
-            if let key, self.trusted[key] != nil { self.accept(true) }
+
+    private func makeConnection(_ connection: NWConnection) -> LANControlConnection {
+        LANControlConnection(connection) { [weak self] transport, error in
+            self?.connectionFailed(transport, error: error)
         }
     }
-    nonisolated func session(_ session: MCSession, peer: MCPeerID, didChange state: MCSessionState) {
-        DispatchQueue.main.async {
-            guard self.session === session else { return }
-            if state == .connected {
-                guard self.connecting == peer else { return }
-                if self.pairingID != nil {
-                    let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-                    self.localNonce = nonce
-                    do { try session.send(Data([1]) + nonce, toPeers: [peer], with: .reliable) }
-                    catch { self.disable(); self.error = error.localizedDescription }
-                } else { self.authorize(peer) }
-            } else if state == .notConnected && (self.connected == peer || self.connecting == peer) {
-                self.replaceDisconnectedSession(); self.error = L10n.text("lan.disconnected")
-                let retrySession = self.session
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    if self.session === retrySession { self.autoConnect() }
-                }
-            }
-        }
+
+    private func sendHello(_ transport: LANControlConnection) throws {
+        guard let pairing else { throw MuseError.message(L10n.text("lan.identityError")) }
+        try transport.send(PropertyListEncoder().encode(LANHello(version: 2, id: pairing.id, name: displayName, role: role.rawValue)))
     }
-    nonisolated func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
-        let arrival = ProcessInfo.processInfo.systemUptime
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.session === session else { return }
-            if self.connected == nil, self.connecting == peer, self.pairingID != nil {
-                do { try self.handshake(data, peer: peer, session: session) }
-                catch { self.disable(); self.error = L10n.text("lan.identityError") }
+
+    private func startHandshake(_ transport: LANControlConnection) throws {
+        let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        localNonce = nonce
+        try transport.send(Data([1]) + nonce)
+    }
+
+    private func acceptConnection(_ connection: NWConnection) {
+        guard enabled, role.shares, session == nil else { connection.cancel(); return }
+        let transport = makeConnection(connection)
+        session = transport
+        var peer: LANPeer?
+        transport.start(ready: {}, receive: { [weak self, weak transport] data, next in
+            guard let self, let transport, self.session === transport else { return }
+            if let peer {
+                try self.receiveControl(data, peer: peer, session: transport, next: next)
                 return
             }
-            guard self.connected == peer else { return }
-            self.incoming.decode(data, channel: self.channel) { [weak self] result in
-                guard let self, self.session === session, self.connected == peer else { return }
-                do { try self.receive(result.get(), arrivedAt: arrival) }
-                catch { self.report(error) }
+            let hello = try PropertyListDecoder().decode(LANHello.self, from: data)
+            let candidate = try hello.peer(at: transport.endpoint)
+            guard candidate.id != self.pairing?.id else { throw MuseError.message(L10n.text("lan.identityError")) }
+            peer = candidate
+            self.pairingID = candidate.id; self.supportsDSD = true
+            self.pending = candidate
+            self.invitation = { [weak self, weak transport] accepted in
+                guard let self, let transport, self.session === transport else { return }
+                guard accepted else { self.replaceDisconnectedSession(); return }
+                do {
+                    try self.sendHello(transport)
+                    try self.startHandshake(transport)
+                    next()
+                } catch { self.connectionFailed(transport, error: error) }
+            }
+            if self.trusted[candidate.id] != nil { self.accept(true) }
+        })
+    }
+
+    private func receiveControl(_ data: Data, peer: LANPeer, session: LANControlConnection,
+                                next: @escaping () -> Void) throws {
+        if connected == nil, connecting == peer, pairingID != nil {
+            try handshake(data, peer: peer, session: session)
+            next()
+            return
+        }
+        guard connected == peer, channel != nil else { throw MuseError.message(L10n.text("lan.identityError")) }
+        let arrival = ProcessInfo.processInfo.systemUptime
+        incoming.decode(data, channel: channel) { [weak self] result in
+            guard let self, self.session === session, self.connected == peer else { return }
+            switch result {
+            case .success(let message):
+                do { try self.receive(message, arrivedAt: arrival) } catch { self.report(error) }
+                next()
+            case .failure(let error): self.connectionFailed(session, error: error)
             }
         }
     }
-    nonisolated func session(_ session: MCSession, didReceive stream: InputStream, withName name: String, fromPeer peer: MCPeerID) { stream.close() }
-    nonisolated func session(_ session: MCSession, didStartReceivingResourceWithName name: String, fromPeer peer: MCPeerID, with progress: Progress) { progress.cancel() }
-    nonisolated func session(_ session: MCSession, didFinishReceivingResourceWithName name: String, fromPeer peer: MCPeerID, at url: URL?, withError error: Error?) {}
 }
