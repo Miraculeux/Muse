@@ -128,7 +128,7 @@ final class DoPTests: XCTestCase {
         payload.replaceSubrange(Int(start)*4..<Int(start)*4+4, with: [1,2,3,4])
         payload.replaceSubrange(payload.count-4..<payload.count, with: [5,6,7,8])
         try withFile(dff(payload: payload)) { url in
-            let cache = LocalDSDReadAhead(source: try DSDSource(url: url), from: start)
+            let cache = LocalAudioReadAhead(source: try DSDSource(url: url), from: start, origin: origin, layout: le24)
             defer { cache.stop() }
             func waitForWindow() {
                 let end = Date().addingTimeInterval(5)
@@ -171,7 +171,36 @@ final class DoPTests: XCTestCase {
             let high32 = DoPLayout(bytes: 4, high: true, bigEndian: false)
             XCTAssertEqual(try source.packet(frame: 1, origin: 1, limit: 1, layout: high32),
                            Data([0,255,255,127,0,0,0,128]))
+            let cache = LocalAudioReadAhead(source: source, from: 1, origin: 1, layout: le24)
+            defer { cache.stop() }
+            let deadline = Date().addingTimeInterval(2)
+            while cache.buffered < 2 && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+            XCTAssertEqual(cache.buffered, 2)
+            XCTAssertEqual(try cache.packet(frame: 1, origin: 1, limit: 8, layout: le24), Data(expected.dropFirst(6)))
         }
+    }
+
+    func testSlowIntegerReadDoesNotBlockConsumptionOrStop() throws {
+        final class SlowSource: IntegerStreamSource {
+            let carrier = 44100.0
+            let frames: UInt64 = 2
+            var duration: Double { Double(frames)/carrier }
+            let reading = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            func seekFrame(_ seconds: Double) throws -> UInt64 { 0 }
+            func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data {
+                if frame == 1 { reading.signal(); release.wait() }
+                return Data(repeating: UInt8(frame + 1), count: layout.bytes * 2)
+            }
+        }
+        let source = SlowSource()
+        let cache = LocalAudioReadAhead(source: source, from: 0, origin: 0, layout: le24)
+        defer { source.release.signal(); cache.stop() }
+        XCTAssertEqual(source.reading.wait(timeout: .now() + 2), .success)
+        let start = ContinuousClock.now
+        XCTAssertEqual(try cache.packet(frame: 0, origin: 0, limit: 2, layout: le24), Data(repeating: 1, count: 6))
+        XCTAssertTrue(try cache.packet(frame: 1, origin: 0, limit: 2, layout: le24).isEmpty)
+        cache.stop()
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(100))
     }
 
     func testDSFBlockBoundaryBitOrderAndTail() throws {
@@ -220,21 +249,96 @@ final class DoPTests: XCTestCase {
         }
         f.mFormatFlags = flags; f.mChannelsPerFrame = 1; XCTAssertNil(HAL.layout(f))
     }
-    func testSessionLifecycleAtEOFWithoutHAL() throws {
+    @MainActor func testSessionLifecycleAtEOFWithoutHAL() async throws {
         let device = MuseDevice(id:0,uid:"synthetic",name:"test",detail:"",rates:[176400])
-        try withFile(dff()) { url in
-            XCTAssertThrowsError(try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:0,start:0))
-            let session = try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:100)
-            try session.start() // clamped to EOF: must not enumerate or touch any device
-            XCTAssertTrue(session.finished); XCTAssertNil(session.failure)
-            XCTAssertEqual(session.position,2/176400.0)
-            session.stop(); session.stop()
-            XCTAssertThrowsError(try session.start())
-            let resumed = try ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:1/176400.0)
-            XCTAssertEqual(resumed.position,1/176400.0)
-            resumed.stop()
-            XCTAssertThrowsError(try resumed.start())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dff")
+        try dff().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            _ = try await ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:0,start:0)
+            XCTFail("Unconfirmed DoP must be rejected")
+        } catch is DoPError {}
+        let session = try await ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:100)
+        try await session.start() // clamped to EOF: must not enumerate or touch any device
+        XCTAssertTrue(session.finished); XCTAssertNil(session.failure)
+        XCTAssertEqual(session.position,2/176400.0)
+        session.stop(); session.stop()
+        do { try await session.start(); XCTFail("Stopped sessions cannot restart") }
+        catch is CancellationError {}
+        let resumed = try await ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:1/176400.0)
+        XCTAssertEqual(resumed.position,1/176400.0)
+        resumed.stop()
+        do { try await resumed.start(); XCTFail("Stopping before start must prevent device access") }
+        catch is CancellationError {}
+        await ExclusiveAudioControl.drain()
+    }
+
+    @MainActor func testQueuedStartStopAndDeinitDoNotBlockMainActor() async throws {
+        let device = MuseDevice(id:0,uid:"synthetic",name:"test",detail:"",rates:[176400])
+        let source = try NetworkDSDSource(rate: 2822400, frames: 1)
+        let session = try ExclusiveIntegerSession(networkDSD: source, device: device, confirmedMultiplier: 64)
+        var abandoned: ExclusiveIntegerSession? = try ExclusiveIntegerSession(networkDSD: source, device: device, confirmedMultiplier: 64)
+        let wasReleased = { [weak abandoned] in abandoned == nil }
+        let gate = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "Previous DAC restoration is pending")
+        ExclusiveAudioControl.queue.async {
+            entered.fulfill()
+            XCTAssertEqual(gate.wait(timeout: .now() + 3), .success)
         }
+        defer { gate.signal() }
+        await fulfillment(of: [entered], timeout: 1)
+        let pending = Task { try await session.start() }
+        let tick = Date()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertLessThan(Date().timeIntervalSince(tick), 0.2)
+        pending.cancel()
+        let stopping = Date()
+        session.stop()
+        abandoned = nil
+        XCTAssertTrue(wasReleased())
+        XCTAssertLessThan(Date().timeIntervalSince(stopping), 0.1)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dff")
+        try dff().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let replacement = try await ExclusiveIntegerSession(url:url,device:device,confirmedMultiplier:64,start:100)
+        var started = false, drained = false
+        let next = Task { try await replacement.start(); started = true }
+        let cleanup = Task { await ExclusiveAudioControl.drain(); drained = true }
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(started)
+        XCTAssertFalse(drained)
+        gate.signal()
+        do { try await pending.value; XCTFail("Cancelled startup must not reach HAL") }
+        catch is CancellationError {}
+        try await next.value
+        await cleanup.value
+        XCTAssertTrue(started); XCTAssertTrue(drained)
+        XCTAssertNil(session.failure)
+        replacement.stop()
+        await ExclusiveAudioControl.drain()
+    }
+
+    @MainActor func testSlowSourcePreparationIsCancellableAndOffMain() async throws {
+        let entered = expectation(description: "Opening source off main")
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let pending = Task {
+            try await ExclusiveAudioControl.prepare {
+                XCTAssertFalse(Thread.isMainThread)
+                entered.fulfill()
+                XCTAssertEqual(gate.wait(timeout: .now() + 3), .success)
+                return 42
+            }
+        }
+        await fulfillment(of: [entered], timeout: 1)
+        let tick = Date()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertLessThan(Date().timeIntervalSince(tick), 0.2)
+        pending.cancel()
+        gate.signal()
+        do { _ = try await pending.value; XCTFail("A cancelled source must not be published") }
+        catch is CancellationError {}
     }
     private func render(_ ring: DoPBuffer, frames: Int) -> Data {
         var d = Data(repeating:0xef,count:6*frames)

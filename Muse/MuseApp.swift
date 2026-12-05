@@ -1,7 +1,18 @@
 import AppKit
 import SwiftUI
 
-private final class MuseAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor private final class MuseAppDelegate: NSObject, NSApplicationDelegate {
+    var shutdown: (() async -> Void)?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let shutdown else { return .terminateNow }
+        Task {
+            await shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let url = Bundle.main.url(forResource: "Muse", withExtension: "icns"),
               let icon = NSImage(contentsOf: url), icon.isValid else {
@@ -26,13 +37,15 @@ struct MuseApp: App {
                 .environment(\.locale, locale)
                 .onAppear {
                     if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                        appDelegate.shutdown = {
+                            model.shutdown()
+                            lan.disable()
+                            await ExclusiveAudioControl.drain()
+                        }
                         raatMonitor.refresh()
                         lan.startOnLaunch(model)
                         model.connectMediaKeys()
                     }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    model.shutdown()
                 }
         }
         .defaultSize(width: 1180, height: 760)

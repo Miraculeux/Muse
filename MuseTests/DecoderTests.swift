@@ -2,6 +2,121 @@ import XCTest
 @testable import Muse
 
 final class DecoderTests: XCTestCase {
+    func testDeepDSD512SeeksHaveBoundedLatencyAndInputIO() throws {
+        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
+        let rate = 44100 * 512, blocks = (rate * 120 + 32767) / 32768
+        var header = Data()
+        func le<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { header.append(contentsOf: $0) } }
+        header.append(Data("DSD ".utf8)); le(UInt64(28)); le(UInt64(92 + blocks * 8192)); le(UInt64(0))
+        header.append(Data("fmt ".utf8)); le(UInt64(52))
+        for n: UInt32 in [1, 0, 2, 2, UInt32(rate), 1] { le(n) }
+        le(UInt64(blocks * 32768)); le(UInt32(4096)); le(UInt32(0))
+        header.append(Data("data".utf8)); le(UInt64(12 + blocks * 8192))
+        func be<T: FixedWidthInteger>(_ number: T) -> Data {
+            withUnsafeBytes(of: number.bigEndian) { Data($0) }
+        }
+        func chunk(_ tag: String, _ value: Data) -> Data {
+            Data(tag.utf8) + be(UInt64(value.count)) + value + Data(repeating: 0, count: value.count % 2)
+        }
+        let properties = chunk("PROP", Data("SND ".utf8) + chunk("FS  ", be(UInt32(rate)))
+                               + chunk("CHNL", be(UInt16(2)) + Data("SLFTSRGT".utf8))
+                               + chunk("CMPR", Data("DSD ".utf8) + Data([0])))
+        let body = Data("DSD ".utf8) + chunk("FVER", be(UInt32(0x01050000))) + properties
+            + Data("DSD ".utf8) + be(UInt64(blocks * 8192))
+        let dff = Data("FRM8".utf8) + be(UInt64(body.count + blocks * 8192)) + body
+        for (ext, header) in [("dsf", header), ("dff", dff)] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).\(ext)")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try header.write(to: url)
+            let file = try FileHandle(forWritingTo: url)
+            try file.truncate(atOffset: UInt64(header.count + blocks * 8192))
+            try file.close()
+            let log = url.appendingPathExtension("log")
+            defer { try? FileManager.default.removeItem(at: log) }
+            for offset in [0.0, 60.0, 110.0] {
+                try Data().write(to: log)
+                let diagnostic = try FileHandle(forWritingTo: log)
+                defer { try? diagnostic.close() }
+                let process = Process(), pipe = Pipe()
+                var args = PCMHead.arguments(url, rate: 88200, start: offset)
+                args[try XCTUnwrap(args.firstIndex(of: "-loglevel")) + 1] = "debug"
+                args.removeLast(); args += ["-t", "0.05", "pipe:1"]
+                process.executableURL = decoder; process.arguments = args
+                process.standardOutput = pipe; process.standardError = diagnostic
+                let start = ContinuousClock.now
+                try process.run()
+                let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                let elapsed = start.duration(to: .now)
+                let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+                let stats = try XCTUnwrap(lines.last { $0.contains(" bytes read,") }).components(separatedBy: "Statistics: ")
+                let bytes = try XCTUnwrap(Int(try XCTUnwrap(stats.last?.split(separator: " ").first)))
+                print("\(ext) DSD512 seek to \(offset)s: \(elapsed), \(bytes) input bytes")
+                XCTAssertEqual(process.terminationStatus, 0)
+                XCTAssertEqual(output.count, 4410 * 8)
+                XCTAssertLessThan(elapsed, .seconds(2))
+                XCTAssertLessThan(bytes, 16 * 1024 * 1024, "Seeking must not scan the preceding audio")
+            }
+        }
+    }
+
+    func testPrerolledDSDSeekMatchesLinearDecode() throws {
+        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sampleRate = 44100 * 64, blocks = 520
+        var payload = Data(count: blocks * 8192)
+        var random: UInt64 = 123
+        for i in payload.indices {
+            random = random &* 6364136223846793005 &+ 1
+            payload[i] = UInt8(truncatingIfNeeded: random >> 32)
+        }
+        func number<T: FixedWidthInteger>(_ n: T, little: Bool = false) -> Data {
+            var value = little ? n.littleEndian : n.bigEndian
+            return withUnsafeBytes(of: &value) { Data($0) }
+        }
+        var dsf = Data("DSD ".utf8) + number(UInt64(28), little: true)
+        dsf += number(UInt64(92 + payload.count), little: true) + number(UInt64(0))
+        dsf += Data("fmt ".utf8) + number(UInt64(52), little: true)
+        for n: UInt32 in [1, 0, 2, 2, UInt32(sampleRate), 8] { dsf += number(n, little: true) }
+        dsf += number(UInt64(blocks * 32768), little: true) + number(UInt32(4096), little: true) + number(UInt32(0))
+        dsf += Data("data".utf8) + number(UInt64(payload.count + 12), little: true) + payload
+        func chunk(_ id: String, _ data: Data) -> Data {
+            Data(id.utf8) + number(UInt64(data.count)) + data + Data(repeating: 0, count: data.count % 2)
+        }
+        let props = chunk("PROP", Data("SND ".utf8) + chunk("FS  ", number(UInt32(sampleRate)))
+                          + chunk("CHNL", number(UInt16(2)) + Data("SLFTSRGT".utf8))
+                          + chunk("CMPR", Data("DSD ".utf8) + Data([0])))
+        let dff = chunk("FRM8", Data("DSD ".utf8) + chunk("FVER", number(UInt32(0x01050000))) + props + chunk("DSD ", payload))
+        for (ext, data) in [("dsf", dsf), ("dff", dff)] {
+            let url = directory.appendingPathComponent("seek.\(ext)")
+            try data.write(to: url)
+            for rate in [44100, 48000, 88200, 96000, 176400, 192000] {
+                for start in [0.125, 2.375123, 3.999999, 5.125] {
+                    func decode(fast: Bool) throws -> Data {
+                        var args = fast ? PCMHead.arguments(url, rate: rate, start: start) :
+                            ["-nostdin", "-loglevel", "error", "-i", url.path, "-ss", "\(start)",
+                             "-af", "aformat=sample_fmts=flt:sample_rates=\(rate):channel_layouts=stereo",
+                             "-ac", "2", "-ar", "\(rate)", "-f", "f32le", "pipe:1"]
+                        args.removeLast()
+                        args += ["-t", "0.1", "pipe:1"]
+                        let p = Process(), pipe = Pipe()
+                        p.executableURL = decoder; p.arguments = args; p.standardOutput = pipe
+                        try p.run()
+                        let result = pipe.fileHandleForReading.readDataToEndOfFile()
+                        p.waitUntilExit()
+                        XCTAssertEqual(p.terminationStatus, 0)
+                        return result
+                    }
+                    let expected = try decode(fast: false), actual = try decode(fast: true)
+                    XCTAssertFalse(expected.isEmpty)
+                    XCTAssertEqual(actual, expected, "\(ext), \(rate) Hz, seek \(start)")
+                }
+            }
+        }
+    }
+
     @MainActor
     func testLocalPCMStartsBeforeNextDecoderBlockOrEOF() async throws {
         guard let device = AudioOutputs.list().first(where: { $0.uid == AudioOutputs.defaultUID() }) else {

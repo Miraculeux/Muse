@@ -9,6 +9,7 @@ struct PCMHead {
     let data: Data
     let modified: Date
     let size: Int
+    var asset: SACDAsset?
 
     func matches(_ source: URL, rate outputRate: Int) -> Bool {
         guard source == url, outputRate == rate,
@@ -17,18 +18,24 @@ struct PCMHead {
     }
 
     static func arguments(_ url: URL, rate: Int, start: Double = 0, skipFrames: Int = 0, headOnly: Bool = false) -> [String] {
-        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", url.path,
-                    "-map", "0:a:0", "-vn"]
-        if start > 0 { args += ["-ss", String(start)] }
+        // Keep a full second of decoder/resampler history, aligned to whole seconds
+        // so the output sample grid is unchanged at every supported integer rate.
+        let inputStart = max(0, floor(start) - 1)
+        var args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"]
+        if inputStart > 0 { args += ["-ss", String(inputStart), "-noaccurate_seek"] }
+        args += ["-i", url.path, "-map", "0:a:0", "-vn"]
+        // FFmpeg parses microseconds; subtraction noise must not truncate one away.
+        if start > 0 { args += ["-ss", String(format: "%.6f", start - inputStart)] }
         // Trim after resampling. The cached head and the live tail meet at an exact output frame.
-        let format = "aformat=sample_fmts=flt:sample_rates=\(rate):channel_layouts=stereo"
+        let format = (inputStart > 0 ? "atrim=start=0," : "") +
+            "aformat=sample_fmts=flt:sample_rates=\(rate):channel_layouts=stereo"
         args += ["-af", skipFrames == 0 ? format : "\(format),atrim=start_sample=\(skipFrames)"]
         if headOnly { args += ["-t", String(seconds)] }
         return args + ["-ac", "2", "-ar", String(rate), "-f", "f32le", "pipe:1"]
     }
 
     // Called on the lookahead worker. Never open an audio output for speculative decoding.
-    static func decode(_ url: URL, rate: Int, executable: URL) async throws -> Self {
+    static func decode(_ url: URL, rate: Int, executable: URL, asset: SACDAsset? = nil) async throws -> Self {
         let v = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         guard let modified = v.contentModificationDate, let size = v.fileSize, (8000...768000).contains(rate)
         else { throw MuseError.message(L10n.text("pcm.noRate")) }
@@ -56,7 +63,7 @@ struct PCMHead {
             try Task.checkCancellation()
             guard process.terminationStatus == 0, !data.isEmpty, data.count.isMultiple(of: 8)
             else { throw MuseError.message(L10n.text("decoder.incomplete")) }
-            return Self(url: url, rate: rate, data: data, modified: modified, size: size)
+            return Self(url: url, rate: rate, data: data, modified: modified, size: size, asset: asset)
         } onCancel: { if process.isRunning { process.terminate() } }
     }
 }
@@ -103,7 +110,7 @@ final class PCMStream {
         engine.connect(node, to: engine.mainMixerNode, format: format)
         node.volume = Float(volume)
         process.executableURL = executable
-        // Output-side seek remains sample-accurate on inputs without a seek index.
+        // The bounded preroll preserves decoder history before the exact output-side trim.
         let rate = Int(sampleRate.rounded())
         let prefix = start == 0 && head?.matches(url, rate: rate) == true ? head?.data : nil
         process.arguments = PCMHead.arguments(url, rate: rate, start: start, skipFrames: (prefix?.count ?? 0) / 8)

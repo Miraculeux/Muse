@@ -2,6 +2,35 @@ import XCTest
 @testable import Muse
 
 final class SACDTests: XCTestCase {
+    func testCacheEvictsOldestFilesAndProtectsAllAssetOwners() async throws {
+        let dir = try directory(), manager = SACDCache()
+        let files = ["old", "recent", "active"].map { dir.appendingPathComponent($0 + ".dsf") }
+        for (i, file) in files.enumerated() {
+            try Data(repeating: 0, count: 100).write(to: file)
+            var file = file, values = URLResourceValues()
+            values.contentAccessDate = Date(timeIntervalSince1970: Double(i))
+            try file.setResourceValues(values)
+        }
+        var first: SACDAsset? = await manager.acquire(files[2], limit: 200)
+        try await manager.didUse(XCTUnwrap(first))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files[0].path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: files[1].path))
+        var second: SACDAsset? = await manager.acquire(files[2], limit: 50)
+        try await manager.didUse(XCTUnwrap(second))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files[1].path))
+        first = nil
+        try await Task.sleep(for: .milliseconds(30))
+        withExtendedLifetime(second) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: files[2].path))
+        }
+        second = nil
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while FileManager.default.fileExists(atPath: files[2].path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files[2].path))
+    }
+
     // Two one-frame stereo tracks and one arithmetic-coded six-channel DST track.
     private func image() -> Data {
         var image = Data(count: 580 * 2048)
@@ -97,16 +126,19 @@ final class SACDTests: XCTestCase {
         XCTAssertEqual(tracks[0].duration, 1/75.0)
         let stereo = try await service.materialize(tracks[1], from: url)
         let surround = try await service.materialize(tracks[2], from: url)
-        let a = try Data(contentsOf: stereo), b = try Data(contentsOf: surround)
+        let a = try Data(contentsOf: stereo.url), b = try Data(contentsOf: surround.url)
         XCTAssertEqual(a[52], 2)
         XCTAssertEqual(b[52], 6)
         XCTAssertEqual(a[92], 0x22) // DSF stores each DSD byte bit-reversed.
         XCTAssertEqual(b[92..<92+4096], Data(repeating: 0xff, count: 4096))
+        let modified = try stereo.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         let hit = try await service.materialize(tracks[1], from: url)
-        XCTAssertEqual(stereo, hit)
+        XCTAssertEqual(stereo.url, hit.url)
+        XCTAssertEqual(try hit.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, modified,
+                       "Cache usage must not invalidate a predecoded PCM head")
         try image().write(to: url, options: .atomic) // Same name and size, different inode.
         let replacement = try await service.materialize(tracks[1], from: url)
-        XCTAssertNotEqual(stereo, replacement)
+        XCTAssertNotEqual(stereo.url, replacement.url)
     }
 
     func testInvalidSourcesAndSelectors() async throws {

@@ -166,6 +166,107 @@ struct MuseFolder: Identifiable {
     }
 }
 
+struct MuseLibraryIndex {
+    let albums: [MuseAlbum]
+    let artists: [MuseArtist]
+    let folders: [MuseFolder]
+    let search: MuseSearchIndex
+
+    static func build(tracks: [Song], roots: [URL], sort: MuseAlbumSort) async throws -> Self {
+        try await MuseLibraryWork.run {
+            try Self(tracks: tracks, roots: roots, sort: sort)
+        }
+    }
+
+    private init(tracks: [Song], roots: [URL], sort: MuseAlbumSort) throws {
+        try Task.checkCancellation()
+        let groups = Dictionary(grouping: tracks, by: \.albumID)
+        albums = try groups.map {
+            try Task.checkCancellation()
+            return MuseAlbum(id: $0.key, songs: $0.value)
+        }.sorted(by: sort.precedes)
+        try Task.checkCancellation()
+        artists = MuseArtist.list(from: albums)
+        try Task.checkCancellation()
+        folders = MuseFolder.tree(roots: roots, tracks: tracks)
+        search = MuseSearchIndex(tracks: tracks)
+        try Task.checkCancellation()
+    }
+}
+
+enum MuseLibraryWork {
+    static func run<Value>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let result = try body()
+            try Task.checkCancellation()
+            return result
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                     onCancel: { worker.cancel() })
+    }
+
+    static func sorted(_ songs: [Song], using order: [KeyPathComparator<Song>]) async throws -> [Song] {
+        try await run { order.isEmpty ? songs : songs.sorted(using: order) }
+    }
+}
+
+struct MuseSearchIndex {
+    let id = UUID()
+    private struct Entry {
+        let song: Song
+        let album: String
+        let fields: [String]
+        let path: [String]
+
+        func matches(_ tokens: [String]) -> Bool {
+            tokens.allSatisfy { token in fields.contains { $0.localizedStandardContains(token) } }
+        }
+    }
+    private let entries: [Entry]
+
+    init(tracks: [Song], albumID: (Song) -> String = { $0.albumID }) {
+        entries = tracks.map { song in
+            Entry(song: song, album: albumID(song),
+                  fields: [song.museTitle, song.artist, song.album, song.albumArtist, song.url.lastPathComponent, song.area ?? ""],
+                  path: song.url.isFileURL ? song.url.standardizedFileURL.pathComponents : [])
+        }
+    }
+
+    func albums(_ albums: [MuseAlbum], artists: [MuseArtist], query: String,
+                artist: String?, includeParticipation: Bool) async throws -> [MuseAlbum] {
+        try await MuseLibraryWork.run {
+            let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+            var matching = Set<String>()
+            if !tokens.isEmpty {
+                for entry in entries {
+                    try Task.checkCancellation()
+                    if !matching.contains(entry.album), entry.matches(tokens) { matching.insert(entry.album) }
+                }
+            }
+            let participation = artist.flatMap { name in artists.first { $0.id == name.lowercased() }?.albumIDs } ?? []
+            return try albums.filter { album in
+                try Task.checkCancellation()
+                let credited = artist.map { includeParticipation ? participation.contains(album.id) : album.matchesArtist($0) } ?? true
+                return credited && (tokens.isEmpty || matching.contains(album.id))
+            }
+        }
+    }
+
+    func tracks(in directory: URL, query: String) async throws -> [Song] {
+        try await MuseLibraryWork.run {
+            let path = directory.standardizedFileURL.pathComponents
+            let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+            var result: [Song] = []
+            for entry in entries {
+                try Task.checkCancellation()
+                if entry.path.starts(with: path), entry.matches(tokens) { result.append(entry.song) }
+            }
+            return result
+        }
+    }
+}
+
 enum MuseCoverImage {
     static func load(_ url: URL) -> CGImage? {
         guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }

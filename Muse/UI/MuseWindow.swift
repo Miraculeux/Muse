@@ -36,8 +36,33 @@ struct MuseWindow: View {
     @State private var hiddenNotice: String?
     @State private var folders: [MuseFolder] = []
     @State private var albums: [MuseAlbum] = []
+    @State private var searchIndex = MuseSearchIndex(tracks: [])
+    @State private var filteredAlbums: [MuseAlbum] = []
+    @State private var filteredKey: AlbumQueryKey?
+    @State private var filterRevision: UInt64 = 0
     @AppStorage("albumWallSort") private var albumSort = MuseAlbumSort.title
     @FocusState private var searching: Bool
+    private struct IndexKey: Equatable {
+        let revision: UInt64
+        let roots: [URL]
+        let sort: MuseAlbumSort
+        let locale: Locale
+    }
+    private struct AlbumQueryKey: Equatable {
+        let index: UUID
+        let query: String
+        let artist: String?
+        let participation: Bool
+        let sort: MuseAlbumSort
+    }
+    private var activeSearch: MuseSearchIndex { page?.peer.flatMap { lan.index($0)?.search } ?? searchIndex }
+    private var activeAlbums: [MuseAlbum] { page?.peer.map { lan.index($0)?.sorted(albumSort) ?? [] } ?? albums }
+    private var activeArtists: [MuseArtist] { page?.peer.map { lan.index($0)?.artists ?? [] } ?? artists }
+    private var albumQueryKey: AlbumQueryKey {
+        let detail = albumID.map { id in activeAlbums.contains { $0.id == id } } ?? false
+        return AlbumQueryKey(index: activeSearch.id, query: detail ? wallQuery : query,
+                             artist: wallArtist, participation: includeParticipation, sort: albumSort)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -82,7 +107,7 @@ struct MuseWindow: View {
                         browser.id(id).environment(\.remoteCoverRevision, lan.catalogRevision)
                     } else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
                                         wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
-                                        busy: model.busy != nil) { browser }
+                                        busy: model.busy != nil, indexRevision: searchIndex.id, filterRevision: filterRevision) { browser }
                         .equatable() }
                 }
                 .navigationTitle(page?.title ?? L10n.text("browser.library"))
@@ -144,16 +169,34 @@ struct MuseWindow: View {
         } message: { url in
             Text(L10n.text("folder.remove.detail", "\(url.path)"))
         }
-        .onChange(of: model.tracks, initial: true) { _, tracks in
-            albums = Dictionary(grouping: tracks, by: \.albumID).map { MuseAlbum(id: $0.key, songs: $0.value) }.sorted(by: albumSort.precedes)
-            artists = MuseArtist.list(from: albums)
-            if page?.peer == nil, let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
-            folders = MuseFolder.tree(roots: model.roots, tracks: tracks)
+        .task(id: IndexKey(revision: model.libraryRevision, roots: model.roots, sort: albumSort, locale: L10n.current.locale)) {
+            let tracks = model.tracks, roots = model.roots, sort = albumSort
+            do {
+                let index = try await MuseLibraryIndex.build(tracks: tracks, roots: roots, sort: sort)
+                try Task.checkCancellation()
+                albums = index.albums; artists = index.artists; folders = index.folders; searchIndex = index.search
+                if page?.peer == nil, let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
+            } catch is CancellationError {
+                // A newer library snapshot superseded this one.
+            } catch {
+                NSLog("Muse: library indexing failed: %@", error.localizedDescription)
+            }
         }
-        .onChange(of: albumSort) { _, sort in albums.sort(by: sort.precedes) }
-        .onChange(of: L10n.current.locale) { _, _ in albums.sort(by: albumSort.precedes) }
+        .task(id: albumQueryKey) {
+            guard page == nil || page == .albums || page?.peer.map({ page == .remoteAlbums($0) }) == true else { return }
+            let key = albumQueryKey
+            guard !key.query.isEmpty || key.artist != nil else { return }
+            do {
+                let result = try await activeSearch.albums(activeAlbums, artists: activeArtists, query: key.query,
+                                                          artist: key.artist, includeParticipation: key.participation)
+                try Task.checkCancellation()
+                filteredAlbums = result; filteredKey = key; filterRevision &+= 1
+            } catch is CancellationError {
+            } catch {
+                NSLog("Muse: album filtering failed: %@", error.localizedDescription)
+            }
+        }
         .onChange(of: model.roots) { _, roots in
-            folders = MuseFolder.tree(roots: roots, tracks: model.tracks)
             if case let .folder(url) = page,
                !roots.contains(where: { url.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents) }) {
                 page = .albums
@@ -236,8 +279,8 @@ struct MuseWindow: View {
 
     @ViewBuilder private var browser: some View {
         let peer = page?.peer
-        let albums = peer.map { lan.index($0)?.sorted(albumSort) ?? [] } ?? self.albums
-        let artists = peer.map { lan.index($0)?.artists ?? [] } ?? self.artists
+        let albums = activeAlbums
+        let artists = activeArtists
         if peer != nil && albums.isEmpty { MuseNoResults() }
         else if model.tracks.isEmpty && (page == .albums || page == .artists || page == nil) {
             ContentUnavailableView {
@@ -261,14 +304,9 @@ struct MuseWindow: View {
         } else if page == .albums || page == nil || peer != nil {
             let detail = albumID.flatMap { id in albums.first { $0.id == id } }
             let filter = detail == nil ? query : wallQuery
-            let artistAlbums = wallArtist.map { artist in
-                if includeParticipation {
-                    let ids = artists.first { $0.id == artist.lowercased() }?.albumIDs ?? []
-                    return albums.filter { ids.contains($0.id) }
-                }
-                return albums.filter { $0.matchesArtist(artist) }
-            } ?? albums
-            let matches = filter.isEmpty ? artistAlbums : artistAlbums.filter { album in album.songs.contains { $0.museMatches(filter) } }
+            let filtering = !filter.isEmpty || wallArtist != nil
+            let matches = filtering ? filteredAlbums : albums
+            let pending = filtering && filteredKey != albumQueryKey
             ZStack {
                 VStack(spacing: 0) {
                     if let wallArtist {
@@ -298,7 +336,12 @@ struct MuseWindow: View {
                     }
                 }
                 .opacity(detail == nil ? 1 : 0)
-                .disabled(detail != nil)
+                .overlay {
+                    if pending && detail == nil {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial)
+                    }
+                }
+                .disabled(detail != nil || pending)
                 .allowsHitTesting(detail == nil)
                 .accessibilityHidden(detail != nil)
                 if let detail {
@@ -310,15 +353,7 @@ struct MuseWindow: View {
                 }
             }
         } else if case .folder(let directory) = page {
-            let rows = model.tracks.filter { song in
-                MuseFolder.contains(song, in: directory) && (query.isEmpty || song.museMatches(query))
-            }
-            if rows.isEmpty && query.isEmpty {
-                ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
-                                       description: Text(L10n.text("folder.empty.help")))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if rows.isEmpty { MuseNoResults() }
-            else { MuseTrackTable(rows, model: model).id(page) }
+            MuseFolderTracks(index: searchIndex, directory: directory, query: query, model: model).id(page)
         }
     }
 
@@ -340,10 +375,13 @@ private struct MuseBrowserSnapshot<Content: View>: View, Equatable {
     let tracks: [Song]
     let currentID: String?
     let busy: Bool
+    let indexRevision: UUID
+    let filterRevision: UInt64
     @ViewBuilder let content: () -> Content
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.locale == rhs.locale && lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
+        lhs.indexRevision == rhs.indexRevision && lhs.filterRevision == rhs.filterRevision
+        && lhs.locale == rhs.locale && lhs.page == rhs.page && lhs.albumID == rhs.albumID && lhs.area == rhs.area && lhs.query == rhs.query
         && lhs.searching == rhs.searching && lhs.wallArtist == rhs.wallArtist && lhs.includeParticipation == rhs.includeParticipation && lhs.albumSort == rhs.albumSort && lhs.currentID == rhs.currentID && lhs.busy == rhs.busy
         && lhs.tracks == rhs.tracks && lhs.albums == rhs.albums
     }

@@ -5,6 +5,65 @@ import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    @MainActor func testCatalogCodecPreservesOrderingWithoutBlockingMainActor() async throws {
+        let catalog = (0..<50_000).map { i in
+            LANTrack(id: UUID(), title: "Track \(i)", artist: "Artist",
+                     metadata: RemoteMetadata(albumID: RemoteLibrary.id("Album \(i / 10)"), album: "Album \(i / 10)",
+                                              albumArtist: "Artist", fileType: "flac", disc: 1, number: i % 10,
+                                              channels: 2, bits: 24, rate: 44100, duration: 240,
+                                              coverID: nil, area: nil, directoryName: "Album \(i / 10)", transportControls: true))
+        }
+        let key = SymmetricKey(size: .bits256)
+        let channel = LANPairing.Channel(sendKey: key, receiveKey: key)
+        let encoder = LANMessageCodec(), decoder = LANMessageCodec()
+        let encoded = expectation(description: "Encoded in order"), decoded = expectation(description: "Decoded in order")
+        encoded.expectedFulfillmentCount = 3; decoded.expectedFulfillmentCount = 3
+        var packets: [Data] = [], cases: [String] = [], longest = Duration.zero, ticks = 0
+        let heartbeat = Task {
+            var previous = ContinuousClock.now
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                let now = ContinuousClock.now
+                longest = max(longest, previous.duration(to: now)); ticks += 1; previous = now
+            }
+        }
+        defer { heartbeat.cancel(); encoder.cancel(); decoder.cancel() }
+        for message in [LANMessage.library(catalog), .stop, .failure("after stop")] {
+            encoder.encode(message, channel: channel) { result in
+                do { packets.append(try result.get()) } catch { XCTFail("\(error)") }
+                encoded.fulfill()
+            }
+        }
+        await fulfillment(of: [encoded], timeout: 15)
+        for packet in packets {
+            decoder.decode(packet, channel: channel) { result in
+                do {
+                    switch try result.get() {
+                    case .library(let tracks):
+                        XCTAssertEqual(tracks.count, catalog.count)
+                        XCTAssertEqual(tracks.first?.id, catalog.first?.id)
+                        XCTAssertEqual(tracks.last?.id, catalog.last?.id)
+                        cases.append("catalog")
+                    case .stop: cases.append("stop")
+                    case .failure(let text): cases.append(text)
+                    default: XCTFail("Unexpected message")
+                    }
+                } catch { XCTFail("\(error)") }
+                decoded.fulfill()
+            }
+        }
+        await fulfillment(of: [decoded], timeout: 15)
+        XCTAssertEqual(cases, ["catalog", "stop", "after stop"])
+        XCTAssertGreaterThan(ticks, 0)
+        print("50,000-track LAN codec: longest main-actor heartbeat gap \(longest)")
+        XCTAssertLessThan(longest, .milliseconds(200))
+        let obsolete = LANMessageCodec(), discarded = expectation(description: "Disconnected session")
+        discarded.isInverted = true
+        obsolete.encode(.stop, channel: channel) { _ in discarded.fulfill() }
+        obsolete.cancel()
+        await fulfillment(of: [discarded], timeout: 0.1)
+    }
+
     func testDirectEndpointRejectsNonlocalNamesAndZeroPort() {
         XCTAssertNoThrow(try LANAudioTCPEndpoint(localName: "Studio-Mac-2", port: 49152).destination())
         for name in ["", "studio.example.org", "studio.local.", "::1", "-studio", "studio-"] {

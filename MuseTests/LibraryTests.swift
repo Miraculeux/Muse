@@ -3,6 +3,101 @@ import AVFoundation
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    func testLibraryIndexAndAsyncCachePreserveAlbumsAndFolders() async throws {
+        let root = URL(fileURLWithPath: "/Music")
+        let tracks = (0..<30).map { i in
+            Song(url: root.appendingPathComponent("Album \(i / 10)/\(i).flac"),
+                 title: "Track \(i)", artist: "Artist", album: "Album \(i / 10)", albumArtist: "Artist",
+                 disc: 1, number: i % 10, duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        }
+        let index = try await MuseLibraryIndex.build(tracks: Array(tracks.reversed()), roots: [root], sort: .directory)
+        XCTAssertEqual(index.albums.map(\.title), ["Album 0", "Album 1", "Album 2"])
+        XCTAssertEqual(index.albums.flatMap(\.songs), tracks)
+        XCTAssertEqual(index.artists.first?.albumIDs.count, 3)
+        XCTAssertEqual(index.folders.first?.children?.count, 3)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let cache = ["fixture": MusicLibrary.Entry(modified: Date(), bytes: 0, songs: tracks, rootPaths: [root.path])]
+        let writer = MusicLibrary.CacheWriter()
+        try await writer.save(cache, to: url)
+        let persisted = try JSONDecoder().decode(MusicLibrary.Index.self, from: Data(contentsOf: url))
+        XCTAssertEqual(persisted["fixture"]?.songs, tracks)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await writer.save([:], to: url)
+        }
+        do { try await cancelled.value; XCTFail("Cancelled scan overwrote the cache") }
+        catch is CancellationError {}
+        XCTAssertEqual(try JSONDecoder().decode(MusicLibrary.Index.self, from: Data(contentsOf: url))["fixture"]?.songs, tracks)
+    }
+
+    @MainActor func testLargeLibraryIndexAndPersistenceKeepMainActorResponsive() async throws {
+        let root = URL(fileURLWithPath: "/Music")
+        let tracks = (0..<50_000).map { i in
+            Song(url: root.appendingPathComponent("Album \(i / 10)/\(i).flac"),
+                 title: "Track \(i)", artist: "Artist", album: "Album \(i / 10)", albumArtist: "Artist",
+                 disc: 1, number: i % 10, duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        }
+        let cache = Dictionary(uniqueKeysWithValues: tracks.map {
+            ($0.id, MusicLibrary.Entry(modified: Date(), bytes: 0, songs: [$0], rootPaths: [root.path]))
+        })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var longest = Duration.zero, ticks = 0
+        let heartbeat = Task {
+            var previous = ContinuousClock.now
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
+                let now = ContinuousClock.now
+                longest = max(longest, previous.duration(to: now)); ticks += 1; previous = now
+            }
+        }
+        defer { heartbeat.cancel() }
+        let index = try await MuseLibraryIndex.build(tracks: tracks, roots: [root], sort: .title)
+        try await MusicLibrary.cacheWriter.save(cache, to: url)
+        let noMatches = try await index.search.albums(index.albums, artists: index.artists, query: "unmatched",
+                                                     artist: nil, includeParticipation: false)
+        let rows = try await index.search.tracks(in: root, query: "")
+        let sorted = try await MuseLibraryWork.sorted(rows, using: [KeyPathComparator(\Song.museTitle, order: .reverse)])
+        XCTAssertEqual(index.albums.count, 5000)
+        XCTAssertTrue(noMatches.isEmpty)
+        XCTAssertEqual(sorted.count, tracks.count)
+        XCTAssertEqual(sorted.first?.title, "Track 49999")
+        XCTAssertGreaterThan(ticks, 0)
+        print("50,000-song index/cache/search/folder/sort: longest main-actor heartbeat gap \(longest)")
+        XCTAssertLessThan(longest, .milliseconds(200))
+    }
+
+    func testBackgroundSearchPreservesTokensArtistsFoldersAndCancellation() async throws {
+        let first = Song(url: URL(fileURLWithPath: "/Music/CD1/01.flac"), title: "Café Song",
+                         artist: "Guest", album: "Summer", albumArtist: "Owner", disc: 1, number: 1,
+                         duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        let second = Song(url: URL(fileURLWithPath: "/MusicOther/02.flac"), title: "Another",
+                          artist: "Other", album: "Winter", albumArtist: "Other", disc: 1, number: 2,
+                          duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        let songs = [first, second]
+        let index = try await MuseLibraryIndex.build(tracks: songs, roots: [], sort: .title)
+        for query in ["cafe owner", "  SUMMER  guest ", "01.flac", "Other", "missing"] {
+            let actual = try await index.search.albums(index.albums, artists: index.artists, query: query,
+                                                       artist: nil, includeParticipation: false)
+            XCTAssertEqual(actual, index.albums.filter { $0.songs.contains { $0.museMatches(query) } })
+        }
+        let credited = try await index.search.albums(index.albums, artists: index.artists, query: "",
+                                                     artist: "Guest", includeParticipation: false)
+        let participated = try await index.search.albums(index.albums, artists: index.artists, query: "",
+                                                         artist: "Guest", includeParticipation: true)
+        XCTAssertTrue(credited.isEmpty)
+        XCTAssertEqual(participated.flatMap(\.songs), [first])
+        let folder = try await index.search.tracks(in: URL(fileURLWithPath: "/Music"), query: "cafe")
+        XCTAssertEqual(folder, [first])
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await index.search.tracks(in: URL(fileURLWithPath: "/Music"), query: "")
+        }
+        do { _ = try await cancelled.value; XCTFail("Cancelled query published results") }
+        catch is CancellationError {}
+    }
+
     @MainActor func testAlbumArrowNavigationAcrossPartialRows() {
         typealias Wall = MuseCoverWall<MuseArtist>
         XCTAssertEqual(Wall.destination(from: nil, key: .downArrow, columns: 4, count: 10), 0)
@@ -156,7 +251,26 @@ final class LibraryTests: XCTestCase {
         let model = MuseModel(preferences: prefs, directory: tmp)
         defer { model.shutdown() }
         guard model.effectiveDevice != nil else { throw XCTSkip("No PCM output available") }
+        let gate = DispatchSemaphore(value: 0)
+        let restoring = expectation(description: "Previous exclusive output is restoring")
+        ExclusiveAudioControl.queue.async {
+            restoring.fulfill()
+            XCTAssertEqual(gate.wait(timeout: .now() + 3), .success)
+        }
+        defer { gate.signal() }
+        await fulfillment(of: [restoring], timeout: 1)
         model.play([first, next], from: first)
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(model.signal, L10n.text("status.preparing"))
+        XCTAssertEqual(model.position, 0)
+        model.toggle()
+        XCTAssertFalse(model.playing)
+        gate.signal()
+        await ExclusiveAudioControl.drain()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.position, 0)
+        model.toggle()
         func waitForPlayback(after seconds: Double) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while model.position <= seconds + 0.1, model.current == first, ContinuousClock.now < deadline {

@@ -1,0 +1,54 @@
+--- a/libavformat/Makefile
++++ b/libavformat/Makefile
+@@ -191,1 +191,1 @@
+-OBJS-$(CONFIG_DSF_DEMUXER)               += dsfdec.o
++OBJS-$(CONFIG_DSF_DEMUXER)               += dsfdec.o pcm.o # Muse, 2026-12-05: direct DSD seeking.
+@@ -272,1 +272,1 @@
+-OBJS-$(CONFIG_IFF_DEMUXER)               += iff.o
++OBJS-$(CONFIG_IFF_DEMUXER)               += iff.o pcm.o
+--- a/libavformat/dsfdec.c
++++ b/libavformat/dsfdec.c
+@@ -25,6 +25,7 @@
+ #include "demux.h"
+ #include "internal.h"
+ #include "id3v2.h"
++#include "pcm.h" /* Muse, 2026-12-05: direct fixed-block DSD seeking. */
+ 
+ typedef struct {
+     uint64_t data_end;
+@@ -219,3 +220,4 @@
+     .read_header    = dsf_read_header,
+     .read_packet    = dsf_read_packet,
++    .read_seek      = ff_pcm_read_seek,
+ };
+--- a/libavformat/iff.c
++++ b/libavformat/iff.c
+@@ -39,6 +39,7 @@
+ #include "avformat.h"
+ #include "demux.h"
+ #include "id3v2.h"
+ #include "internal.h"
++#include "pcm.h" /* Muse, 2026-12-05: direct fixed-block DSD seeking. */
+ 
+ #define ID_8SVX       MKTAG('8','S','V','X')
+@@ -909,6 +910,15 @@
+ }
+ 
++static int iff_read_seek(AVFormatContext *s, int stream_index,
++                         int64_t timestamp, int flags)
++{
++    /* Raw DSD has fixed-size samples; DST retains generic indexed seeking. */
++    if (s->streams[0]->codecpar->codec_tag != ID_DSD)
++        return AVERROR(ENOSYS);
++    return ff_pcm_read_seek(s, stream_index, timestamp, flags);
++}
++
+ const FFInputFormat ff_iff_demuxer = {
+     .p.name         = "iff",
+     .p.long_name    = NULL_IF_CONFIG_SMALL("IFF (Interchange File Format)"),
+     .p.flags        = AVFMT_GENERIC_INDEX | AVFMT_NO_BYTE_SEEK,
+@@ -917,3 +927,4 @@
+     .read_header    = iff_read_header,
+     .read_packet    = iff_read_packet,
++    .read_seek      = iff_read_seek,
+ };

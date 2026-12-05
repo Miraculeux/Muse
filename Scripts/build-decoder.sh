@@ -14,6 +14,7 @@ echo "f0bf043299db9e3caacb435a712fc541fbb07df613c4b893e8b77e67baf3adbe  $archive
 tar -xf "$archive" -C "$work"
 root="$PWD"
 cd "$work/ffmpeg-$version"
+(cd "$root"; git apply --unidiff-zero --directory=".build/decoder/ffmpeg-$version" Scripts/decoder-seek.patch)
 export MACOSX_DEPLOYMENT_TARGET=14.0
 /bin/dash ./configure --disable-everything --disable-autodetect --disable-network \
   --disable-doc --disable-debug --disable-ffplay --disable-ffprobe --enable-ffmpeg \

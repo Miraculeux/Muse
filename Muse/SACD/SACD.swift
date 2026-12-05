@@ -16,7 +16,7 @@ enum SACD {
         try await service().tracks(in: url)
     }
 
-    static func materialize(_ track: SACDTrack, from url: URL) async throws -> URL {
+    static func materialize(_ track: SACDTrack, from url: URL) async throws -> SACDAsset {
         try await service().materialize(track, from: url)
     }
 
@@ -27,6 +27,65 @@ enum SACD {
         let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                  appropriateFor: nil, create: true)
         return SACDService(helper: helper, cache: caches.appendingPathComponent("Muse/SACD-v1"))
+    }
+}
+
+final class SACDAsset: Sendable {
+    let url: URL
+    private let cache: SACDCache
+
+    fileprivate init(url: URL, cache: SACDCache) {
+        self.url = url; self.cache = cache
+    }
+
+    deinit {
+        let url = url, cache = cache
+        Task { await cache.release(url) }
+    }
+}
+
+actor SACDCache {
+    static let shared = SACDCache()
+    static let defaultLimit: Int64 = 10_000_000_000
+    private var pins: [URL: Int] = [:]
+    private var limits: [URL: Int64] = [:]
+
+    func acquire(_ url: URL, limit: Int64) -> SACDAsset {
+        pins[url, default: 0] += 1
+        limits[url.deletingLastPathComponent()] = limit
+        return SACDAsset(url: url, cache: self)
+    }
+
+    func didUse(_ asset: SACDAsset) throws {
+        var url = asset.url, values = URLResourceValues()
+        values.contentAccessDate = Date()
+        try url.setResourceValues(values)
+        try trim(in: asset.url.deletingLastPathComponent())
+    }
+
+    fileprivate func release(_ url: URL) {
+        if let count = pins[url], count > 1 { pins[url] = count - 1 } else { pins[url] = nil }
+        do { try trim(in: url.deletingLastPathComponent()) }
+        catch { NSLog("Muse: SACD cache cleanup failed: %@", error.localizedDescription) }
+    }
+
+    func trim(in directory: URL) throws {
+        let fm = FileManager.default
+        guard let limit = limits[directory], fm.fileExists(atPath: directory.path) else { return }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentAccessDateKey, .contentModificationDateKey]
+        let files = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)
+        var entries: [(url: URL, size: Int64, used: Date)] = []
+        for file in files where file.pathExtension == "dsf" {
+            let values = try file.resourceValues(forKeys: keys)
+            if values.isRegularFile == true, let size = values.fileSize {
+                entries.append((file, Int64(size), values.contentAccessDate ?? values.contentModificationDate ?? .distantPast))
+            }
+        }
+        var bytes = entries.reduce(Int64(0)) { $0 + $1.size }
+        for entry in entries.sorted(by: { $0.used < $1.used }) where bytes > limit && pins[entry.url] == nil {
+            try fm.removeItem(at: entry.url)
+            bytes -= entry.size
+        }
     }
 }
 
@@ -47,6 +106,7 @@ private enum SACDError: LocalizedError {
 struct SACDService: Sendable {
     let helper: URL
     let cache: URL
+    var cacheLimit = SACDCache.defaultLimit
     private var fm: FileManager { .default }
 
     func tracks(in url: URL) async throws -> [SACDTrack] {
@@ -59,12 +119,17 @@ struct SACDService: Sendable {
         }
     }
 
-    func materialize(_ track: SACDTrack, from url: URL) async throws -> URL {
+    func materialize(_ track: SACDTrack, from url: URL) async throws -> SACDAsset {
         guard ["stereo", "multichannel"].contains(track.area), (1...255).contains(track.number)
         else { throw SACDError.invalidTrack }
         return try await withSource(url) { file, work, fingerprint in
             let dest = cache.appendingPathComponent("\(fingerprint)-\(track.area)-\(track.number).dsf")
-            if validDSF(dest) { return dest }
+            let asset = await SACDCache.shared.acquire(dest, limit: cacheLimit)
+            try await SACDCache.shared.trim(in: cache)
+            if validDSF(dest) {
+                try await SACDCache.shared.didUse(asset)
+                return asset
+            }
             try await run(["extract", track.area, String(track.number)], file, work)
             let staged = work.appendingPathComponent("track.dsf")
             guard validDSF(staged) else { throw SACDError.damaged }
@@ -72,7 +137,8 @@ struct SACDService: Sendable {
             guard try self.fingerprint(file, url) == fingerprint else { throw SACDError.changed }
             // Same filesystem, atomic even when another caller extracts this track.
             guard rename(staged.path, dest.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-            return dest
+            try await SACDCache.shared.didUse(asset)
+            return asset
         }
     }
 

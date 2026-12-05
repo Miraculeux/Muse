@@ -41,6 +41,7 @@ enum RemoteLibrary {
     struct Index {
         let albums: [MuseAlbum]
         let artists: [MuseArtist]
+        let search: MuseSearchIndex
         private let sortedByArtist: [MuseAlbum], sortedByDirectory: [MuseAlbum]
         func sorted(_ order: MuseAlbumSort) -> [MuseAlbum] {
             switch order { case .title: return albums; case .artist: return sortedByArtist; case .directory: return sortedByDirectory }
@@ -71,6 +72,7 @@ enum RemoteLibrary {
             artists = MuseArtist.list(from: albums)
             sortedByArtist = albums.sorted(by: MuseAlbumSort.artist.precedes)
             sortedByDirectory = albums.sorted(by: MuseAlbumSort.directory.precedes)
+            search = MuseSearchIndex(tracks: songs, albumID: { $0.url.deletingLastPathComponent().absoluteString })
         }
     }
 }

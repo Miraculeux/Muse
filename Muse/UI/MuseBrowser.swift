@@ -7,6 +7,13 @@ struct MuseTrackTable: View {
     let remotePlay: (([Song], Song) -> Void)?
     @State private var selection = Set<String>()
     @State private var order: [KeyPathComparator<Song>]
+    @State private var sortedRows: [Song] = []
+    @State private var sortedKey: SortKey?
+    private struct SortKey: Equatable {
+        let songs: [Song]
+        let order: [KeyPathComparator<Song>]
+        let locale: Locale
+    }
 
     init(_ songs: [Song], model: MuseModel, albumOrder: Bool = false, remotePlay: (([Song], Song) -> Void)? = nil) {
         self.songs = songs
@@ -17,7 +24,8 @@ struct MuseTrackTable: View {
     }
 
     var body: some View {
-        let rows = order.isEmpty ? songs : songs.sorted(using: order)
+        let key = SortKey(songs: songs, order: order, locale: L10n.current.locale)
+        let rows = order.isEmpty ? songs : sortedRows
         VStack(spacing: 0) {
             HStack {
                 Button {
@@ -83,9 +91,63 @@ struct MuseTrackTable: View {
                 }
             }
         }
+        .disabled(!order.isEmpty && sortedKey != key)
+        .task(id: key) {
+            do {
+                let result = try await MuseLibraryWork.sorted(songs, using: order)
+                try Task.checkCancellation()
+                sortedRows = result; sortedKey = key
+            } catch is CancellationError {
+            } catch {
+                NSLog("Muse: track sorting failed: %@", error.localizedDescription)
+            }
+        }
     }
     private func play(_ songs: [Song], _ first: Song) {
         if let remotePlay { remotePlay(songs, first) } else { model.play(songs, from: first) }
+    }
+}
+
+struct MuseFolderTracks: View {
+    let index: MuseSearchIndex
+    let directory: URL
+    let query: String
+    @ObservedObject var model: MuseModel
+    @State private var rows: [Song] = []
+    @State private var completed: QueryKey?
+    private struct QueryKey: Equatable {
+        let index: UUID
+        let directory: URL
+        let query: String
+    }
+
+    var body: some View {
+        let key = QueryKey(index: index.id, directory: directory, query: query)
+        Group {
+            if completed == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else if rows.isEmpty && query.isEmpty {
+                ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
+                                       description: Text(L10n.text("folder.empty.help")))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.isEmpty { MuseNoResults() }
+            else { MuseTrackTable(rows, model: model) }
+        }
+        .disabled(completed != key)
+        .overlay {
+            if completed != nil && completed != key {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial)
+            }
+        }
+        .task(id: key) {
+            do {
+                let result = try await index.tracks(in: directory, query: query)
+                try Task.checkCancellation()
+                rows = result; completed = key
+            } catch is CancellationError {
+            } catch {
+                NSLog("Muse: folder filtering failed: %@", error.localizedDescription)
+            }
+        }
     }
 }
 

@@ -25,7 +25,10 @@ final class MusePlaybackClock: ObservableObject {
 
 @MainActor
 final class MuseModel: ObservableObject {
-    @Published private(set) var tracks: [Song] = []
+    @Published private(set) var tracks: [Song] = [] {
+        didSet { libraryRevision &+= 1 }
+    }
+    private(set) var libraryRevision: UInt64 = 0
     @Published private(set) var roots: [URL] = []
     @Published private var busyMessage: L10n.Message?
     @Published private var noticeMessage: L10n.Message? {
@@ -92,6 +95,7 @@ final class MuseModel: ObservableObject {
     private var headTask: Task<Void, Never>?
     private var headSongID: String?
     private var nextHead: PCMHead?
+    private var sacdAsset: SACDAsset?
     private var playingItem: AVPlayerItem?
     private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
@@ -177,13 +181,20 @@ final class MuseModel: ObservableObject {
                         }
                     }
                 }
-                return try await MusicLibrary.scan(roots: roots, old: previous, directory: directory, progress: publish)
+                let result = try await MusicLibrary.scan(roots: roots, old: previous, directory: directory, progress: publish)
+                let songs = result.visible.values.flatMap(\.songs).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+                try Task.checkCancellation()
+                var cacheError: String?
+                do { try await MusicLibrary.cacheWriter.save(result.cache, to: cache) }
+                catch is CancellationError { throw CancellationError() }
+                catch { cacheError = error.localizedDescription }
+                return (result, songs, cacheError)
             }
             do {
-                let result = try await withTaskCancellationHandler(operation: { try await worker.value },
-                                                                              onCancel: { worker.cancel() })
+                let (result, songs, cacheError) = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                                                       onCancel: { worker.cancel() })
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
-                self.tracks = result.visible.values.flatMap(\.songs).sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+                self.tracks = songs
                 if self.restoreOnScan, self.current == nil, self.upcoming.isEmpty,
                    let data = self.preferences.data(forKey: "lastQueue"),
                    let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
@@ -210,8 +221,7 @@ final class MuseModel: ObservableObject {
                 } else if !self.scanProblems.isEmpty {
                     self.noticeMessage = nil
                 }
-                let serialized = try JSONEncoder().encode(result.cache)
-                try serialized.write(to: cache, options: .atomic)
+                if let cacheError { self.noticeMessage = .key("scan.cacheError", .literal(cacheError)) }
             } catch {
                 guard self?.scanID == id, !Task.isCancelled else { return }
                 self?.busyMessage = nil; self?.noticeMessage = .literal(error.localizedDescription)
@@ -489,6 +499,7 @@ final class MuseModel: ObservableObject {
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         integerPCM?.stop(); integerPCM = nil
         exclusiveFile?.stop(); exclusiveFile = nil
+        sacdAsset = nil
         if !keepPCMLease { pcmLease?.release(); pcmLease = nil }
         accessNote = .key("status.shared")
         playing = false; isDoP = false; routeUID = nil
@@ -552,29 +563,38 @@ final class MuseModel: ObservableObject {
             pcmLease?.release(); pcmLease = nil
         }
         routeUID = device.uid
-        if !song.url.isFileURL {
-            do {
-                guard let remoteLAN else { throw MuseError.message(L10n.text("lan.offline")) }
-                try remoteLAN.request(song, peer: remotePeer, at: seconds)
-            } catch { fail(.literal(error.localizedDescription)) }
-            return
-        }
         transportTask = Task { [weak self] in
             do {
+                await ExclusiveAudioControl.drain()
+                try Task.checkCancellation()
+                guard self?.generation == token else { return }
+                if !song.url.isFileURL {
+                    guard let self, let remoteLAN = self.remoteLAN else { throw MuseError.message(L10n.text("lan.offline")) }
+                    try remoteLAN.request(song, peer: self.remotePeer, at: seconds)
+                    return
+                }
                 let url: URL
-                if let track = song.sacd { url = try await SACD.materialize(track, from: song.url) }
+                if let track = song.sacd {
+                    let asset = try await SACD.materialize(track, from: song.url)
+                    try Task.checkCancellation()
+                    guard self?.generation == token else { return }
+                    self?.sacdAsset = asset; url = asset.url
+                }
                 else { url = song.url }
                 try Task.checkCancellation()
                 guard let self, self.generation == token else { return }
                 if self.requiresIntegerOutput(song) {
                     do {
-                        guard HAL.usb(device.id) else { throw MuseError.message(L10n.text("integer.usb")) }
-                        let session = try ExclusiveIntegerSession(flac: url, device: device, start: seconds)
-                        try session.start()
+                        let session = try await ExclusiveIntegerSession(flac: url, device: device, start: seconds)
+                        try await session.start()
+                        guard !Task.isCancelled, self.generation == token else { session.stop(); return }
                         self.integerPCM = session
                         self.signalMessage = .key("integer.signal")
                         self.detailMessage = .key("integer.path", .literal(device.name), .literal("\(session.sampleRate / 1000)"))
-                    } catch { self.fail(.key("integer.failed", .literal(ExclusiveIntegerSession.pcmError(error)))) }
+                    } catch {
+                        guard !Task.isCancelled, self.generation == token else { return }
+                        self.fail(.key("integer.failed", .literal(ExclusiveIntegerSession.pcmError(error))))
+                    }
                     return
                 }
                 if !song.isDSD {
@@ -613,12 +633,16 @@ final class MuseModel: ObservableObject {
                 if pcmOnly { reason = .key("dop.routeChanged") }
                 else if self.confirmedMultiplier > 0 {
                     do {
-                        let session = try ExclusiveIntegerSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
-                        try session.start()
+                        let session = try await ExclusiveIntegerSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
+                        try await session.start()
+                        guard !Task.isCancelled, self.generation == token else { session.stop(); return }
                         self.dop = session; self.isDoP = true; self.signalMessage = .literal("\(label) · DoP")
                         self.detailMessage = .key("signal.dop", .literal(label), .literal("\(song.rate / 16000)"), .literal(device.name))
                         return
-                    } catch { reason = .literal(error.localizedDescription) }
+                    } catch {
+                        guard !Task.isCancelled, self.generation == token else { return }
+                        reason = .literal(error.localizedDescription)
+                    }
                 }
                 self.configurePCMAccess(device, sharedReason: sharedReason)
                 if self.preferDSDPCMRate, HAL.usb(device.id) {
@@ -668,9 +692,13 @@ final class MuseModel: ObservableObject {
         headTask = Task(priority: .utility) { [weak self] in
             do {
                 let url: URL
-                if let track = song.sacd { url = try await SACD.materialize(track, from: song.url) }
-                else { url = song.url }
-                let head = try await PCMHead.decode(url, rate: rate, executable: executable)
+                let asset: SACDAsset?
+                if let track = song.sacd {
+                    let prepared = try await SACD.materialize(track, from: song.url)
+                    asset = prepared; url = prepared.url
+                }
+                else { url = song.url; asset = nil }
+                let head = try await PCMHead.decode(url, rate: rate, executable: executable, asset: asset)
                 try Task.checkCancellation()
                 if self?.headSongID == song.id { self?.nextHead = head }
             } catch {

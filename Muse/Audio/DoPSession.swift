@@ -1,27 +1,113 @@
 import Foundation
 import CoreAudio
+import os
+
+enum ExclusiveAudioControl {
+    static let queue = DispatchQueue(label: "Muse.DoP.control", qos: .userInitiated)
+
+    static func run<Value>(_ body: @escaping () throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try body() }) }
+        }
+    }
+
+    static func prepare<Value>(_ body: @escaping () throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        let result = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try body() })
+            }
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    static func drain() async {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+    }
+}
 
 /// One shot. Pause/seek by stopping, then creating a fresh session with the desired start time.
 /// `confirmedMultiplier` is the user's per-UID DAC ceiling, not a rate to try on a device.
-final class ExclusiveIntegerSession {
-    private static let key = DispatchSpecificKey<Int>()
-    private static let control: DispatchQueue = {
-        let q = DispatchQueue(label:"Muse.DoP.control",qos:.userInitiated)
-        q.setSpecific(key:key,value:1)
-        return q
-    }()
+final class ExclusiveIntegerSession: @unchecked Sendable {
+    private let driver: ExclusiveIntegerDriver
+    var position: Double { driver.position }
+    var finished: Bool { driver.finished }
+    var failure: String? { driver.failure }
+    var sampleRate: Double { driver.sampleRate }
+
+    init(url: URL, device: MuseDevice, confirmedMultiplier: Int, start: Double) async throws {
+        driver = try await ExclusiveAudioControl.prepare {
+            try ExclusiveIntegerDriver(url: url, device: device, confirmedMultiplier: confirmedMultiplier, start: start)
+        }
+    }
+
+    init(flac: URL, device: MuseDevice, start: Double) async throws {
+        driver = try await ExclusiveAudioControl.prepare {
+            guard HAL.usb(device.id) else { throw MuseError.message(L10n.text("integer.usb")) }
+            return try ExclusiveIntegerDriver(flac: flac, device: device, start: start)
+        }
+    }
+
+    init(networkDSD: NetworkDSDSource, device: MuseDevice, confirmedMultiplier: Int) throws {
+        driver = try ExclusiveIntegerDriver(networkDSD: networkDSD, device: device, confirmedMultiplier: confirmedMultiplier)
+    }
+
+    func start() async throws {
+        try await withTaskCancellationHandler {
+            do {
+                try Task.checkCancellation()
+                try await ExclusiveAudioControl.run { [driver] in try driver.start() }
+                try Task.checkCancellation()
+            } catch {
+                stop()
+                await ExclusiveAudioControl.drain()
+                throw error
+            }
+        } onCancel: { stop() }
+    }
+
+    func stop() {
+        driver.interrupt()
+        ExclusiveAudioControl.queue.async { [driver] in driver.stop() }
+    }
+
+    deinit {
+        driver.interrupt()
+        ExclusiveAudioControl.queue.async { [driver] in driver.stop() }
+    }
+
+    static func pcmError(_ error: Error) -> String { ExclusiveIntegerDriver.pcmError(error) }
+}
+
+// Mutable device state belongs to the control queue; only status/interrupt cross threads.
+private final class ExclusiveIntegerDriver {
     private static let notifications = DispatchQueue(label:"Muse.DoP.route-events",qos:.userInteractive)
     private let device: MuseDevice
     private let confirmed: Int?
     private let source: any IntegerStreamSource
     private let origin: UInt64
     private var stream: UInt32 = 0
-    private var hogged = false, used = false, ended = false, configured = false
-    private var errorText: String?
+    private var hogged = false, used = false, configured = false
+    private struct Status {
+        var ring: DoPBuffer?
+        var ended = false
+        var error: String?
+        var interrupted = false
+    }
+    private let playbackStatus = OSAllocatedUnfairLock(initialState: Status())
+    private var ended: Bool {
+        get { playbackStatus.withLock { $0.ended } }
+        set { playbackStatus.withLock { $0.ended = newValue } }
+    }
+    private var errorText: String? {
+        get { playbackStatus.withLock { $0.error } }
+        set { playbackStatus.withLock { $0.error = newValue } }
+    }
     private var oldRate: Double?, oldPhysical: AudioStreamBasicDescription?, oldVirtual: AudioStreamBasicDescription?
     private var proc: AudioDeviceIOProcID?
     private var ring: DoPBuffer?
-    private var readAhead: LocalDSDReadAhead?
+    private var readAhead: LocalAudioReadAhead?
     private var clock: DispatchSourceTimer?
     private var listeners: [(UInt32,AudioObjectPropertyAddress,AudioObjectPropertyListenerBlock)] = []
     private var id: UInt32 { device.id }
@@ -37,6 +123,7 @@ final class ExclusiveIntegerSession {
     private var lastProgress: Int64 = -1
     private var lastProgressTime: UInt64 = 0
     private var changeDeadline: UInt64 = 0
+    private var restoring = false
 
     init(url: URL, device: MuseDevice, confirmedMultiplier: Int, start: Double) throws {
         source = try DSDSource(url:url)
@@ -62,16 +149,21 @@ final class ExclusiveIntegerSession {
         try AudioOutputs.authorize(device, rate: source.carrier, confirmed: confirmedMultiplier)
     }
 
-    private func synchronized<T>(_ body: () throws -> T) rethrows -> T {
-        let q = Self.control
-        if DispatchQueue.getSpecific(key:Self.key) != nil { return try body() }
-        return try q.sync(execute:body)
+    func interrupt() {
+        playbackStatus.withLock {
+            $0.interrupted = true
+            $0.ring?.invalidate(4)
+        }
+    }
+    private func checkInterrupted() throws {
+        if playbackStatus.withLock({ $0.interrupted }) { throw CancellationError() }
     }
     var position: Double {
-        synchronized { min(source.duration,Double(origin+UInt64(ring?.consumed ?? 0))/rate) }
+        let buffer = playbackStatus.withLock { $0.ring }
+        return min(source.duration, Double(origin + UInt64(buffer?.consumed ?? 0))/rate)
     }
-    var finished: Bool { synchronized { ended } }
-    var failure: String? { synchronized { errorText } }
+    var finished: Bool { ended }
+    var failure: String? { errorText }
 
     private var sameDevice: Bool { HAL.uid(id) == device.uid && HAL.alive(id) && HAL.usb(id) }
     private var owns: Bool { sameDevice && HAL.value(id,kAudioDevicePropertyHogMode,zero:pid_t(-1)) == getpid() }
@@ -87,6 +179,7 @@ final class ExclusiveIntegerSession {
     }
     private func waitFor(_ condition: () -> Bool) throws {
         while DispatchTime.now().uptimeNanoseconds < changeDeadline {
+            if !restoring { try checkInterrupted() }
             guard owns, HAL.outputs(id) == [stream] else { throw DoPError.unsafeRoute(L10n.text("dop.lostDevice")) }
             if condition() { return }
             Thread.sleep(forTimeInterval:0.01)
@@ -121,13 +214,13 @@ final class ExclusiveIntegerSession {
     }
 
     func start() throws {
-        try synchronized {
-            guard !used else { throw DoPError.unsafeRoute(L10n.text("dop.reused")) }
-            used = true
-            if origin == source.frames { ended = true; return }
-            do { try open() }
-            catch { errorText = error.localizedDescription; close(); throw error }
-        }
+        try checkInterrupted()
+        guard !used else { throw DoPError.unsafeRoute(L10n.text("dop.reused")) }
+        used = true
+        if origin == source.frames { ended = true; return }
+        do { try open() }
+        catch is CancellationError { close(); throw CancellationError() }
+        catch { errorText = error.localizedDescription; close(); throw error }
     }
 
     private func open() throws {
@@ -139,6 +232,7 @@ final class ExclusiveIntegerSession {
         guard streams.count == 1, HAL.value(id,kAudioDevicePropertyHogMode,zero:pid_t(-1)) == -1 else {
             throw DoPError.unsafeRoute(L10n.text("dop.busy"))
         }
+        try checkInterrupted()
         stream = streams[0]
         try HAL.set(id,kAudioDevicePropertyHogMode,getpid())
         hogged = true
@@ -169,7 +263,12 @@ final class ExclusiveIntegerSession {
         }
         let r = DoPBuffer(layout:layout,total:source.frames-origin,capacity:max(1,Int(rate/4)), dsd: confirmed != nil)
         ring = r
+        playbackStatus.withLock {
+            $0.ring = r
+            if $0.interrupted { r.invalidate(4) }
+        }
         try fill(r)
+        try checkInterrupted()
         // The block owns the buffer, never the session. A late notification/callback after
         // disconnection cannot dereference a released client refCon or follow the default route.
         guard AudioDeviceCreateIOProcIDWithBlock(&proc,id,nil,{ _,_,_,out,_ in r.render(out) }) == noErr,
@@ -190,12 +289,14 @@ final class ExclusiveIntegerSession {
             listeners.append((obj,a,listener))
         }
         guard verified(r), r.fault == 0 else { throw DoPError.unsafeRoute(L10n.text("dop.changed")) }
+        try checkInterrupted()
         let status = AudioDeviceStart(id,proc)
         guard status == noErr else { throw DoPError.io(L10n.text("dop.startError", "\(status)")) }
-        if let file = source as? DSDSource, r.produced < r.total {
-            readAhead = LocalDSDReadAhead(source: file, from: origin + UInt64(r.produced))
+        try checkInterrupted()
+        if !(source is NetworkDSDSource), r.produced < r.total {
+            readAhead = LocalAudioReadAhead(source: source, from: origin + UInt64(r.produced), origin: origin, layout: layout)
         }
-        let t = DispatchSource.makeTimerSource(queue:Self.control)
+        let t = DispatchSource.makeTimerSource(queue: ExclusiveAudioControl.queue)
         t.schedule(deadline:.now(),repeating:.milliseconds(8),leeway:.milliseconds(1))
         t.setEventHandler { [weak self] in self?.pump() }
         clock = t; t.resume()
@@ -204,6 +305,7 @@ final class ExclusiveIntegerSession {
         // Snapshot free space: a slow producer cannot loop forever chasing the IOProc.
         var space = r.capacity - Int(r.produced-r.consumed)
         while space > 0 && r.produced < r.total && r.fault == 0 {
+            try checkInterrupted()
             let frame = origin + UInt64(r.produced)
             let packet = try readAhead?.packet(frame: frame, origin: origin, limit: space, layout: r.layout)
                 ?? source.packet(frame: frame, origin: origin, limit: space, layout: r.layout)
@@ -215,6 +317,7 @@ final class ExclusiveIntegerSession {
     }
     private func pump() {
         guard let r = ring, clock != nil else { return }
+        if playbackStatus.withLock({ $0.interrupted }) { close(); return }
         do {
             switch r.fault {
             case 0: break
@@ -232,10 +335,11 @@ final class ExclusiveIntegerSession {
             try fill(r)
         } catch { errorText = confirmed == nil ? Self.pcmError(error) : error.localizedDescription; close() }
     }
-    func stop() { synchronized { used = true; close() } }
-    deinit { synchronized { close() } }
+    func stop() { used = true; close() }
 
     private func close() {
+        restoring = true
+        defer { restoring = false }
         readAhead?.stop(); readAhead = nil
         clock?.cancel(); clock = nil
         ring?.invalidate(4)

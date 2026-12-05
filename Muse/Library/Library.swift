@@ -46,6 +46,16 @@ enum MuseError: LocalizedError {
 }
 
 enum MusicLibrary {
+    actor CacheWriter {
+        func save(_ index: Index, to url: URL) throws {
+            try Task.checkCancellation()
+            let data = try JSONEncoder().encode(index)
+            try Task.checkCancellation()
+            try data.write(to: url, options: .atomic)
+        }
+    }
+    static let cacheWriter = CacheWriter()
+
     static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Muse", isDirectory: true)
