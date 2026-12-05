@@ -84,6 +84,15 @@ struct ID3v2File {
         let major = head[3]
         let tagSize = Int(syncsafe(head[6], head[7], head[8], head[9]))
         guard UInt64(10 + tagSize) <= available else { throw ID3Error.truncated }
+        if major == 3 && head[5] & 0x80 != 0 {
+            // v2.3 inserts unsynchronization bytes across the whole tag, so
+            // the stored frame lengths cannot be used for file seeks.
+            let payload = handle.readData(ofLength: tagSize)
+            guard payload.count == tagSize else { throw ID3Error.truncated }
+            let parsed = try parse(head + payload, url: URL(fileURLWithPath: "/"))
+            try Task.checkCancellation()
+            return encodeTag(frames: parsed.frames.filter { $0.id == "TIT2" || $0.id == "TRCK" }, padding: 0)
+        }
         let end = 10 + tagSize
         var p = 10
         if head[5] & 0x40 != 0, p + 4 <= end {
@@ -126,7 +135,8 @@ struct ID3v2File {
         return head
     }
 
-    static func parse(_ data: Data, url: URL) throws -> ID3v2File {
+    static func parse(_ original: Data, url: URL) throws -> ID3v2File {
+        var data = original
         guard data.count >= 10 else { throw ID3Error.truncated }
         let hasID3 = data[0] == 0x49 && data[1] == 0x44 && data[2] == 0x33  // "ID3"
         guard hasID3 else {
@@ -136,8 +146,14 @@ struct ID3v2File {
         let major = data[3]
         let _    = data[4]   // revision (ignored)
         let flags = data[5]
-        let tagSize = Int(syncsafe(data[6], data[7], data[8], data[9]))
+        var tagSize = Int(syncsafe(data[6], data[7], data[8], data[9]))
         guard data.count >= 10 + tagSize else { throw ID3Error.truncated }
+        let originalEnd = 10 + tagSize
+        if major == 3 && flags & 0x80 != 0 {
+            let payload = deunsynchronized(data.subdata(in: 10..<originalEnd))
+            data = data.prefix(10) + payload
+            tagSize = payload.count
+        }
 
         var p = 10
         // Skip extended header if present.
@@ -163,16 +179,43 @@ struct ID3v2File {
             } else {
                 size = Int(beUInt32(data, p+4))
             }
-            // frame flags at p+8, p+9 (2 bytes) — not honoured for writing
+            let formatFlags = data[p + 9]
             let dataStart = p + 10
             guard dataStart + size <= end else { break }
-            let frameData = data.subdata(in: dataStart..<(dataStart + size))
-            frames.append(ID3Frame(id: id, data: frameData))
+            var frameData = data.subdata(in: dataStart..<(dataStart + size))
             p = dataStart + size
+            if major >= 4 {
+                // Compressed/encrypted frames cannot be decoded as plain text.
+                if formatFlags & 0x0C != 0 { continue }
+                if flags & 0x80 != 0 || formatFlags & 0x02 != 0 {
+                    frameData = deunsynchronized(frameData)
+                }
+                let prefix = (formatFlags & 0x40 != 0 ? 1 : 0) + (formatFlags & 0x01 != 0 ? 4 : 0)
+                guard frameData.count >= prefix else { continue }
+                frameData = Data(frameData.dropFirst(prefix))
+            } else {
+                if formatFlags & 0xC0 != 0 { continue }
+                if formatFlags & 0x20 != 0 {
+                    guard !frameData.isEmpty else { continue }
+                    frameData = Data(frameData.dropFirst())
+                }
+            }
+            frames.append(ID3Frame(id: id, data: frameData))
         }
 
-        let body = data.subdata(in: end..<data.count)
+        let body = original.subdata(in: originalEnd..<original.count)
         return ID3v2File(url: url, frames: frames, body: body)
+    }
+
+    private static func deunsynchronized(_ data: Data) -> Data {
+        var output = Data()
+        output.reserveCapacity(data.count)
+        var previous: UInt8?
+        for byte in data {
+            if previous != 0xFF || byte != 0 { output.append(byte) }
+            previous = byte
+        }
+        return output
     }
 
     // MARK: High-level accessors (Vorbis-style keys)
@@ -207,11 +250,18 @@ struct ID3v2File {
     func decoded() -> (entries: [(key: String, value: String)], cover: (data: Data, mime: String)?) {
         var out: [(String, String)] = []
         var cover: (Data, String)?
+        var coverType: UInt8?
 
         for f in frames {
             switch f.id {
+            case "TXXX":
+                if let tag = ID3Frame.decodeTXXX(f.data) { out.append(tag) }
             case "APIC":
-                if let pic = ID3Frame.decodeAPIC(f.data) { cover = (pic.data, pic.mime) }
+                if let pic = ID3Frame.decodeAPIC(f.data),
+                   cover == nil || (pic.type == 3 && coverType != 3) {
+                    cover = (pic.data, pic.mime)
+                    coverType = pic.type
+                }
             case "TRCK":
                 if let s = ID3Frame.decodeText(f.data) {
                     let (n, t) = splitSlash(s)
@@ -364,7 +414,9 @@ struct ID3v2File {
             | Int(header[9] & 0x7F)
         // Bit 4 of flags indicates a 10-byte footer in ID3v2.4.
         let footer = (major >= 4 && (flags & 0x10) != 0) ? 10 : 0
-        return 10 + tagSize + footer
+        let offset = 10 + tagSize + footer
+        guard UInt64(offset) <= (try h.seekToEnd()) else { throw ID3Error.truncated }
+        return offset
     }
 
     /// Encodes an ID3v2.3 tag (header + frames + padding).
@@ -419,6 +471,15 @@ struct ID3Frame {
         let raw = decodeString(d.subdata(in: p..<d.endIndex), encoding: enc) ?? ""
         // Trim trailing null terminators that some encoders leave in the payload.
         return raw.trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
+    }
+
+    static func decodeTXXX(_ d: Data) -> (String, String)? {
+        guard let encoding = d.first else { return nil }
+        let (key, after) = readTerminatedString(d, from: d.startIndex + 1, encoding: encoding)
+        guard !key.isEmpty, after < d.endIndex,
+              let value = decodeString(d.subdata(in: after..<d.endIndex), encoding: encoding)
+        else { return nil }
+        return (key.uppercased(), value.trimmingCharacters(in: CharacterSet(charactersIn: "\0")))
     }
 
     static func decodeAPIC(_ d: Data) -> (data: Data, mime: String, type: UInt8)? {

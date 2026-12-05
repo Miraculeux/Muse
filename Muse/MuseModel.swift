@@ -132,6 +132,7 @@ final class MuseModel: ObservableObject {
         volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
     }
     private let preferences: UserDefaults, directory: URL
+    private let deviceProvider: () -> [MuseDevice]
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?
     private var history: [Song] = []
     private var generation = UUID(), scanID = UUID()
@@ -156,9 +157,11 @@ final class MuseModel: ObservableObject {
     }
 
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true,
-         playbackActivity: PlaybackActivity = PlaybackActivity()) {
+         playbackActivity: PlaybackActivity = PlaybackActivity(),
+         deviceProvider: @escaping () -> [MuseDevice] = AudioOutputs.list) {
         self.preferences = preferences; self.directory = directory
         self.playbackActivity = playbackActivity
+        self.deviceProvider = deviceProvider
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
@@ -282,7 +285,7 @@ final class MuseModel: ObservableObject {
         return devices.first { $0.uid == uid }
     }
     func refreshDevices() {
-        devices = AudioOutputs.list()
+        devices = deviceProvider()
         confirmedMultiplier = effectiveDevice.map(dopLimit(for:)) ?? 0
         remoteLAN?.updateCapabilities()
     }
@@ -498,8 +501,8 @@ final class MuseModel: ObservableObject {
         if let id = scrub.nativeID {
             guard nativeScrubID == id else { return }
             let duration = playbackClock.duration
-            let target = max(0, min(seconds, duration))
-            if target == duration { seek(target); return }
+            let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+            if duration > 0, target == duration { seek(target); return }
             position = target
             if let file = exclusiveFile {
                 nativeScrubID = nil
@@ -536,7 +539,9 @@ final class MuseModel: ObservableObject {
             return
         }
         seek(seconds)
-        if scrub.resume, position < playbackClock.duration { begin(current, at: position, pcmOnly: forcePCM) }
+        if scrub.resume, playbackClock.duration <= 0 || position < playbackClock.duration {
+            begin(current, at: position, pcmOnly: forcePCM)
+        }
     }
 
     private func stopTransport(keepPCMLease: Bool = false) {
@@ -665,10 +670,11 @@ final class MuseModel: ObservableObject {
                         self.rateNote = note
                     }
                     if self.pcmLease != nil {
-                        self.exclusiveFile = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume) { [weak self] in
+                        let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume) { [weak self] in
                             guard let self, self.generation == token, self.exclusiveFile != nil else { return }
                             self.trackFinished()
                         }
+                        self.exclusiveFile = file; self.playbackClock.duration = file.duration
                         self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
                         self.detailMessage = self.pcmDetail(song, device)
                         self.prepareNext()

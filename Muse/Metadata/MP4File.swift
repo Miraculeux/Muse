@@ -32,7 +32,7 @@ struct MP4File {
     static func read(_ url: URL) throws -> MP4File {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        let size = (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64($0) } ?? 0
+        let size = try handle.seekToEnd()
         let atoms = try AtomParser.parseSiblings(handle: handle, start: 0, end: size)
         return MP4File(url: url, topAtoms: atoms, fileSize: size)
     }
@@ -153,6 +153,12 @@ struct MP4File {
 
     fileprivate func writeReplacingMetadata(entries: [(key: String, value: String)],
                                             cover: Cover?) throws {
+        guard !topAtoms.contains(where: { $0.type == "moof" }),
+              !topAtoms.contains(where: { $0.children.contains(where: { $0.type == "mvex" }) })
+        else {
+            throw NSError(domain: "MediaTagger.MP4", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Writing fragmented MP4 is not supported"])
+        }
         guard let moovIdx = topAtoms.firstIndex(where: { $0.type == "moov" }) else {
             throw NSError(domain: "MediaTagger.MP4", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "No moov atom"])
@@ -178,7 +184,7 @@ struct MP4File {
         let mdatShifts = topAtoms.contains { $0.start > moov.start && $0.type == "mdat" }
         let patchedMoov: Data
         if mdatShifts && delta != 0 {
-            patchedMoov = Self.patchChunkOffsets(in: newMoov, delta: delta)
+            patchedMoov = try Self.patchChunkOffsets(in: newMoov, delta: delta, shiftedFrom: moov.end)
         } else {
             patchedMoov = newMoov
         }
@@ -259,7 +265,7 @@ struct MP4File {
     /// from the original. If udta or meta is missing, they are created.
     private static func rebuildMoov(originalMoov: Data, newIlst: Data) -> Data {
         // Parse just enough of moov to find udta & meta.
-        let moovHeaderSize = 8
+        let moovHeaderSize = originalMoov.beUInt32 == 1 ? 16 : 8
         let moovBody = originalMoov.subdata(in: moovHeaderSize..<originalMoov.count)
         let children = AtomParser.parseInMemorySiblings(moovBody)
 
@@ -286,7 +292,7 @@ struct MP4File {
     }
 
     private static func rebuildUdta(originalUdta: Data, newIlst: Data) -> Data {
-        let udtaBody = originalUdta.subdata(in: 8..<originalUdta.count)
+        let udtaBody = originalUdta.subdata(in: (originalUdta.beUInt32 == 1 ? 16 : 8)..<originalUdta.count)
         let children = AtomParser.parseInMemorySiblings(udtaBody)
 
         var newUdtaBody = Data()
@@ -309,7 +315,7 @@ struct MP4File {
 
     private static func rebuildMeta(originalMeta: Data, newIlst: Data) -> Data {
         // meta is a "full atom": 4 bytes version+flags, then children.
-        let body = originalMeta.subdata(in: 8..<originalMeta.count)
+        let body = originalMeta.subdata(in: (originalMeta.beUInt32 == 1 ? 16 : 8)..<originalMeta.count)
         let prefix = body.subdata(in: 0..<min(4, body.count))
         let childArea = body.subdata(in: min(4, body.count)..<body.count)
         let children = AtomParser.parseInMemorySiblings(childArea)
@@ -423,30 +429,38 @@ struct MP4File {
     // MARK: - Patch chunk offsets
 
     /// Walk `moov`'s descendants in-place (in the rebuilt bytes) and add `delta`
-    /// to every entry of every `stco` (32-bit) / `co64` (64-bit) chunk-offset
-    /// table. Top-level atom order is preserved, so chunk offsets simply shift.
-    private static func patchChunkOffsets(in moovData: Data, delta: Int64) -> Data {
+    /// to `stco` / `co64` entries referencing bytes after the original moov.
+    /// Media before moov stays at its original position.
+    private static func patchChunkOffsets(in moovData: Data, delta: Int64, shiftedFrom: UInt64) throws -> Data {
         var data = moovData
         // Walk any nested atoms; visit `stco` and `co64` payloads.
-        patchAtomTreeInPlace(data: &data, start: 0, end: data.count, delta: delta)
+        try patchAtomTreeInPlace(data: &data, start: 0, end: data.count, delta: delta, shiftedFrom: shiftedFrom)
         return data
     }
 
-    private static func patchAtomTreeInPlace(data: inout Data, start: Int, end: Int, delta: Int64) {
+    private static func patchAtomTreeInPlace(data: inout Data, start: Int, end: Int,
+                                           delta: Int64, shiftedFrom: UInt64, depth: Int = 0) throws {
+        guard depth < 64 else { throw CocoaError(.fileReadCorruptFile) }
         var p = start
         while p + 8 <= end {
-            let size = Int(data.subdata(in: p..<p+4).beUInt32)
-            guard size >= 8, p + size <= end else { return }
+            let size32 = data.subdata(in: p..<p+4).beUInt32
+            let headerSize = size32 == 1 ? 16 : 8
+            guard headerSize <= end - p else { throw CocoaError(.fileReadCorruptFile) }
+            let rawSize = size32 == 1 ? data.subdata(in: p+8..<p+16).beUInt64
+                : size32 == 0 ? UInt64(end - p) : UInt64(size32)
+            guard rawSize >= UInt64(headerSize), rawSize <= UInt64(end - p) else { throw CocoaError(.fileReadCorruptFile) }
+            let size = Int(rawSize)
             let type = String(data: data.subdata(in: p+4..<p+8), encoding: .isoLatin1) ?? ""
-            let payloadStart = p + 8
+            let payloadStart = p + headerSize
             let payloadEnd   = p + size
             switch type {
             case "moov", "trak", "mdia", "minf", "stbl", "edts", "udta":
-                patchAtomTreeInPlace(data: &data, start: payloadStart, end: payloadEnd, delta: delta)
+                try patchAtomTreeInPlace(data: &data, start: payloadStart, end: payloadEnd,
+                                         delta: delta, shiftedFrom: shiftedFrom, depth: depth + 1)
             case "stco":
-                patchStco32(data: &data, start: payloadStart, end: payloadEnd, delta: delta)
+                try patchStco32(data: &data, start: payloadStart, end: payloadEnd, delta: delta, shiftedFrom: shiftedFrom)
             case "co64":
-                patchCo64(data: &data, start: payloadStart, end: payloadEnd, delta: delta)
+                try patchCo64(data: &data, start: payloadStart, end: payloadEnd, delta: delta, shiftedFrom: shiftedFrom)
             default:
                 break
             }
@@ -454,29 +468,37 @@ struct MP4File {
         }
     }
 
-    private static func patchStco32(data: inout Data, start: Int, end: Int, delta: Int64) {
+    private static func patchStco32(data: inout Data, start: Int, end: Int,
+                                    delta: Int64, shiftedFrom: UInt64) throws {
         // 4 bytes version+flags, 4 bytes entry_count, then N * 4 bytes offsets
-        guard start + 8 <= end else { return }
+        guard start + 8 <= end else { throw CocoaError(.fileReadCorruptFile) }
         let count = Int(data.subdata(in: start+4..<start+8).beUInt32)
         var off = start + 8
         for _ in 0..<count {
-            guard off + 4 <= end else { return }
+            guard off + 4 <= end else { throw CocoaError(.fileReadCorruptFile) }
             let cur = Int64(data.subdata(in: off..<off+4).beUInt32)
-            let new = UInt32(truncatingIfNeeded: cur + delta)
-            data.replaceSubrange(off..<off+4, with: new.beBytes)
+            if UInt64(cur) >= shiftedFrom {
+                guard let new = UInt32(exactly: cur + delta) else { throw POSIXError(.EFBIG) }
+                data.replaceSubrange(off..<off+4, with: new.beBytes)
+            }
             off += 4
         }
     }
 
-    private static func patchCo64(data: inout Data, start: Int, end: Int, delta: Int64) {
-        guard start + 8 <= end else { return }
+    private static func patchCo64(data: inout Data, start: Int, end: Int,
+                                 delta: Int64, shiftedFrom: UInt64) throws {
+        guard start + 8 <= end else { throw CocoaError(.fileReadCorruptFile) }
         let count = Int(data.subdata(in: start+4..<start+8).beUInt32)
         var off = start + 8
         for _ in 0..<count {
-            guard off + 8 <= end else { return }
-            let cur = Int64(bitPattern: data.subdata(in: off..<off+8).beUInt64)
-            let new = UInt64(bitPattern: cur + delta)
-            data.replaceSubrange(off..<off+8, with: new.beBytes)
+            guard off + 8 <= end else { throw CocoaError(.fileReadCorruptFile) }
+            let cur = data.subdata(in: off..<off+8).beUInt64
+            if cur >= shiftedFrom {
+                let (new, overflow) = delta >= 0 ? cur.addingReportingOverflow(UInt64(delta))
+                    : cur.subtractingReportingOverflow(UInt64(-delta))
+                guard !overflow else { throw POSIXError(.EFBIG) }
+                data.replaceSubrange(off..<off+8, with: new.beBytes)
+            }
             off += 8
         }
     }
@@ -523,18 +545,19 @@ fileprivate struct Atom {
     let start: UInt64
     /// Absolute byte offset just past the atom (start + size).
     let end: UInt64
+    let headerLength: UInt64
     /// Children (only populated for known container types).
     let children: [Atom]
     /// Source: nil = comes from the on-disk file (use file handle / range).
     let inMemory: Data?
 
     func readPayload(from url: URL) -> Data {
-        if let d = inMemory { return d.subdata(in: 8..<d.count) }
+        if let d = inMemory { return d.subdata(in: Int(headerLength)..<d.count) }
         guard let h = try? FileHandle(forReadingFrom: url) else { return Data() }
         defer { try? h.close() }
         do {
-            try h.seek(toOffset: start + 8)
-            return try h.read(upToCount: Int(end - start - 8)) ?? Data()
+            try h.seek(toOffset: start + headerLength)
+            return try h.read(upToCount: Int(end - start - headerLength)) ?? Data()
         } catch { return Data() }
     }
 
@@ -568,34 +591,36 @@ fileprivate enum AtomParser {
     ]
 
     /// Parse sibling atoms from a file handle in [start, end).
-    static func parseSiblings(handle: FileHandle, start: UInt64, end: UInt64) throws -> [Atom] {
+    static func parseSiblings(handle: FileHandle, start: UInt64, end: UInt64, depth: Int = 0) throws -> [Atom] {
+        guard depth < 64, start <= end else { throw CocoaError(.fileReadCorruptFile) }
         var out: [Atom] = []
         var p = start
         while p + 8 <= end {
             try handle.seek(toOffset: p)
-            guard let header = try handle.read(upToCount: 8), header.count == 8 else { break }
+            guard let header = try handle.read(upToCount: 8), header.count == 8 else { throw CocoaError(.fileReadCorruptFile) }
             var size = UInt64(header.subdata(in: 0..<4).beUInt32)
             let type = String(data: header.subdata(in: 4..<8), encoding: .isoLatin1) ?? "????"
             var headerLen: UInt64 = 8
             if size == 1 {
-                guard let ext = try handle.read(upToCount: 8), ext.count == 8 else { break }
+                guard let ext = try handle.read(upToCount: 8), ext.count == 8 else { throw CocoaError(.fileReadCorruptFile) }
                 size = ext.beUInt64
                 headerLen = 16
             } else if size == 0 {
                 size = end - p
             }
-            guard size >= headerLen, p + size <= end else { break }
+            guard size >= headerLen, size <= end - p else { throw CocoaError(.fileReadCorruptFile) }
             let atomEnd = p + size
 
             var children: [Atom] = []
             if containers.contains(type) {
                 var childStart = p + headerLen
                 if type == "meta" { childStart += 4 } // full box
-                children = try parseSiblings(handle: handle, start: childStart, end: atomEnd)
+                children = try parseSiblings(handle: handle, start: childStart, end: atomEnd, depth: depth + 1)
             }
-            out.append(Atom(type: type, start: p, end: atomEnd, children: children, inMemory: nil))
+            out.append(Atom(type: type, start: p, end: atomEnd, headerLength: headerLen, children: children, inMemory: nil))
             p = atomEnd
         }
+        guard p == end else { throw CocoaError(.fileReadCorruptFile) }
         return out
     }
 
@@ -622,6 +647,7 @@ fileprivate enum AtomParser {
             let slice = data.subdata(in: p..<atomEnd)
             out.append(Atom(type: type,
                             start: UInt64(p), end: UInt64(atomEnd),
+                            headerLength: UInt64(headerLen),
                             children: [], inMemory: slice))
             p = atomEnd
         }

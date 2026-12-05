@@ -10,12 +10,9 @@ import Foundation
 ///   * `Attachments` — `AttachedFile`(FileName, FileMimeType, FileData,
 ///                     FileUID) entries; we use the first image one as cover.
 ///
-/// Writing strategy: rather than recompute every parent size after editing,
-/// we rewrite the file with the `Segment` declared as **unknown-length**
-/// (VINT 0xFF). All original Segment children except `Tags`, `Attachments`
-/// and `SeekHead` are kept verbatim; the new `Tags` and `Attachments` are
-/// appended at the end. `SeekHead` is dropped — Matroska spec allows this
-/// (players linear-scan when SeekHead is absent), avoiding stale offsets.
+/// Writing preserves Segment-relative positions by replacing old metadata
+/// and seek headers with equal-sized Void elements. New metadata is appended;
+/// cues, media and non-image attachments retain their original offsets.
 enum MatroskaError: Error, LocalizedError {
     case notMatroska
     case truncated
@@ -99,7 +96,7 @@ struct MatroskaFile {
                 segmentBodyEnd: segBodyEndInHead
             )
             if !seekTargets.isEmpty {
-                if let off = seekTargets[EBML.IDs.tags] {
+                if let off = seekTargets[EBML.IDs.tags], off <= fileSize - segmentBodyAbs {
                     if let body = try readElementBody(
                         handle: handle, fileSize: fileSize,
                         absOffset: segmentBodyAbs + off,
@@ -108,7 +105,7 @@ struct MatroskaFile {
                         entries.append(contentsOf: decodeTags(body, start: 0, end: body.count))
                     }
                 }
-                if !summaryOnly, let off = seekTargets[EBML.IDs.attachments] {
+                if !summaryOnly, let off = seekTargets[EBML.IDs.attachments], off <= fileSize - segmentBodyAbs {
                     if let body = try readElementBody(
                         handle: handle, fileSize: fileSize,
                         absOffset: segmentBodyAbs + off,
@@ -117,13 +114,16 @@ struct MatroskaFile {
                         cover = decodeAttachmentsForCover(body, start: 0, end: body.count)
                     }
                 }
-                return MatroskaFile(url: url, entries: entries, cover: cover)
+                if !entries.isEmpty && (summaryOnly || cover != nil) {
+                    return MatroskaFile(url: url, entries: entries, cover: cover)
+                }
+                entries.removeAll()
+                cover = nil
             }
         }
 
         // 4. Fallback: stream Segment children directly from the FileHandle,
-        //    stopping at the first Cluster. Tags/Attachments are required to
-        //    appear before the first Cluster when no SeekHead is present.
+        //    seeking past known-size Clusters to find metadata at the tail.
         var abs = segmentBodyAbs
         while abs < segmentBodyEndAbs {
             if summaryOnly { try Task.checkCancellation() }
@@ -132,9 +132,11 @@ struct MatroskaFile {
                 ? readElementHeader(handle: handle)
                 : handle.readData(ofLength: 16)
             guard let (id, idLen) = EBML.readID(hdr, at: 0),
-                  let (size, sizeLen, _) = EBML.readSize(hdr, at: idLen)
+                  let (size, sizeLen, unknown) = EBML.readSize(hdr, at: idLen)
             else { break }
             let bodyAbs = abs + UInt64(idLen + sizeLen)
+            guard bodyAbs <= segmentBodyEndAbs else { throw MatroskaError.truncated }
+            if unknown { break }
             let bodyEndAbs = min(bodyAbs + size, segmentBodyEndAbs)
             switch id {
             case EBML.IDs.tags:
@@ -147,8 +149,6 @@ struct MatroskaFile {
                 if cover == nil {
                     cover = decodeAttachmentsForCover(body, start: 0, end: body.count)
                 }
-            case EBML.IDs.cluster:
-                return MatroskaFile(url: url, entries: entries, cover: cover)
             default:
                 break
             }
@@ -222,7 +222,7 @@ struct MatroskaFile {
                                         fileSize: UInt64,
                                         absOffset: UInt64,
                                         expectedID: UInt64) throws -> Data? {
-        guard absOffset + 16 <= fileSize else { return nil }
+        guard absOffset < fileSize else { return nil }
         try handle.seek(toOffset: absOffset)
         let hdr = handle.readData(ofLength: 16)
         guard let (id, idLen) = EBML.readID(hdr, at: 0),
@@ -253,6 +253,7 @@ struct MatroskaFile {
                   let (size, sizeLen, _) = EBML.readSize(data, at: p + idLen)
             else { return out }
             let bodyStart = p + idLen + sizeLen
+            guard bodyStart <= segmentBodyEnd else { return out }
             let bodyEnd = min(bodyStart + Int(size), segmentBodyEnd)
             if id == EBML.IDs.seekHead {
                 var q = bodyStart
@@ -261,6 +262,7 @@ struct MatroskaFile {
                           let (esize, esizeLen, _) = EBML.readSize(data, at: q + eidLen)
                     else { break }
                     let eBody = q + eidLen + esizeLen
+                    guard eBody <= bodyEnd else { return out }
                     let eEnd = min(eBody + Int(esize), bodyEnd)
                     if eid == EBML.IDs.seek {
                         var seekID: UInt64?
@@ -271,6 +273,7 @@ struct MatroskaFile {
                                   let (csize, csizeLen, _) = EBML.readSize(data, at: r + cidLen)
                             else { break }
                             let cBody = r + cidLen + csizeLen
+                            guard cBody <= eEnd else { return out }
                             let cEnd = min(cBody + Int(csize), eEnd)
                             let payload = data.subdata(in: cBody..<cEnd)
                             if cid == EBML.IDs.seekID {
@@ -307,6 +310,7 @@ struct MatroskaFile {
               let (size, sizeLen, _) = EBML.readSize(data, at: offset + idLen)
         else { return nil }
         let start = offset + idLen + sizeLen
+        guard start <= parentEnd else { return nil }
         let end = min(start + Int(size), parentEnd)
         return (start, end)
     }
@@ -319,6 +323,7 @@ struct MatroskaFile {
                   let (size, sizeLen, _) = EBML.readSize(data, at: p + idLen)
             else { break }
             let bodyStart = p + idLen + sizeLen
+            guard bodyStart <= end else { break }
             let bodyEnd = min(bodyStart + Int(size), end)
             if id == EBML.IDs.tag {
                 // Within a Tag, walk children: collect SimpleTag entries.
@@ -328,6 +333,7 @@ struct MatroskaFile {
                           let (csize, csizeLen, _) = EBML.readSize(data, at: q + cidLen)
                     else { break }
                     let cBody = q + cidLen + csizeLen
+                    guard cBody <= bodyEnd else { break }
                     let cEnd = min(cBody + Int(csize), bodyEnd)
                     if cid == EBML.IDs.simpleTag, let (n, v) = decodeSimpleTag(data, start: cBody, end: cEnd) {
                         out.append((mapTagNameToVorbis(n), v))
@@ -349,6 +355,7 @@ struct MatroskaFile {
                   let (size, sizeLen, _) = EBML.readSize(data, at: p + idLen)
             else { break }
             let bodyStart = p + idLen + sizeLen
+            guard bodyStart <= end else { break }
             let bodyEnd = min(bodyStart + Int(size), end)
             let payload = data.subdata(in: bodyStart..<bodyEnd)
             switch id {
@@ -364,12 +371,12 @@ struct MatroskaFile {
 
     private static func decodeAttachmentsForCover(_ data: Data, start: Int, end: Int) -> (Data, String)? {
         var p = start
-        var bestNonImage: (Data, String)?
         while p < end {
             guard let (id, idLen) = EBML.readID(data, at: p),
                   let (size, sizeLen, _) = EBML.readSize(data, at: p + idLen)
             else { break }
             let bodyStart = p + idLen + sizeLen
+            guard bodyStart <= end else { break }
             let bodyEnd = min(bodyStart + Int(size), end)
             if id == EBML.IDs.attachedFile {
                 var mime: String?
@@ -380,6 +387,7 @@ struct MatroskaFile {
                           let (csize, csizeLen, _) = EBML.readSize(data, at: q + cidLen)
                     else { break }
                     let cBody = q + cidLen + csizeLen
+                    guard cBody <= bodyEnd else { break }
                     let cEnd = min(cBody + Int(csize), bodyEnd)
                     let payload = data.subdata(in: cBody..<cEnd)
                     switch cid {
@@ -391,12 +399,11 @@ struct MatroskaFile {
                 }
                 if let m = mime, let d = fileData {
                     if m.hasPrefix("image/") { return (d, m) }
-                    if bestNonImage == nil { bestNonImage = (d, m) }
                 }
             }
             p = bodyEnd
         }
-        return bestNonImage
+        return nil
     }
 
     // MARK: - Write
@@ -420,8 +427,9 @@ struct MatroskaFile {
 
         // Locate EBML header and Segment.
         var p: UInt64 = 0
-        var ebmlHeaderEnd: UInt64 = 0
         var segmentBodyStart: UInt64?
+        var segmentSizeOffset: UInt64 = 0
+        var segmentSizeLength = 0
         var segmentBodyEnd = fileSize
         while p < fileSize {
             let header = try readHeader(at: p, end: fileSize)
@@ -430,44 +438,91 @@ struct MatroskaFile {
             else { break }
             let bodyStart = p + UInt64(idLen + sizeLen)
             let bodyEnd = isUnknown ? fileSize : bodyStart + min(size, fileSize - bodyStart)
-            if id == EBML.IDs.ebmlHeader {
-                ebmlHeaderEnd = bodyEnd
-            } else if id == EBML.IDs.segment {
+            if id == EBML.IDs.segment {
                 segmentBodyStart = bodyStart
+                segmentSizeOffset = p + UInt64(idLen)
+                segmentSizeLength = sizeLen
                 segmentBodyEnd = bodyEnd
                 break
             }
             p = bodyEnd
         }
-        guard let segmentBodyStart else { throw MatroskaError.notMatroska }
+        guard let segmentBodyStart, segmentBodyEnd == fileSize else { throw MatroskaError.notMatroska }
 
         try IOStreaming.writeAtomically(to: url) { tmp in
             let destination = try FileHandle(forWritingTo: tmp)
             defer { try? destination.close() }
             try source.seek(toOffset: 0)
-            try IOStreaming.stream(from: source, into: destination, byteCount: ebmlHeaderEnd)
-            try destination.write(contentsOf: EBML.IDs.segmentBytes)
-            try destination.write(contentsOf: Data([0xFF]))
+            try IOStreaming.stream(from: source, into: destination, byteCount: segmentSizeOffset)
+            var unknownSize = Data(repeating: 0xFF, count: segmentSizeLength)
+            unknownSize[0] = UInt8(0xFF >> (segmentSizeLength - 1))
+            try destination.write(contentsOf: unknownSize)
 
-            // Keep the existing policy: drop SeekHead/Tags/Attachments and
-            // stream every other Segment child verbatim, in original order.
+            func copy(_ start: UInt64, _ end: UInt64) throws {
+                try source.seek(toOffset: start)
+                try IOStreaming.stream(from: source, into: destination, byteCount: end - start)
+            }
+            func void(_ length: UInt64) throws {
+                let size = (1...8).first { length >= UInt64($0 + 1) &&
+                    length - UInt64($0 + 1) < (UInt64(1) << (7 * $0)) - 1 }
+                guard let size else { throw MatroskaError.truncated }
+                let payloadSize = length - UInt64(size + 1)
+                var bytes = [UInt8](repeating: 0, count: size)
+                for i in 0..<size { bytes[size - i - 1] = UInt8(truncatingIfNeeded: payloadSize >> (8 * i)) }
+                bytes[0] |= UInt8(0x80 >> (size - 1))
+                try destination.write(contentsOf: Data([0xEC]) + Data(bytes))
+                var remaining = payloadSize
+                let zeroes = Data(count: 16 * 1024)
+                while remaining > 0 {
+                    let count = Int(min(remaining, UInt64(zeroes.count)))
+                    try destination.write(contentsOf: zeroes.prefix(count))
+                    remaining -= UInt64(count)
+                }
+            }
+            func child(at offset: UInt64, end: UInt64) throws -> (id: UInt64, body: UInt64, end: UInt64) {
+                let header = try readHeader(at: offset, end: end)
+                guard let (id, idLen) = EBML.readID(header, at: 0),
+                      let (size, sizeLen, unknown) = EBML.readSize(header, at: idLen), !unknown
+                else { throw MatroskaError.truncated }
+                let body = offset + UInt64(idLen + sizeLen)
+                guard body <= end, size <= end - body else { throw MatroskaError.truncated }
+                return (id, body, body + size)
+            }
+            func attachments(_ start: UInt64, _ end: UInt64) throws {
+                var p = start
+                while p < end {
+                    let file = try child(at: p, end: end)
+                    var isImage = false
+                    if file.id == EBML.IDs.attachedFile {
+                        var r = file.body
+                        while r < file.end {
+                            let field = try child(at: r, end: file.end)
+                            if field.id == EBML.IDs.fileMimeType, field.end - field.body <= 1024 {
+                                try source.seek(toOffset: field.body)
+                                let mime = try source.read(upToCount: Int(field.end - field.body)) ?? Data()
+                                isImage = String(data: mime, encoding: .utf8)?.lowercased().hasPrefix("image/") == true
+                            }
+                            r = field.end
+                        }
+                    }
+                    if isImage || file.id == 0xBF { try void(file.end - p) }
+                    else { try copy(p, file.end) }
+                    p = file.end
+                }
+            }
             var q = segmentBodyStart
             while q < segmentBodyEnd {
-                let header = try readHeader(at: q, end: segmentBodyEnd)
-                guard let (cid, cidLen) = EBML.readID(header, at: 0),
-                      let (csize, csizeLen, _) = EBML.readSize(header, at: cidLen)
-                else { break }
-                let bodyStart = q + UInt64(cidLen + csizeLen)
-                let bodyEnd = bodyStart + min(csize, segmentBodyEnd - bodyStart)
-                switch cid {
-                case EBML.IDs.seekHead, EBML.IDs.tags, EBML.IDs.attachments:
-                    break
+                let element = try child(at: q, end: segmentBodyEnd)
+                switch element.id {
+                case EBML.IDs.seekHead, EBML.IDs.tags, 0xBF:
+                    try void(element.end - q)
+                case EBML.IDs.attachments:
+                    try copy(q, element.body)
+                    try attachments(element.body, element.end)
                 default:
-                    try source.seek(toOffset: q)
-                    try IOStreaming.stream(from: source, into: destination,
-                                           byteCount: bodyEnd - q)
+                    try copy(q, element.end)
                 }
-                q = bodyEnd
+                q = element.end
             }
             try destination.write(contentsOf: buildTagsElement(entries: entries))
             if let cover {

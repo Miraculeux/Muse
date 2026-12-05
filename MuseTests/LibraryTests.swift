@@ -1,8 +1,230 @@
 import XCTest
 import AVFoundation
+import ImageIO
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    private func metadataDirectory() throws -> URL {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let directory = root.appendingPathComponent(".metadata-test-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testMetadataFLACInsertionAndLargePaddingKeepStreamInfoFirst() throws {
+        let url = try metadataDirectory().appendingPathComponent("track.flac")
+        let audio = Data([0xFF, 0xF8, 1, 2, 3])
+        let original = Data("fLaC".utf8) + Data([0x80, 0, 0, 34]) + Data(count: 34) + audio
+        try original.write(to: url)
+        var file = try FlacFile.read(url)
+        file.setVorbisComment(VorbisComment(vendor: "Muse", entries: [("TITLE", "Title")]))
+        file.setFrontCover(FlacPicture(pictureType: 3, mimeType: "image/png", description: "",
+                                       width: 1, height: 1, depth: 24, colors: 0, data: Data([1])))
+        try file.write()
+        let written = try FlacFile.read(url)
+        XCTAssertEqual(written.blocks.first?.type, FlacBlockType.streamInfo)
+        XCTAssertEqual(written.vorbisComment.entries.first?.value, "Title")
+        XCTAssertEqual(try Data(contentsOf: url).suffix(audio.count), audio)
+        let padded = try file.encodeMetadataArea(targetSize: 0x1_000100)
+        let parsed = try FlacFile.parse(Data("fLaC".utf8) + padded + audio, url: url)
+        XCTAssertEqual(parsed.audioOffset, padded.count + 4)
+        XCTAssertGreaterThan(parsed.blocks.filter { $0.type == FlacBlockType.padding }.count, 1)
+        file.setVorbisComment(VorbisComment(vendor: "Muse", entries: [("TITLE", String(repeating: "x", count: 0x1_000000))]))
+        let before = try Data(contentsOf: url)
+        XCTAssertThrowsError(try file.write())
+        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertThrowsError(try VorbisComment.decode(Data([0, 0, 0, 0, 255, 255, 255, 255])))
+        try MetadataService().write(MediaMetadata(), to: url)
+        XCTAssertNil(try FlacFile.read(url).firstPicture)
+    }
+
+    func testMetadataID3CustomTextRoundTripsAndTruncatedTagIsNotOverwritten() throws {
+        let url = try metadataDirectory().appendingPathComponent("track.mp3")
+        let audio = Data(repeating: 0x55, count: 20)
+        try audio.write(to: url)
+        try ID3v2File.write(url: url, entries: [("MOOD", "Calm"), ("REPLAYGAIN_TRACK_GAIN", "-3.1 dB")], cover: nil)
+        let decoded = try ID3v2File.read(url).decoded()
+        XCTAssertEqual(decoded.entries.map(\.key), ["MOOD", "REPLAYGAIN_TRACK_GAIN"])
+        XCTAssertEqual(decoded.entries.map(\.value), ["Calm", "-3.1 dB"])
+        XCTAssertEqual(try Data(contentsOf: url).suffix(audio.count), audio)
+        let frames = [ID3Frame(id: "TIT2", data: ID3Frame.encodeText("Title")),
+                      ID3Frame(id: "TRCK", data: ID3Frame.encodeText("2/9"))]
+        var unsynchronized = ID3v2File.encodeTag(frames: frames, padding: 0)
+        var payload = Data()
+        for byte in unsynchronized.dropFirst(10) {
+            payload.append(byte)
+            if byte == 0xFF { payload.append(0) }
+        }
+        unsynchronized = Data(unsynchronized.prefix(10)) + payload
+        unsynchronized[5] = 0x80
+        for i in 0..<4 { unsynchronized[6 + i] = UInt8((payload.count >> ((3 - i) * 7)) & 0x7F) }
+        try (unsynchronized + audio).write(to: url)
+        for summary in [false, true] {
+            let tags = try ID3v2File.read(url, summaryOnly: summary).decoded().entries
+            XCTAssertEqual(tags.map(\.value), ["Title", "2", "9"])
+        }
+        var v4Payload = Data()
+        for byte in frames[0].data {
+            v4Payload.append(byte)
+            if byte == 0xFF { v4Payload.append(0) }
+        }
+        let v4Frame = Data("TIT2".utf8) + Data([0, 0, 0, UInt8(v4Payload.count), 0, 2]) + v4Payload
+        let v4 = Data([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, UInt8(v4Frame.count)]) + v4Frame
+        try (v4 + audio).write(to: url)
+        for summary in [false, true] {
+            XCTAssertEqual(try ID3v2File.read(url, summaryOnly: summary).decoded().entries.first?.value, "Title")
+        }
+        let front = ID3Frame.encodeAPIC(data: Data([1]), mime: "image/png")
+        var back = ID3Frame.encodeAPIC(data: Data([2]), mime: "image/png")
+        back[11] = 4
+        let pictures = ID3v2File(url: url, frames: [ID3Frame(id: "APIC", data: front), ID3Frame(id: "APIC", data: back)], body: audio)
+        XCTAssertEqual(pictures.decoded().cover?.data, Data([1]))
+        let truncated = Data([0x49, 0x44, 0x33, 3, 0, 0, 0x7F, 0x7F, 0x7F, 0x7F]) + audio
+        try truncated.write(to: url)
+        XCTAssertThrowsError(try ID3v2File.write(url: url, entries: [("TITLE", "New")], cover: nil))
+        XCTAssertEqual(try Data(contentsOf: url), truncated)
+    }
+
+    func testMetadataMalformedContainerWritesLeaveOriginalUntouched() throws {
+        let dir = try metadataDirectory()
+        let aiff = Data("FORM".utf8) + Data([0, 0, 0, 14]) + Data("AIFFSSND".utf8)
+            + Data([0, 0, 0, 100, 1, 2])
+        let dff = Data("FRM8".utf8) + Data(repeating: 0, count: 8) + Data("DSD DSD ".utf8)
+            + Data(repeating: 0xFF, count: 8) + Data([1, 2])
+        let avi = Data("RIFF".utf8) + Data([14, 0, 0, 0]) + Data("AVI LIST".utf8)
+            + Data([100, 0, 0, 0, 1, 2])
+        for (ext, bytes) in [("aiff", aiff), ("dff", dff), ("avi", avi)] {
+            let url = dir.appendingPathComponent("track.\(ext)")
+            try bytes.write(to: url)
+            XCTAssertThrowsError(try MetadataService().write(MediaMetadata(), to: url))
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+        var dsf = Data("DSD ".utf8) + Data([28]) + Data(count: 7)
+        dsf += Data([96]) + Data(count: 7) + Data([40]) + Data(count: 7)
+        dsf += Data("fmt ".utf8) + Data([52]) + Data(count: 47)
+        dsf += Data("data".utf8) + Data([16]) + Data(count: 7) + Data([1, 2, 3, 4])
+        let url = dir.appendingPathComponent("track.dsf")
+        try dsf.write(to: url)
+        XCTAssertThrowsError(try DSFFile.write(url: url, entries: [("TITLE", "New")], cover: nil))
+        XCTAssertEqual(try Data(contentsOf: url), dsf)
+        dsf.replaceSubrange(20..<28, with: Data(count: 8))
+        try dsf.write(to: url)
+        try DSFFile.write(url: url, entries: [("TITLE", "New")], cover: nil)
+        XCTAssertEqual(try DSFFile.read(url).decoded().entries.first?.value, "New")
+        XCTAssertEqual(try Data(contentsOf: url)[92..<96], Data([1, 2, 3, 4]))
+    }
+
+    func testMetadataMP4ExtendedHeadersAndSplitMediaOffsets() throws {
+        func be(_ value: UInt64, _ count: Int) -> Data {
+            Data((0..<count).reversed().map { UInt8(truncatingIfNeeded: value >> (8 * $0)) })
+        }
+        func atom(_ type: String, _ payload: Data, extended: Bool = false) -> Data {
+            if extended { return be(1, 4) + Data(type.utf8) + be(UInt64(payload.count + 16), 8) + payload }
+            return be(UInt64(payload.count + 8), 4) + Data(type.utf8) + payload
+        }
+        func moov(_ offsets: [UInt64], wide: Bool = false) -> Data {
+            let table = atom(wide ? "co64" : "stco", Data(count: 4) + be(UInt64(offsets.count), 4)
+                             + offsets.reduce(Data()) { $0 + be($1, wide ? 8 : 4) })
+            let track = atom("trak", atom("mdia", atom("minf", atom("stbl", table, extended: true))))
+            let meta = atom("meta", Data(count: 4) + atom("ilst", Data()), extended: true)
+            return atom("moov", track + atom("udta", meta, extended: true), extended: true)
+        }
+        let url = try metadataDirectory().appendingPathComponent("track.m4a")
+        let first = atom("mdat", Data([11, 12, 13]))
+        let second = atom("mdat", Data([21, 22, 23]))
+        for wide in [false, true] {
+            let oldMoov = moov([8, UInt64(first.count + moov([0, 0], wide: wide).count + 8)], wide: wide)
+            try (first + oldMoov + second).write(to: url)
+            try MP4File.write(url: url, entries: [("TITLE", "New title")], cover: nil)
+            let data = try Data(contentsOf: url)
+            XCTAssertEqual(try MP4File.read(url).decoded().entries.first?.value, "New title")
+            let table = try XCTUnwrap(data.range(of: Data((wide ? "co64" : "stco").utf8))).lowerBound + 12
+            let width = wide ? 8 : 4
+            func offset(_ start: Int) -> Int { data[start..<start+width].reduce(0) { ($0 << 8) | Int($1) } }
+            XCTAssertEqual(offset(table), 8)
+            XCTAssertEqual(data[offset(table)], 11)
+            XCTAssertEqual(data[offset(table + width)], 21)
+        }
+        for unsupported in [moov([UInt64(UInt32.max)]) + second,
+                            atom("moov", atom("mvex", Data())) + second] {
+            try unsupported.write(to: url)
+            XCTAssertThrowsError(try MP4File.write(url: url, entries: [("TITLE", "New title")], cover: nil))
+            XCTAssertEqual(try Data(contentsOf: url), unsupported)
+        }
+        let malformed = atom("moov", Data()) + be(1, 4) + Data("mdat".utf8) + be(UInt64.max, 8)
+        try malformed.write(to: url)
+        XCTAssertThrowsError(try MP4File.write(url: url, entries: [], cover: nil))
+        XCTAssertEqual(try Data(contentsOf: url), malformed)
+    }
+
+    func testMetadataMatroskaTailTagsPreserveCueOffsetsAndFontAttachments() throws {
+        func element(_ id: [UInt8], _ body: Data) -> Data {
+            precondition(body.count < 127)
+            return Data(id) + Data([0x80 | UInt8(body.count)]) + body
+        }
+        let header = element([0x1A, 0x45, 0xDF, 0xA3], Data())
+        let seek = element([0x11, 0x4D, 0x9B, 0x74],
+                           element([0x4D, 0xBB], element([0x53, 0xAB], Data([0x12, 0x54, 0xC3, 0x67]))
+                                   + element([0x53, 0xAC], Data(repeating: 0xFF, count: 8))))
+        let cluster = element([0x1F, 0x43, 0xB6, 0x75], Data([0xE7, 0x81, 0]))
+        let cues = element([0x1C, 0x53, 0xBB, 0x6B], Data([0xBB, 0x80]))
+        let font = element([0x61, 0xA7],
+                           element([0x46, 0x60], Data("font/ttf".utf8)) + element([0x46, 0x5C], Data("FONT".utf8)))
+        let attachments = element([0x19, 0x41, 0xA4, 0x69], font)
+        let original = header + element([0x18, 0x53, 0x80, 0x67], seek + cluster + cues + attachments)
+        let url = try metadataDirectory().appendingPathComponent("track.mka")
+        try original.write(to: url)
+        XCTAssertNil(try MatroskaFile.read(url).cover)
+        let clusterOffset = try XCTUnwrap(original.range(of: cluster)).lowerBound
+        let cuesOffset = try XCTUnwrap(original.range(of: cues)).lowerBound
+        for title in ["First", "Second"] {
+            try MatroskaFile.write(url: url, entries: [("TITLE", title)], cover: (Data([1, 2, 3]), "image/png"))
+            let data = try Data(contentsOf: url)
+            XCTAssertEqual(data.range(of: cluster)?.lowerBound, clusterOffset)
+            XCTAssertEqual(data.range(of: cues)?.lowerBound, cuesOffset)
+            XCTAssertNotNil(data.range(of: font))
+            XCTAssertEqual(try MatroskaFile.read(url).entries.first?.value, title)
+            XCTAssertEqual(try MatroskaFile.read(url, summaryOnly: true).entries.first?.value, title)
+            XCTAssertEqual(try MatroskaFile.read(url).cover?.data, Data([1, 2, 3]))
+        }
+        let live = header + Data([0x18, 0x53, 0x80, 0x67, 0xFF, 0x1F, 0x43, 0xB6, 0x75, 0xFF, 0])
+        try live.write(to: url)
+        XCTAssertThrowsError(try MatroskaFile.write(url: url, entries: [("TITLE", "New")], cover: nil))
+        XCTAssertEqual(try Data(contentsOf: url), live)
+    }
+
+    func testMetadataImageWritePreservesAllFrames() throws {
+        let url = try metadataDirectory().appendingPathComponent("animation.gif")
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "com.compuserve.gif" as CFString, 2, nil))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8,
+                                              bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        for color in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)] {
+            context.setFillColor(color)
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        try ImageFile.write(url: url, entries: [])
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), 2)
+        let tiff = url.deletingPathExtension().appendingPathExtension("tiff")
+        let tiffDestination = try XCTUnwrap(CGImageDestinationCreateWithURL(tiff as CFURL, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(tiffDestination, try XCTUnwrap(context.makeImage()), [
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFArtist: "Doe, Jane"],
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifISOSpeedRatings: [100]]
+        ] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(tiffDestination))
+        let entries = try ImageFile.read(tiff).entries
+        try ImageFile.write(url: tiff, entries: entries)
+        let saved = try ImageFile.read(tiff)
+        XCTAssertEqual(saved.entries.first { $0.key == "TIFF:Artist" }?.value, "Doe, Jane")
+        XCTAssertEqual(saved.entries.first { $0.key == "EXIF:ISOSpeedRatings" }?.value, "100")
+        try ImageFile.write(url: tiff, entries: [])
+        XCTAssertNil(try ImageFile.read(tiff).entries.first { $0.key == "TIFF:Artist" })
+    }
+
     func testLibraryIndexAndAsyncCachePreserveAlbumsAndFolders() async throws {
         let root = URL(fileURLWithPath: "/Music")
         let tracks = (0..<30).map { i in
@@ -260,6 +482,24 @@ final class LibraryTests: XCTestCase {
         model.next()
         model.finishScrub(stale, at: 8)
         XCTAssertEqual(model.current, songs[1]); XCTAssertEqual(model.position, 0)
+    }
+
+    @MainActor func testScrubbingUnknownDurationResumesBeforeTransportRuns() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set("test-scrub-output", forKey: "outputUID")
+        let device = MuseDevice(id: 0, uid: "test-scrub-output", name: "Test Output", detail: "", rates: [])
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [device] })
+        defer { model.shutdown() }
+        let track = Song(url: URL(fileURLWithPath: "/missing/unknown.flac"), title: "Unknown", artist: "",
+                         album: "", albumArtist: "", disc: 1, number: 1, duration: 0,
+                         rate: 44100, channels: 2, cover: nil, sacd: nil)
+        model.play([track], from: track)
+        let scrub = model.beginScrub()
+        model.finishScrub(scrub, at: 5)
+        XCTAssertTrue(model.playing)
+        XCTAssertEqual(model.position, 5)
     }
 
     @MainActor func testLiveSharedPCMSeeksKeepQueuedTrack() async throws {

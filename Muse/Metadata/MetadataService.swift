@@ -176,6 +176,8 @@ struct MetadataService {
                 depth: 24, colors: 0,
                 data: data
             ))
+        } else {
+            file.setFrontCover(nil)
         }
         try file.write()
     }

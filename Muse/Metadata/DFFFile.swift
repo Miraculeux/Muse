@@ -177,6 +177,7 @@ struct DFFFile {
               head[2] == 0x4D, head[3] == 0x38
         else { throw DFFError.notDFF }
         let formType = head.subdata(in: 12..<16)
+        guard formType == Data("DSD ".utf8) else { throw DFFError.notDFF }
 
         let totalFileSize = IOStreaming.fileSize(of: url)
 
@@ -191,11 +192,12 @@ struct DFFFile {
         while p + 12 <= totalFileSize {
             try src.seek(toOffset: p)
             let header = try src.read(upToCount: 12) ?? Data()
-            if header.count < 12 { break }
+            guard header.count == 12 else { throw DFFError.truncated }
             let id = String(data: header.prefix(4), encoding: .ascii) ?? ""
             let size = beU64(header, 4)
+            guard size <= totalFileSize - p - 12 else { throw DFFError.truncated }
             let payloadEnd = p + 12 + size
-            guard payloadEnd <= totalFileSize else { break }
+            guard size & 1 == 0 || payloadEnd < totalFileSize else { throw DFFError.truncated }
             let chunkEnd = payloadEnd + (size & 1)
             let actualEnd = min(chunkEnd, totalFileSize)
             if id == "ID3 " {
@@ -210,6 +212,7 @@ struct DFFFile {
             }
             p = chunkEnd
         }
+        guard p == totalFileSize else { throw DFFError.truncated }
 
         let newID3 = encodedID3(entries: entries, cover: cover)
         let id3PaddingByte: UInt64 = (UInt64(newID3.count) & 1) == 1 ? 1 : 0

@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Muse discovers RAAT devices and, when enabled, connects nearby Muse players to stream music.</string>
+    <string>Muse discovers RAAT devices and, when enabled, streams to nearby Muse players or shares music with UPnP/DLNA devices.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSBonjourServices</key>
     <array><string>_muse-control._tcp</string></array>
     <key>CFBundleIconFile</key>

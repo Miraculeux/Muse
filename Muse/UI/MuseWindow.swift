@@ -29,6 +29,7 @@ struct MuseWindow: View {
     @State private var outputOpen = false
     @State private var lanOpen = false
     @EnvironmentObject private var lan: LANAudio
+    @EnvironmentObject private var upnp: UPnPModel
     @State private var renameID: String?
     @State private var alias = ""
     @State private var queueOpen = false
@@ -149,6 +150,7 @@ struct MuseWindow: View {
         .onChange(of: model.busy == nil) { _, finished in if finished { lan.refreshLibrary() } }
         .onChange(of: model.playing) { _, playing in if playing && lan.receivingAudio && !lan.managed { lan.stopAudio() } }
         .onChange(of: lan.pending) { _, pending in if pending != nil { lanOpen = true } }
+        .onChange(of: upnp.panelRequest) { _, _ in lanOpen = true }
         .onChange(of: lan.role) { _, role in
             if role == .server && page?.peer != nil { page = .albums; leaveAlbum() }
         }

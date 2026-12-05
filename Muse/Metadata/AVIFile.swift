@@ -141,6 +141,8 @@ struct AVIFile {
               header[0] == 0x52, header[1] == 0x49,
               header[2] == 0x46, header[3] == 0x46
         else { throw AVIError.notAVI }
+        guard header.subdata(in: 8..<12) == Data("AVI ".utf8) else { throw AVIError.notAVI }
+        guard UInt64(leU32(header, 4)) + 8 == fileSize else { throw AVIError.truncated }
 
         try IOStreaming.writeAtomically(to: url) { tmp in
             let destination = try FileHandle(forWritingTo: tmp)
@@ -155,7 +157,9 @@ struct AVIFile {
                 let id = String(data: chunkHeader.prefix(4), encoding: .ascii) ?? ""
                 let size = UInt64(leU32(chunkHeader, 4))
                 let payloadStart = p + 8
-                let payloadEnd = min(payloadStart + size, fileSize)
+                let payloadEnd = payloadStart + size
+                guard payloadEnd <= fileSize,
+                      size & 1 == 0 || payloadEnd < fileSize else { throw AVIError.truncated }
                 let chunkEnd = min(payloadEnd + (size & 1), fileSize)
                 var skip = false
                 if id == "LIST", payloadEnd - payloadStart >= 4 {
@@ -169,6 +173,7 @@ struct AVIFile {
                 }
                 p = chunkEnd
             }
+            guard p == fileSize else { throw AVIError.truncated }
 
             try destination.write(contentsOf: buildInfoList(entries: entries))
             let outputSize = try destination.offset()

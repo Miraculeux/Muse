@@ -131,8 +131,18 @@ struct DSFFile {
               header[2] == 0x44, header[3] == 0x20
         else { throw DSFError.notDSF }
 
-        let totalFileSize = (try? h.seekToEnd()) ?? 0
+        let totalFileSize = try h.seekToEnd()
         let oldMetaPtr = leU64(header, 20)
+        try h.seek(toOffset: 28)
+        let chunks = try h.read(upToCount: 64) ?? Data()
+        guard totalFileSize >= 92, leU64(header, 4) == 28, chunks.count == 64,
+              chunks.prefix(4) == Data("fmt ".utf8), leU64(chunks, 4) == 52,
+              chunks[52..<56] == Data("data".utf8),
+              leU64(chunks, 56) >= 12, leU64(chunks, 56) <= totalFileSize - 80
+        else { throw DSFError.truncated }
+        let audioEnd = 80 + leU64(chunks, 56)
+        guard oldMetaPtr == 0 || (oldMetaPtr >= audioEnd && oldMetaPtr <= totalFileSize)
+        else { throw DSFError.truncated }
         let bodyEnd: UInt64 = (oldMetaPtr > 0 && oldMetaPtr <= totalFileSize)
             ? oldMetaPtr : totalFileSize
 

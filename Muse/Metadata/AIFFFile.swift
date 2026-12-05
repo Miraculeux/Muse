@@ -102,6 +102,8 @@ struct AIFFFile {
               header[0] == 0x46, header[1] == 0x4F,
               header[2] == 0x52, header[3] == 0x4D
         else { throw AIFFError.notAIFF }
+        guard [Data("AIFF".utf8), Data("AIFC".utf8)].contains(header.subdata(in: 8..<12))
+        else { throw AIFFError.notAIFF }
 
         // Build the new ID3v2 tag payload by reusing the MP3 path.
         let newID3 = encodedID3(entries: entries, cover: cover)
@@ -120,7 +122,8 @@ struct AIFFFile {
                 let id = String(data: chunkHeader.prefix(4), encoding: .ascii) ?? ""
                 let size = UInt64(beU32(chunkHeader, 4))
                 let payloadEnd = p + 8 + size
-                guard payloadEnd <= fileSize else { break }
+                guard payloadEnd <= fileSize,
+                      size & 1 == 0 || payloadEnd < fileSize else { throw AIFFError.truncated }
                 let chunkEnd = min(payloadEnd + (size & 1), fileSize)
                 if id != "ID3 " {
                     try source.seek(toOffset: p)
@@ -129,6 +132,7 @@ struct AIFFFile {
                 }
                 p = chunkEnd
             }
+            guard p == fileSize else { throw AIFFError.truncated }
 
             try destination.write(contentsOf: Data("ID3 ".utf8))
             try destination.write(contentsOf: beU32Bytes(UInt32(newID3.count)))

@@ -2,10 +2,12 @@ import SwiftUI
 
 struct MuseLANWindow: View {
     @EnvironmentObject private var model: MuseModel
+    @EnvironmentObject private var upnp: UPnPModel
     @ObservedObject var lan: LANAudio
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label(L10n.text("lan.title"), systemImage: "network").font(.title2.bold())
@@ -50,6 +52,8 @@ struct MuseLANWindow: View {
                     }
                 }.fixedSize()
             }
-        }.padding(20).frame(width: 520).frame(minHeight: 350)
+            MuseUPnPPanel(upnp: upnp)
+        }.padding(20)
+        }.frame(width: 620, height: 650)
     }
 }

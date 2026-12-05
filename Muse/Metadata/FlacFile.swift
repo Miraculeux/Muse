@@ -197,9 +197,9 @@ struct FlacFile {
         if let i = vorbisCommentBlockIndex {
             blocks[i].data = encoded
         } else {
-            // Insert before the last block, mark flags appropriately.
+            // STREAMINFO must remain first; encoding repairs last-block flags.
             let newBlock = FlacBlock(isLast: false, type: FlacBlockType.vorbisComment, data: encoded)
-            blocks.insert(newBlock, at: max(blocks.count - 1, 0))
+            blocks.append(newBlock)
         }
     }
 
@@ -222,8 +222,7 @@ struct FlacFile {
         blocks.removeAll { $0.type == FlacBlockType.picture }
         if let picture {
             let data = picture.encode()
-            blocks.insert(FlacBlock(isLast: false, type: FlacBlockType.picture, data: data),
-                          at: max(blocks.count - 1, 0))
+            blocks.append(FlacBlock(isLast: false, type: FlacBlockType.picture, data: data))
         }
     }
 
@@ -238,22 +237,33 @@ struct FlacFile {
     /// audio-body rewrite happens at most once per file. Cost on disk is
     /// negligible compared to multi-MB audio bodies, and FLAC players ignore
     /// padding bytes entirely.
-    func encodeMetadataArea(targetSize: Int? = nil) -> Data {
+    func encodeMetadataArea(targetSize: Int? = nil) throws -> Data {
         var normalized = blocks
-        // Strip existing padding; we'll add a single padding block at end.
+        // Rebuild padding in blocks no larger than the 24-bit length limit.
         normalized.removeAll { $0.type == FlacBlockType.padding }
         for i in normalized.indices { normalized[i].isLast = false }
 
         var body = Data()
         for b in normalized {
+            guard b.data.count <= 0xFF_FFFF else {
+                throw FlacError.writeFailed("Metadata block exceeds the FLAC size limit")
+            }
             body.append(encodeBlockHeader(isLast: false, type: b.type, length: b.data.count))
             body.append(b.data)
         }
         let nonPaddingSize = body.count
         let target = targetSize ?? (nonPaddingSize + 4 + 256 * 1024)
-        let paddingPayloadSize = max(0, target - nonPaddingSize - 4)
-        body.append(encodeBlockHeader(isLast: true, type: FlacBlockType.padding, length: paddingPayloadSize))
-        body.append(Data(count: paddingPayloadSize))
+        var paddingSize = max(4, target - nonPaddingSize)
+        while paddingSize > 0 {
+            var blockSize = min(paddingSize, 0xFF_FFFF + 4)
+            if paddingSize > blockSize && paddingSize - blockSize < 4 {
+                blockSize -= 4 - (paddingSize - blockSize)
+            }
+            body.append(encodeBlockHeader(isLast: blockSize == paddingSize,
+                                          type: FlacBlockType.padding, length: blockSize - 4))
+            body.append(Data(count: blockSize - 4))
+            paddingSize -= blockSize
+        }
         return body
     }
 
@@ -276,7 +286,7 @@ struct FlacFile {
         let originalMetadataLen = audioOffset - prefixLen - 4 // excluding ID3v2 prefix and "fLaC"
 
         // Try to fit into existing metadata area: patch bytes in place.
-        let inPlace = encodeMetadataArea(targetSize: originalMetadataLen)
+        let inPlace = try encodeMetadataArea(targetSize: originalMetadataLen)
         if inPlace.count == originalMetadataLen {
             let h = try FileHandle(forUpdating: url)
             defer { try? h.close() }
@@ -286,7 +296,7 @@ struct FlacFile {
         }
 
         // Otherwise rewrite: stream audio frames into a temp file.
-        let area = encodeMetadataArea()
+        let area = try encodeMetadataArea()
         let fileSize = IOStreaming.fileSize(of: url)
         let audioBytes = fileSize > UInt64(audioOffset) ? fileSize - UInt64(audioOffset) : 0
 
@@ -319,6 +329,7 @@ struct VorbisComment {
         guard let vendorBytes = r.read(Int(vendorLen)) else { throw FlacError.invalidVorbisComment }
         let vendor = String(data: vendorBytes, encoding: .utf8) ?? ""
         guard let count = r.readU32() else { throw FlacError.invalidVorbisComment }
+        guard Int(count) <= (data.endIndex - r.pos) / 4 else { throw FlacError.invalidVorbisComment }
         var entries: [(String, String)] = []
         entries.reserveCapacity(Int(count))
         for _ in 0..<count {
@@ -432,7 +443,7 @@ private struct LittleEndianReader {
     }
     mutating func readU32() -> UInt32? {
         guard let b = read(4) else { return nil }
-        return b.withUnsafeBytes { $0.load(as: UInt32.self) }.littleEndian
+        return b.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
     }
 }
 
@@ -449,7 +460,7 @@ private struct BigEndianReader {
     }
     mutating func readU32() -> UInt32? {
         guard let b = read(4) else { return nil }
-        let v = b.withUnsafeBytes { $0.load(as: UInt32.self) }
+        let v = b.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
         return UInt32(bigEndian: v)
     }
 }

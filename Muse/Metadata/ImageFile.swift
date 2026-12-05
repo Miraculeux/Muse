@@ -115,10 +115,11 @@ struct ImageFile {
         // Start from the existing properties so unrelated keys (camera
         // settings, color profile metadata, etc.) are preserved.
         var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
+        let originalProperties = props
 
         // Reset the namespaces we manage; rebuild them from entries.
         for ns in Namespace.allCases {
-            props.removeValue(forKey: ns.dictKey)
+            props[ns.dictKey] = kCFNull
         }
 
         var nsBuckets: [Namespace: [CFString: Any]] = [:]
@@ -130,7 +131,15 @@ struct ImageFile {
             else { continue }
             let tagName = String(parts[1])
             let cfKey = tagName as CFString
-            let coerced = coerce(value: entry.value, forKey: cfKey, namespace: ns)
+            let original = (originalProperties[ns.dictKey] as? [CFString: Any])?[cfKey]
+            let coerced: Any
+            if let original, stringValue(from: original) == entry.value {
+                coerced = original
+            } else if original is String {
+                coerced = entry.value
+            } else {
+                coerced = coerce(value: entry.value, forKey: cfKey, namespace: ns)
+            }
             var bucket = nsBuckets[ns] ?? [:]
             bucket[cfKey] = coerced
             nsBuckets[ns] = bucket
@@ -142,13 +151,19 @@ struct ImageFile {
         // Write to a sibling temp file, then atomically replace the original.
         let tmpURL = url.deletingLastPathComponent()
             .appendingPathComponent(".mediatagger-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
 
-        guard let dst = CGImageDestinationCreateWithURL(tmpURL as CFURL, uti, 1, nil) else {
+        let count = CGImageSourceGetCount(src)
+        guard count > 0, let dst = CGImageDestinationCreateWithURL(tmpURL as CFURL, uti, count, nil) else {
             throw NSError(domain: "MediaTagger.ImageFile", code: 4,
                           userInfo: [NSLocalizedDescriptionKey:
                             "Unable to create image destination"])
         }
+        if let properties = CGImageSourceCopyProperties(src, nil) {
+            CGImageDestinationSetProperties(dst, properties)
+        }
         CGImageDestinationAddImageFromSource(dst, src, 0, props as CFDictionary)
+        for index in 1..<count { CGImageDestinationAddImageFromSource(dst, src, index, nil) }
         guard CGImageDestinationFinalize(dst) else {
             try? FileManager.default.removeItem(at: tmpURL)
             throw NSError(domain: "MediaTagger.ImageFile", code: 5,
@@ -234,7 +249,7 @@ struct ImageFile {
         "ExposureBiasValue", "SubjectDistance",
         "Latitude", "Longitude", "Altitude",
         "DestLatitude", "DestLongitude",
-        "Speed", L10n.text("tracks.title"), "ImgDirection",
+        "Speed", "Track", "ImgDirection",
     ]
 
     private static func formatName(forUTI uti: String) -> String? {

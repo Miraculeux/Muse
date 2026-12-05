@@ -37,6 +37,7 @@ struct MuseTrackTable: View {
                     Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
                 } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
                 .fixedSize() }
+                if remotePlay == nil { MuseUPnPMenu(songs: rows).fixedSize() }
                 Spacer()
                 Text(L10n.text("tracks.count", "\(rows.count)")).font(.callout).foregroundStyle(.secondary)
             }
@@ -79,6 +80,7 @@ struct MuseTrackTable: View {
                         if remotePlay == nil {
                         Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
                         Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
+                        MuseUPnPMenu(songs: picked)
                         Divider()
                         Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
                         }
