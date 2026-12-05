@@ -263,6 +263,7 @@ final class MuseModel: ObservableObject {
         if uid == selectedUID { return }
         selectedUID = uid; preferences.set(uid, forKey: "outputUID")
         refreshDevices()
+        remoteLAN?.updateCapabilities(resetSelection: true)
         if playing, let current { begin(current, at: position) }
     }
     func confirmDoP(_ multiplier: Int) {

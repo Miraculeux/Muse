@@ -22,7 +22,7 @@ enum LANMessage: Codable {
     case streamFallback(UUID, LANStreamProfile), offerTrack(LANTrack)
     case bandwidthProbe(UUID, Int), bandwidthResult(UUID, Data)
     case offerPCM(UUID, reason: String)
-    case playbackPCM(UUID, String, Double, Int, maxCredits: Int? = nil), playbackDSD(UUID, String, Int, UInt64, maxCredits: Int? = nil, endpoint: LANAudioTCPEndpoint? = nil), playbackFailure(UUID, String)
+    case playbackPCM(UUID, String, Double, Int, maxCredits: Int? = nil, endpoint: LANAudioTCPEndpoint? = nil), playbackDSD(UUID, String, Int, UInt64, maxCredits: Int? = nil, endpoint: LANAudioTCPEndpoint? = nil), playbackFailure(UUID, String)
     case library([LANTrack]), requestTrack(UUID), begin(UUID, String, Double, Int, maxCredits: Int? = nil)
     case beginDSD(UUID, String, Int, UInt64, canConvert: Bool? = nil, maxCredits: Int? = nil), dsd(UUID, UInt64, Data), convertDSD(UUID)
     case credit(UUID), samples(UUID, Int, Data), end(UUID), stop, failure(String)
@@ -667,7 +667,8 @@ final class LANAudio: NSObject, ObservableObject {
             let settings = LANStreamRequest(profile: selected.profile, capabilities: local,
                 bufferSeconds: min(selected.bufferSeconds, local.maximumBufferSeconds),
                 directTCP: !preferences.bool(forKey: song.isDSD ? "lanDSDUseMultipeer" : "lanFLACUseMultipeer"),
-                windowed: !preferences.bool(forKey: "lanLegacyFLACCredits"))
+                windowed: !preferences.bool(forKey: "lanLegacyFLACCredits"),
+                pcmTCP: local.pcmTCP == true && peerCapabilities.pcmTCP == true)
             requestedStream = settings
             networkStatus = L10n.text(local.adaptive ? "lan.adaptive.active" : "lan.adaptive.original", "\(settings.bufferSeconds)")
             send(.requestStream(token, track: id, seconds: seconds, settings: settings))
@@ -750,8 +751,8 @@ final class LANAudio: NSObject, ObservableObject {
             }
             reader = source; title = song.museTitle
             startPCMRateLog(source.id, rate: f.sampleRate, sending: true)
-            send(token != nil ? .playbackPCM(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: LANBufferWindow.pcmCreditLimit)
-                 : .begin(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: LANBufferWindow.pcmCreditLimit))
+            send(token != nil ? .playbackPCM(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: 1)
+                 : .begin(source.id, song.museTitle, f.sampleRate, Int(f.channelCount), maxCredits: 1))
         } catch { report(error) }
     }
     private func offerTransport(for source: LANPacketReader, payload: LANAudioTCP.Payload, tcp: Bool,
@@ -837,10 +838,16 @@ final class LANAudio: NSObject, ObservableObject {
                         do {
                             try tcp.send(packet) {
                                 guard self.reader === source else { return }
-                                if case .flac(_, let batch) = packet {
+                                if case .samples(_, let frames, let bytes) = packet {
+                                    self.pcmTotalFrames += Int64(frames)
+                                    self.audioPayloadBytes += Int64(bytes.count)
+                                }
+                                switch packet {
+                                case .flac(_, let batch), .aac(_, let batch):
                                     self.pcmTotalFrames += Int64(batch.frames)
                                     self.audioPayloadBytes += Int64(batch.bytes.count)
                                     self.audioPacketCount += 1
+                                default: break
                                 }
                                 advance()
                             }
@@ -854,6 +861,7 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
     private func receive(_ message: LANMessage, arrivedAt: TimeInterval? = nil, decoder: LANCompressedDecoder? = nil,
+                         pcmEndpoint: LANAudioTCPEndpoint? = nil,
                          dsdEndpoint: LANAudioTCPEndpoint? = nil) throws {
         switch message {
         case let .bandwidthProbe(id, bytes):
@@ -904,7 +912,8 @@ final class LANAudio: NSObject, ObservableObject {
         case let .beginAAC(id, name, format):
             guard requestID == id else { return }
             guard requestedStream?.profile.encoding == .aac, format.encoding == .aac,
-                  format.endpoint == nil, format.windowed != true else { throw MuseError.message(L10n.text("lan.format")) }
+                  (format.endpoint == nil || requestedStream?.pcmTCP == true),
+                  format.windowed != true else { throw MuseError.message(L10n.text("lan.format")) }
             let decoder = try LANCompressedDecoder(format)
             try receive(.begin(id, name, format.rate, Int(format.channels), maxCredits: LANBufferWindow.pcmCreditLimit), decoder: decoder)
         case .library(let tracks):
@@ -972,8 +981,11 @@ final class LANAudio: NSObject, ObservableObject {
             guard model?.allowNetworkDSDConversion == true else { throw MuseError.message(reason) }
             guard let device = model?.effectiveDevice else { throw MuseError.message(L10n.text("output.unavailable")) }
             requestConversion(id, device: device)
-        case let .playbackPCM(id, name, rate, channels, maxCredits):
-            if requestID == id { try receive(.begin(id, name, rate, channels, maxCredits: maxCredits)) }
+        case let .playbackPCM(id, name, rate, channels, maxCredits, endpoint):
+            if requestID == id {
+                guard endpoint == nil || requestedStream?.pcmTCP == true else { throw MuseError.message(L10n.text("lan.format")) }
+                try receive(.begin(id, name, rate, channels, maxCredits: maxCredits), pcmEndpoint: endpoint)
+            }
         case let .playbackDSD(id, name, rate, frames, maxCredits, endpoint):
             if requestID == id { try receive(.beginDSD(id, name, rate, frames, canConvert: true, maxCredits: maxCredits), dsdEndpoint: endpoint) }
         case .playbackFailure(let id, let text):
@@ -1032,19 +1044,24 @@ final class LANAudio: NSObject, ObservableObject {
                             : (decoder?.format.tcp == true ? "TCP · FLAC → PCM" : (decoder == nil ? "PCM" : "FLAC → PCM"))
                         model?.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false)
                     }
-                    let window = LANBufferWindow(rate: rate, maxCredits: maxCredits, bufferSeconds: requestedStream?.bufferSeconds ?? 5)
+                    let endpoint = decoder?.format.endpoint ?? pcmEndpoint
+                    // Control records cannot be withdrawn after sending. Keep at most one
+                    // audio record in flight there; independent audio sockets retain the full window.
+                    let window = LANBufferWindow(rate: rate, maxCredits: endpoint == nil ? 1 : maxCredits,
+                                                 bufferSeconds: requestedStream?.bufferSeconds ?? 5)
                     pcmWindow = window
                     if requestedStream?.capabilities.adaptive == true { recovery.startupSeconds = 0.5 }
                     startNetworkAdaptation(id)
                     startPCMRateLog(id, rate: rate, sending: false)
                     Self.pcmLog.notice("start stream=\(id.uuidString, privacy: .public) rateHz=\(rate) channels=\(channels) credits=\(window.creditLimit) legacy=\(maxCredits == nil) capacityFrames=\(window.capacity)")
-                    if let endpoint = decoder?.format.endpoint {
+                    if let endpoint {
                         guard let channel else { throw MuseError.message(L10n.text("lan.identityError")) }
-                        let tcp = LANAudioTCP(id: id, payload: .flac, channel: channel) { [weak self] error in self?.report(error) }
+                        let payload: LANAudioTCP.Payload = decoder == nil ? .pcm : (decoder?.format.encoding == .aac ? .aac : .flac)
+                        let tcp = LANAudioTCP(id: id, payload: payload, channel: channel) { [weak self] error in self?.report(error) }
                         tcpAudio = tcp
                         try tcp.connect(to: endpoint) { [weak self, weak tcp] in
                             guard let self, let tcp, self.tcpAudio === tcp else { return }
-                            tcp.receive { [weak self] packet in try self?.receive(packet) }
+                            tcp.receive { [weak self] packet, next in try self?.receive(packet); next() }
                             self.requestAudio(id, window: window, buffered: self.queuedFrames)
                         }
                     } else { requestAudio(id, window: window, buffered: queuedFrames) }
@@ -1060,8 +1077,8 @@ final class LANAudio: NSObject, ObservableObject {
             reader = try LANDSDPCMReader(id: id, url: original.url, decoder: decoder, start: original.start)
             startPCMRateLog(id, rate: Double(LANDSDPCMReader.rate), sending: true)
             title = "\(original.name) · DSD → PCM (88.2 kHz)"
-            send(token != nil ? .playbackPCM(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: LANBufferWindow.pcmCreditLimit)
-                 : .begin(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: LANBufferWindow.pcmCreditLimit))
+            send(token != nil ? .playbackPCM(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: 1)
+                 : .begin(id, title, Double(LANDSDPCMReader.rate), 2, maxCredits: 1))
         case let .beginDSD(id, name, rate, frames, canConvert, maxCredits):
             guard role.browses else { throw MuseError.message(L10n.text("lan.serverOnly")) }
             if let requestedStream {
@@ -1074,7 +1091,7 @@ final class LANAudio: NSObject, ObservableObject {
             guard supportsDSD, let model, let device = model.effectiveDevice else {
                 throw DoPError.unsafeRoute(L10n.text("dop.noCarrier"))
             }
-            let source = try NetworkDSDSource(rate: rate, frames: frames, maxCredits: maxCredits,
+            let source = try NetworkDSDSource(rate: rate, frames: frames, maxCredits: dsdEndpoint == nil ? 1 : maxCredits,
                 bufferSeconds: requestedStream?.bufferSeconds ?? 5,
                 startupSeconds: requestedStream?.capabilities.adaptive == true ? 0.5 : 0.016)
             let session: ExclusiveIntegerSession
@@ -1097,7 +1114,7 @@ final class LANAudio: NSObject, ObservableObject {
                     guard let self, let tcp, self.tcpAudio === tcp else { return }
                     self.lastPacket = Date()
                     Self.pcmLog.notice("nativeDSD stream=\(id.uuidString, privacy: .public) rateHz=\(rate) frames=\(frames) tcp=true")
-                    tcp.receive { [weak self] packet in try self?.receive(packet) }
+                    tcp.receive { [weak self] packet, next in try self?.receive(packet); next() }
                     self.requestAudio(id, window: source.window, buffered: source.buffered)
                 }
             }
@@ -1111,8 +1128,9 @@ final class LANAudio: NSObject, ObservableObject {
                         guard model.effectiveDevice?.uid == device.uid, model.dopLimit(for: device) >= rate/44100 else {
                             throw DoPError.unsafeRoute(L10n.text("dop.lostDevice"))
                         }
-                        if session.networkUnderrun, source.buffered == 0, self.adaptNetwork(urgent: true) { return }
-                        if let failure = session.failure { throw MuseError.message(failure) }
+                        // Snapshot the error first so a newly published failure cannot follow an older healthy flag.
+                        if try Self.handleDSDFailure(failure: session.failure, networkUnderrun: session.networkUnderrun,
+                                                    adapt: { self.adaptNetwork(urgent: true) }) { return }
                         if session.finished && self.atEnd { self.finishedTrack(); return }
                         if self.tcpAudio?.authenticated != false && !self.atEnd && Date().timeIntervalSince(self.lastPacket) > 10 {
                             throw DoPError.io(L10n.text("dop.stalled"))
@@ -1158,7 +1176,8 @@ final class LANAudio: NSObject, ObservableObject {
             if pendingReads == 0 { remainingGrant -= 1; read(id) }
         case .credit(let id):
             guard reader?.id == id else { return }
-            guard tcpAudio == nil, (reader as? LANFLACReader)?.format.windowed != true else { throw MuseError.message(L10n.text("lan.format")) }
+            guard tcpAudio == nil || tcpAudio?.payload == .pcm || tcpAudio?.payload == .aac,
+                  (reader as? LANFLACReader)?.format.windowed != true else { throw MuseError.message(L10n.text("lan.format")) }
             controlCount += 1
             read(id)
         case .flac(let id, let batch), .aac(let id, let batch):
@@ -1216,13 +1235,19 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
 
+    static func handleDSDFailure(failure: String?, networkUnderrun: Bool, adapt: () -> Bool) throws -> Bool {
+        // The ring fault is latched; a late network refill cannot restart the failed DoP session.
+        if networkUnderrun, adapt() { return true }
+        if let failure { throw MuseError.message(failure) }
+        return false
+    }
+
     private func requestConversion(_ id: UUID, device: MuseDevice) {
         if requestedStream != nil {
             guard model?.allowNetworkDSDConversion == true,
-                  let profile = adaptivePlayback?.choices.first(where: { $0.encoding != .dsd }) else {
+                  adaptivePlayback?.fallbackFromDSD() == true else {
                 report(MuseError.message(L10n.text("lan.noCompatibleFormat"))); return
             }
-            adaptivePlayback?.select(profile, now: ProcessInfo.processInfo.systemUptime)
             model?.restartRemotePlayback(self, at: position)
             return
         }
@@ -1401,9 +1426,16 @@ extension LANAudio {
                     }
                 } else if let source = prepared.reader as? LANTranscodedReader {
                     startPCMRateLog(id, rate: Double(source.profile.rate), sending: true)
-                    if let format = source.compressedFormat { send(.beginAAC(id, name, format)) }
-                    else { send(.playbackPCM(id, name, Double(source.profile.rate), source.profile.channels,
-                                            maxCredits: LANBufferWindow.pcmCreditLimit)) }
+                    let payload: LANAudioTCP.Payload = source.compressedFormat == nil ? .pcm : .aac
+                    offerTransport(for: source, payload: payload,
+                                   tcp: settings.directTCP && settings.pcmTCP == true && settings.capabilities.pcmTCP == true) { endpoint in
+                        if var format = source.compressedFormat {
+                            format.endpoint = endpoint
+                            return .beginAAC(id, name, format)
+                        }
+                        return .playbackPCM(id, name, Double(source.profile.rate), source.profile.channels,
+                                            maxCredits: endpoint == nil ? 1 : LANBufferWindow.pcmCreditLimit, endpoint: endpoint)
+                    }
                 } else { throw MuseError.message(L10n.text("lan.format")) }
             } catch { if !Task.isCancelled { report(error) } }
         }
@@ -1424,7 +1456,8 @@ extension LANAudio {
     private func adaptNetwork(urgent: Bool = false) -> Bool {
         guard let settings = requestedStream, model?.adaptiveNetworkPlayback == true,
               model?.playing == true, !holdingPCM, !atEnd, !flacEndPending,
-              let current = model?.current, current.duration - position > 1 else { return false }
+              let current = model?.current,
+              current.duration <= 0 || current.duration - position > 1 else { return false }
         if current.isDSD && model?.allowNetworkDSDConversion != true {
             guard settings.profile.encoding == .dsd else {
                 send(.stop); audioFailed(L10n.text("lan.noCompatibleFormat")); return true

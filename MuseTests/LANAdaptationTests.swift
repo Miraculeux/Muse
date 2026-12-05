@@ -40,6 +40,36 @@ final class LANAdaptationTests: XCTestCase {
         XCTAssertEqual(meter.sample(now: 21, bufferedSeconds: 0, underruns: 1).bandwidth ?? 0, 960000, accuracy: 0.1)
     }
 
+    func testIndependentPCMTransportRemainsOptionalForOlderPeers() throws {
+        let encoder = PropertyListEncoder(), decoder = PropertyListDecoder()
+        let bytes = try encoder.encode(full)
+        var legacy = try XCTUnwrap(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any])
+        legacy.removeValue(forKey: "pcmTCP")
+        let old = try decoder.decode(LANCapabilities.self,
+            from: PropertyListSerialization.data(fromPropertyList: legacy, format: .binary, options: 0))
+        XCTAssertNil(old.pcmTCP)
+        XCTAssertEqual(old.receive, full.receive)
+        let request = LANStreamRequest(profile: .init(encoding: .pcm, rate: 192000, channels: 2),
+                                       capabilities: old, bufferSeconds: 5)
+        XCTAssertNil(try decoder.decode(LANStreamRequest.self, from: encoder.encode(request)).pcmTCP)
+
+        enum LegacyMessage: Codable {
+            case playbackPCM(UUID, String, Double, Int, maxCredits: Int? = nil)
+        }
+        let id = UUID()
+        let oldHeader = try encoder.encode(LegacyMessage.playbackPCM(id, "PCM", 192000, 2, maxCredits: 24))
+        guard case let .playbackPCM(token, _, rate, channels, credits, endpoint) = try decoder.decode(LANMessage.self, from: oldHeader) else {
+            return XCTFail("Old PCM header was not understood")
+        }
+        XCTAssertEqual(token, id); XCTAssertEqual(rate, 192000); XCTAssertEqual(channels, 2)
+        XCTAssertEqual(credits, 24); XCTAssertNil(endpoint)
+        let newHeader = try encoder.encode(LANMessage.playbackPCM(id, "PCM", 192000, 2, maxCredits: 1))
+        guard case let .playbackPCM(newToken, _, _, _, newCredits) = try decoder.decode(LegacyMessage.self, from: newHeader) else {
+            return XCTFail("Compatibility header was not understood by the old schema")
+        }
+        XCTAssertEqual(newToken, id); XCTAssertEqual(newCredits, 1)
+    }
+
     func testAdaptationGrowsBufferDowngradesRecoversAndStopsAtFloor() throws {
         let choices = try full.profiles(rate: 192000, channels: 2, dsd: false, flac: false, peer: full)
         var controller = LANAdaptivePlayback(songID: "track", choices: choices)
@@ -75,6 +105,47 @@ final class LANAdaptationTests: XCTestCase {
         XCTAssertEqual(controller.update(healthy, now: 31, maximumBuffer: 15), .profile(choices[0]))
     }
 
+    func testFailedDoPFallbackIsNotRetriedByBandwidthRecovery() throws {
+        let choices = try full.profiles(rate: 5644800, channels: 2, dsd: true, flac: false, peer: full)
+        var controller = LANAdaptivePlayback(songID: "dsd", choices: choices)
+        let pcm = try XCTUnwrap(choices.first { $0.encoding == .pcm })
+        XCTAssertTrue(controller.fallbackFromDSD())
+        controller.restart()
+        let healthy = LANNetworkSample(bandwidth: 100000000, mediaBitRate: pcm.estimatedBitRate,
+                                       bufferedSeconds: 5, underruns: 0)
+        for time in 1...120 {
+            XCTAssertNil(controller.update(healthy, now: Double(time), maximumBuffer: 15))
+        }
+        XCTAssertEqual(controller.profile, pcm)
+        XCTAssertFalse(controller.choices.contains { $0.encoding == .dsd })
+    }
+
+    func testFloorStopsAcrossRebufferCyclesButClearsAfterSustainedRecovery() throws {
+        let choices = try full.profiles(rate: 5644800, channels: 2, dsd: true, flac: false, peer: full)
+        var controller = LANAdaptivePlayback(songID: "dsd", choices: choices)
+        let floor = try XCTUnwrap(choices.last)
+        XCTAssertEqual(controller.update(.init(bandwidth: 300000, mediaBitRate: 11289600,
+            bufferedSeconds: 0, underruns: 1), now: 0, maximumBuffer: 15, urgent: true), .profile(floor))
+        controller.restart()
+        var stopped = false
+        for time in 1...24 {
+            let phase = (time - 1) % 12
+            let buffered = phase < 6 ? Double(phase) * 0.5 : Double(12 - phase) * 0.5
+            let action = controller.update(.init(bandwidth: 96000, mediaBitRate: 192000,
+                bufferedSeconds: buffered, underruns: 1 + (time - 1) / 12),
+                now: Double(time), maximumBuffer: 15)
+            if action == .insufficient { stopped = true; break }
+        }
+        XCTAssertTrue(stopped, "Rebuffering must not hide an ongoing 50% throughput deficit")
+        controller.restart()
+        let bad = LANNetworkSample(bandwidth: 96000, mediaBitRate: 192000, bufferedSeconds: 0, underruns: 0)
+        for time in 25...28 { XCTAssertNil(controller.update(bad, now: Double(time), maximumBuffer: 15)) }
+        let healthy = LANNetworkSample(bandwidth: 300000, mediaBitRate: 192000, bufferedSeconds: 3, underruns: 0)
+        for time in 29...31 { XCTAssertNil(controller.update(healthy, now: Double(time), maximumBuffer: 15)) }
+        for time in 32...36 { XCTAssertNil(controller.update(bad, now: Double(time), maximumBuffer: 15)) }
+        XCTAssertEqual(controller.update(bad, now: 37, maximumBuffer: 15), .insufficient)
+    }
+
     func testMidstreamDSDConversionRequiresPermissionAndMaintainsRateFloor() throws {
         let sample = LANNetworkSample(bandwidth: 400000, mediaBitRate: 11289600, bufferedSeconds: 0, underruns: 1)
         let choices = try full.profiles(rate: 5644800, channels: 2, dsd: true, flac: false, peer: full)
@@ -85,6 +156,7 @@ final class LANAdaptationTests: XCTestCase {
         let strict = LANCapabilities.mac(dopRates: [5644800], adaptive: true, allowDSDConversion: false)
         var denied = LANAdaptivePlayback(songID: "dsd",
             choices: try strict.profiles(rate: 5644800, channels: 2, dsd: true, flac: false, peer: full))
+        XCTAssertFalse(denied.fallbackFromDSD())
         XCTAssertEqual(denied.update(sample, now: 1, maximumBuffer: 15, urgent: true), .insufficient)
         XCTAssertEqual(denied.profile.encoding, .dsd)
     }

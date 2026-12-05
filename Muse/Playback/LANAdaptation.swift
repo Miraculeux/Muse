@@ -41,6 +41,7 @@ struct LANCapabilities: Codable, Equatable {
     let adaptive: Bool
     let allowDSDConversion: Bool
     let maximumBufferSeconds: Int
+    var pcmTCP: Bool?
 
     static func mac(dopRates: [Int], adaptive: Bool, allowDSDConversion: Bool) -> Self {
         let pcm = LANFormatCapability(encoding: .pcm, minimumRate: 8000, maximumRate: 384000,
@@ -59,7 +60,7 @@ struct LANCapabilities: Codable, Equatable {
         return Self(version: 1, receive: common + (dopRates.isEmpty ? [] : [dsd(dopRates)]),
                     send: common + [dsd([2822400, 5644800, 11289600, 22579200])],
                     adaptive: adaptive, allowDSDConversion: allowDSDConversion,
-                    maximumBufferSeconds: adaptive ? 15 : 5)
+                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true)
     }
 
     func validate() throws {
@@ -112,6 +113,7 @@ struct LANStreamRequest: Codable {
     let bufferSeconds: Int
     var directTCP = true
     var windowed = true
+    var pcmTCP: Bool?
 }
 
 struct LANNetworkSample {
@@ -188,6 +190,12 @@ struct LANAdaptivePlayback {
         }
         profile = selected; originalBitRate = nil; restart()
     }
+    mutating func fallbackFromDSD() -> Bool {
+        guard profile.encoding == .dsd,
+              let selected = choices.first(where: { $0.encoding != .dsd }) else { return false }
+        fallback(selected)
+        return true
+    }
     mutating func update(_ sample: LANNetworkSample, now: Double, maximumBuffer: Int, urgent: Bool = false) -> Action? {
         if profile == choices.first, let rate = sample.mediaBitRate { originalBitRate = rate }
         let underrun = sample.underruns > previousUnderruns
@@ -211,8 +219,9 @@ struct LANAdaptivePlayback {
             }
             if urgent || badSamples >= 6 { return .insufficient }
         } else {
-            badSamples = 0
             if sample.bufferedSeconds >= 3, !slow { healthySamples += 1 } else { healthySamples = 0 }
+            // Rebuffering alone is not recovery: require sustained spare bandwidth.
+            if healthySamples >= 3 { badSamples = 0 }
             guard healthySamples >= 20, now - lastChange >= 30, let bandwidth = sample.bandwidth,
                   let index = choices.firstIndex(of: profile), index > 0 else { return nil }
             if let higher = choices.prefix(index).first(where: {

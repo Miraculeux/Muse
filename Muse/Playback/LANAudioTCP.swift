@@ -19,7 +19,7 @@ struct LANAudioTCPEndpoint: Codable {
 
 @MainActor
 final class LANAudioTCP {
-    enum Payload: String { case flac = "FLAC", dsd = "DSD" }
+    enum Payload: String { case flac = "FLAC", dsd = "DSD", pcm = "PCM", aac = "AAC" }
     let payload: Payload
     private(set) var authenticated = false
     private let id: UUID
@@ -163,21 +163,26 @@ final class LANAudioTCP {
         sequence += 1
     }
 
-    func receive(_ handle: @escaping (LANMessage) throws -> Void) {
-        receiveRecord { record in
+    func receive(_ handle: @escaping (LANMessage, @escaping () -> Void) throws -> Void) {
+        receiveRecord { [weak self] record in
+            guard let self, !self.stopped else { return }
             let tag = self.recordPrefix()
             guard record.starts(with: tag) else { throw MuseError.message(L10n.text("lan.format")) }
             let message = try PropertyListDecoder().decode(LANMessage.self, from: Data(record.dropFirst(tag.count)))
             switch message {
             case .flac(let id, _) where self.payload == .flac && id == self.id,
                  .dsd(let id, _, _) where self.payload == .dsd && id == self.id,
+                 .samples(let id, _, _) where self.payload == .pcm && id == self.id,
+                 .aac(let id, _) where self.payload == .aac && id == self.id,
                  .end(let id) where id == self.id: break
             default: throw MuseError.message(L10n.text("lan.format"))
             }
             self.sequence += 1
-            try handle(message)
-            if case .end = message { return }
-            if !self.stopped { self.receive(handle) }
+            try handle(message) { [weak self] in
+                guard let self, !self.stopped else { return }
+                if case .end = message { return }
+                self.receive(handle)
+            }
         }
     }
 }

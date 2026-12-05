@@ -102,12 +102,13 @@ final class DoPTests: XCTestCase {
         try sender.listen { endpoint in
             do {
                 try receiver.connect(to: endpoint) {
-                    receiver.receive { message in
+                    receiver.receive { message, next in
                         switch message {
                         case .dsd(_, let frame, let bytes): try source.append(bytes, at: frame)
                         case .end: end.fulfill()
                         default: XCTFail("Expected native DSD")
                         }
+                        next()
                     }
                     sendNext()
                 }
@@ -348,6 +349,55 @@ final class DoPTests: XCTestCase {
         }
         return d
     }
+    @MainActor func testLatchedDSDUnderrunAdaptsAfterLateRefill() throws {
+        let source = try NetworkDSDSource(rate: 2822400, frames: 65536)
+        let ring = DoPBuffer(layout: le24, total: source.frames, capacity: 8192)
+        _ = render(ring, frames: 128)
+        XCTAssertEqual(ring.fault, 2)
+        try source.append(Data(repeating: 0x69, count: 8192 * 4), at: 0)
+        ring.invalidate(4)
+        XCTAssertGreaterThan(source.buffered, 0)
+        XCTAssertEqual(ring.fault, 2)
+        let capabilities = LANCapabilities.mac(dopRates: [2822400], adaptive: true, allowDSDConversion: true)
+        var controller = LANAdaptivePlayback(songID: "dsd",
+            choices: try capabilities.profiles(rate: 2822400, channels: 2, dsd: true, flac: false, peer: capabilities))
+        var action: LANAdaptivePlayback.Action?
+        let handled = try LANAudio.handleDSDFailure(failure: "underrun", networkUnderrun: ring.fault == 2) {
+            action = controller.update(.init(bandwidth: 300000, mediaBitRate: 5644800,
+                bufferedSeconds: Double(source.buffered) / source.carrier, underruns: 1),
+                now: 1, maximumBuffer: 15, urgent: true)
+            return action != nil
+        }
+        XCTAssertTrue(handled)
+        XCTAssertEqual(action, .profile(.init(encoding: .aac, rate: 48000, channels: 2, bitRate: 192000)))
+    }
+
+    @MainActor func testDSDUnderrunPublishedBetweenStatusReadsStillAdapts() throws {
+        let ring = DoPBuffer(layout: le24, total: 65536, capacity: 8192)
+        func publishFailure() -> String {
+            _ = render(ring, frames: 128)
+            return "underrun"
+        }
+        XCTAssertTrue(try LANAudio.handleDSDFailure(failure: publishFailure(), networkUnderrun: ring.fault == 2) {
+            true
+        })
+    }
+
+    @MainActor func testDSDFailuresRemainVisibleWhenRecoveryIsUnavailable() {
+        for (underrun, canAdapt) in [(true, false), (false, true)] {
+            var attempted = false
+            XCTAssertThrowsError(try LANAudio.handleDSDFailure(failure: "output failed", networkUnderrun: underrun) {
+                attempted = true
+                return canAdapt
+            }) { XCTAssertEqual($0.localizedDescription, "output failed") }
+            XCTAssertEqual(attempted, underrun)
+        }
+        XCTAssertFalse(try LANAudio.handleDSDFailure(failure: nil, networkUnderrun: false) {
+            XCTFail("Healthy playback must not enter recovery")
+            return true
+        })
+    }
+
     func testRingWrapDrainUnderrunAndInvalidation() {
         let ring = DoPBuffer(layout:le24,total:4,capacity:3)
         ring.append(Data(0..<18))

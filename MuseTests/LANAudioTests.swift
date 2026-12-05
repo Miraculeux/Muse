@@ -140,6 +140,69 @@ final class LANAudioTests: XCTestCase {
         }
     }
 
+    @MainActor func testReplacingBackpressuredPCMAndAACDoesNotBlockControl() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MUSE_LAN_INTEGRATION"] == "1",
+                          "Requires Local Network permission")
+        let key = SymmetricKey(size: .bits256)
+        let channel = LANPairing.Channel(sendKey: key, receiveKey: key)
+        let (listener, controlClient, controlServer) = try await controlPair(receive: { _, next in next() },
+                                                                          failure: { XCTFail("\($0)") })
+        defer { controlServer.stop(); controlClient.cancel(); listener.cancel() }
+        for payload in [LANAudioTCP.Payload.pcm, .aac] {
+            let id = UUID()
+            let sender = LANAudioTCP(id: id, payload: payload, channel: channel) { XCTFail("\($0)") }
+            let receiver = LANAudioTCP(id: id, payload: payload, channel: channel) { XCTFail("\($0)") }
+            defer { receiver.stop(); sender.stop() }
+            let first = expectation(description: "First \(payload) packet")
+            var heldRead: (() -> Void)?
+            let packet: LANMessage = payload == .pcm ? .samples(id, 8192, Data(count: 65536))
+                : .aac(id, .init(sizes: [4096], bytes: Data(count: 4096), skip: 0, frames: 8192))
+            try sender.listen { endpoint in
+                do {
+                    try receiver.connect(to: endpoint) {
+                        receiver.receive { message, next in
+                            switch message {
+                            case .samples(let token, _, _), .aac(let token, _): XCTAssertEqual(token, id)
+                            default: XCTFail("Unexpected audio record")
+                            }
+                            heldRead = next; first.fulfill()
+                        }
+                        do { try sender.send(packet, done: {}) } catch { XCTFail("\(error)") }
+                    }
+                } catch { XCTFail("\(error)") }
+            }
+            await fulfillment(of: [first], timeout: 5)
+            XCTAssertNotNil(heldRead)
+            for _ in 0..<48 { try sender.send(packet, done: {}) }
+            let reply = expectation(description: "Control bypasses old audio")
+            let marker = wire(Data("next stream".utf8))
+            controlClient.receive(minimumIncompleteLength: marker.count, maximumLength: marker.count) { data, _, _, error in
+                XCTAssertNil(error); XCTAssertEqual(data, marker); reply.fulfill()
+            }
+            try controlServer.send(Data("next stream".utf8))
+            await fulfillment(of: [reply], timeout: 1)
+            receiver.stop(); sender.stop()
+            heldRead?(); heldRead = nil
+
+            let newID = UUID(), received = expectation(description: "Replacement audio")
+            let replacement = LANAudioTCP(id: newID, payload: payload, channel: channel) { XCTFail("\($0)") }
+            let destination = LANAudioTCP(id: newID, payload: payload, channel: channel) { XCTFail("\($0)") }
+            defer { destination.stop(); replacement.stop() }
+            try replacement.listen { endpoint in
+                do {
+                    try destination.connect(to: endpoint) {
+                        destination.receive { message, next in
+                            guard case .end(newID) = message else { return XCTFail("Old stream leaked into replacement") }
+                            next(); received.fulfill()
+                        }
+                        do { try replacement.send(.end(newID), done: {}) } catch { XCTFail("\(error)") }
+                    }
+                } catch { XCTFail("\(error)") }
+            }
+            await fulfillment(of: [received], timeout: 3)
+        }
+    }
+
     @MainActor func testCatalogCodecPreservesOrderingWithoutBlockingMainActor() async throws {
         let catalog = (0..<50_000).map { i in
             LANTrack(id: UUID(), title: "Track \(i)", artist: "Artist",
@@ -629,12 +692,23 @@ final class LANAudioTests: XCTestCase {
         try await until("invitation") { server.pending != nil }
         server.accept(true)
         try await until("catalog") { client.index(serverKey.id) != nil }
-        let song = try XCTUnwrap(client.index(serverKey.id)?.albums.first?.songs.first)
+        let indexed = try XCTUnwrap(client.index(serverKey.id)?.albums.first?.songs.first)
+        let song = Song(url: indexed.url, title: indexed.title, artist: indexed.artist,
+                        album: indexed.album, albumArtist: indexed.albumArtist, disc: indexed.disc, number: indexed.number,
+                        duration: 0, rate: indexed.rate, channels: indexed.channels, cover: indexed.cover,
+                        sacd: indexed.sacd, flacBits: indexed.flacBits)
         client.play([song, song], starting: song, from: serverKey.id)
         try await until("limited link selects AAC") { clientModel.signal.contains("AAC-LC") && client.position > 0.1 }
+        XCTAssertEqual(clientModel.current?.duration, 0)
         XCTAssertTrue(client.networkStatus.contains("15"))
         XCTAssertLessThanOrEqual(client.queuedFrames, 15*48000 + 4*8192)
         XCTAssertEqual(clientModel.upcoming.count, 1)
+        clientPrefs.set(true, forKey: "lanFLACUseMultipeer")
+        clientModel.seek(client.position)
+        try await until("AAC control-channel fallback") {
+            client.receivingAudio && clientModel.signal.contains("AAC-LC") && client.queuedFrames > 0
+        }
+        clientPrefs.removeObject(forKey: "lanFLACUseMultipeer")
         let before = client.position
         limit.set(bytesPerSecond: 2500000)
         try await until("stable link restores original PCM", timeout: 50) { clientModel.signal.contains("LAN · PCM ·") && client.position > before }
