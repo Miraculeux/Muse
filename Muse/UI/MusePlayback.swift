@@ -6,11 +6,35 @@ struct MusePlayer: View {
     let showOutput: () -> Void
     let openAlbum: (Song) -> Void
     let canOpenAlbum: Bool
+    let remoteLyrics: TimedLyrics?
+    @State private var draft: Double?
+    @State private var loadedLyrics: (url: URL, lyrics: TimedLyrics)?
+    private var lyricURL: URL? {
+        guard let song = model.current, song.url.isFileURL, song.sacd == nil else { return nil }
+        return song.url
+    }
     var body: some View {
         VStack(spacing: 6) {
+            if let lyrics = remoteLyrics ?? loadedLyrics.flatMap({ $0.url == lyricURL ? $0.lyrics : nil }) {
+                MuseLyricLine(lyrics: lyrics, clock: model.playbackClock, draft: draft)
+            }
             controls
-            MuseTimeline(model: model, clock: model.playbackClock)
+            MuseTimeline(model: model, clock: model.playbackClock, draft: $draft)
                 .id(model.current?.id).frame(minWidth: 105)
+        }
+        .onChange(of: model.current?.id) { _, _ in draft = nil }
+        .task(id: lyricURL) {
+            loadedLyrics = nil
+            guard let url = lyricURL else { return }
+            do {
+                let lyrics = try await MuseLibraryWork.run { try TimedLyrics.load(for: url) }
+                try Task.checkCancellation()
+                if let lyrics { loadedLyrics = (url, lyrics) }
+            } catch is CancellationError {
+                return
+            } catch {
+                NSLog("Muse: could not read lyrics: %@", error.localizedDescription)
+            }
         }
         .padding(.horizontal, 18).padding(.vertical, 8).background(.bar)
     }
@@ -101,11 +125,23 @@ struct MusePlayer: View {
     }
 }
 
+private struct MuseLyricLine: View {
+    let lyrics: TimedLyrics
+    @ObservedObject var clock: MusePlaybackClock
+    let draft: Double?
+
+    var body: some View {
+        let line = lyrics.line(at: draft ?? clock.seconds)
+        Text(verbatim: line ?? " ").font(.body).lineLimit(1)
+            .frame(maxWidth: .infinity).accessibilityHidden(line == nil)
+    }
+}
+
 private struct MuseTimeline: View {
     let model: MuseModel
     @ObservedObject var clock: MusePlaybackClock
+    @Binding var draft: Double?
     @FocusState private var timelineFocused: Bool
-    @State private var draft: Double?
     @State private var scrub: MuseModel.Scrub?
 
     var body: some View {

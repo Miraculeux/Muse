@@ -277,7 +277,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
     }
 }
 
-private struct CoverPointerTarget: NSViewRepresentable {
+struct CoverPointerTarget: NSViewRepresentable {
     let clicked: (Int) -> Void
 
     final class Surface: NSView {

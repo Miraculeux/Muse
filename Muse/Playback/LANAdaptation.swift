@@ -42,6 +42,7 @@ struct LANCapabilities: Codable, Equatable {
     let allowDSDConversion: Bool
     let maximumBufferSeconds: Int
     var pcmTCP: Bool?
+    var lrc: Bool?
 
     static func mac(dopRates: [Int], adaptive: Bool, allowDSDConversion: Bool) -> Self {
         let pcm = LANFormatCapability(encoding: .pcm, minimumRate: 8000, maximumRate: 384000,
@@ -60,7 +61,7 @@ struct LANCapabilities: Codable, Equatable {
         return Self(version: 1, receive: common + (dopRates.isEmpty ? [] : [dsd(dopRates)]),
                     send: common + [dsd([2822400, 5644800, 11289600, 22579200])],
                     adaptive: adaptive, allowDSDConversion: allowDSDConversion,
-                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true)
+                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true, lrc: true)
     }
 
     func validate() throws {

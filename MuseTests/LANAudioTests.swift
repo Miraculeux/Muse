@@ -439,6 +439,8 @@ final class LANAudioTests: XCTestCase {
         let icon = try XCTUnwrap(Bundle.main.url(forResource: "Muse", withExtension: "icns"))
         try RemoteLibrary.thumbnail(icon).write(to: dir.appendingPathComponent("cover.png"))
         let url = dir.appendingPathComponent("Silent.flac")
+        try "[00:00.00]Intro\n[00:01.25]Next".write(to: dir.appendingPathComponent("Silent.lrc"),
+                                                     atomically: true, encoding: .utf8)
         let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 6*44100))
         buf.frameLength = buf.frameCapacity
@@ -510,6 +512,9 @@ final class LANAudioTests: XCTestCase {
         XCTAssertEqual(CGImageSourceGetType(imageSource) as String?, "public.png")
         XCTAssertEqual(max(image.width, image.height), 480)
         a.play([selected, selected], starting: selected, from: bKey.id)
+        try await until("remote lyrics") { a.lyrics(for: selected.url, peer: bKey.id)?.line(at: 1.25) == "Next" }
+        XCTAssertEqual(a.lyrics(for: selected.url, peer: bKey.id)?.line(at: 0), "Intro")
+        XCTAssertNil(a.lyrics(for: selected.url, peer: aKey.id))
         try await until("pull reception") { !a.title.isEmpty }
         XCTAssertTrue(model.signal.contains("TCP · FLAC → PCM"))
         XCTAssertEqual(try XCTUnwrap(a.pcmOutputVolume), 0.2, accuracy: 0.00001)
@@ -538,11 +543,15 @@ final class LANAudioTests: XCTestCase {
         try await until("resume from seek") { a.receivingAudio && a.position > 2.1 }
         XCTAssertTrue(model.signal.contains("LAN · FLAC → PCM"))
         prefs.removeObject(forKey: "lanFLACUseMultipeer")
+        try "[00:00.00]Revised".write(to: dir.appendingPathComponent("Silent.lrc"), atomically: true, encoding: .utf8)
         model.next()
         try await until("next remote track") { a.receivingAudio && a.position < 2 }
+        try await until("replayed track reloads edited sidecar") { a.lyrics(for: selected.url, peer: bKey.id)?.line(at: 0) == "Revised" }
         XCTAssertTrue(model.upcoming.isEmpty)
+        try fm.removeItem(at: dir.appendingPathComponent("Silent.lrc"))
         model.previous()
         try await until("previous remote track") { a.receivingAudio }
+        XCTAssertNil(a.lyrics(for: selected.url, peer: bKey.id))
         XCTAssertEqual(model.upcoming.count, 1)
         model.removeQueued(at: IndexSet(integer: 0))
         prefs.set(true, forKey: "lanForcePCMForFLAC")

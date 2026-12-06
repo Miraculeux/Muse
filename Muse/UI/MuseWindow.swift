@@ -17,11 +17,16 @@ private enum MusePage: Hashable {
     }
 }
 
+private enum MuseSidebarItem: Hashable {
+    case page(MusePage), device(String)
+}
+
 struct MuseWindow: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var model: MuseModel
     @EnvironmentObject private var playlists: MusePlaylists
     @State private var page: MusePage? = .albums
+    @State private var selectedDevice: String?
     @State private var query = ""
     @State private var albumID: String?
     @State private var chosenArea: String?
@@ -35,6 +40,7 @@ struct MuseWindow: View {
     @EnvironmentObject private var upnp: UPnPModel
     @State private var renameID: String?
     @State private var alias = ""
+    @State private var expandedLibraries: Set<String> = []
     @State private var queueOpen = false
     @SceneStorage("librarySidebarOpen") private var sidebarOpen = true
     @State private var pendingRemoval: URL?
@@ -61,6 +67,10 @@ struct MuseWindow: View {
         let sort: MuseAlbumSort
     }
     private var activeSearch: MuseSearchIndex { page?.peer.flatMap { lan.index($0)?.search } ?? searchIndex }
+    private var sidebarDevices: [String] {
+        guard lan.role != .server else { return [] }
+        return Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 }).sorted { lan.name($0) < lan.name($1) }
+    }
     private var activeAlbums: [MuseAlbum] { page?.peer.map { lan.index($0)?.sorted(albumSort) ?? [] } ?? albums }
     private var activeArtists: [MuseArtist] { page?.peer.map { lan.index($0)?.artists ?? [] } ?? artists }
     private var albumQueryKey: AlbumQueryKey {
@@ -157,7 +167,8 @@ struct MuseWindow: View {
             query = ""
             chosenArea = song.area
             albumID = song.albumID
-        }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false) }
+        }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false,
+            remoteLyrics: lan.lyrics(for: model.current?.url, peer: model.remotePeer)) }
     }
     var body: some View {
         content.frame(minWidth: 850, minHeight: 520)
@@ -173,6 +184,11 @@ struct MuseWindow: View {
         .onChange(of: lan.role) { _, role in
             if role == .server && page?.peer != nil { page = .albums; leaveAlbum() }
         }
+        .onChange(of: sidebarDevices) { _, devices in
+            if let selectedDevice, !devices.contains(selectedDevice) { self.selectedDevice = nil }
+            expandedLibraries.formIntersection(devices)
+        }
+        .onChange(of: page) { _, _ in selectedDevice = nil }
         .onChange(of: page?.peer) { _, id in if let id { lan.loadCached(id) } }
         .onChange(of: lan.trusted) { previous, current in
             if let id = page?.peer, previous[id] != nil && current[id] == nil { page = .albums; leaveAlbum() }
@@ -232,25 +248,45 @@ struct MuseWindow: View {
                 Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(.teal)
                 Text("Muse").font(.system(.title2, design: .rounded).bold())
             }.padding(.horizontal, 18).padding(.vertical, 16)
-            List(selection: Binding(get: { page }, set: { newPage in
+            List(selection: Binding(get: { selectedDevice.map(MuseSidebarItem.device) ?? page.map(MuseSidebarItem.page) }, set: { item in
+                if case let .device(id) = item { selectedDevice = id; return }
+                selectedDevice = nil
+                let newPage: MusePage?
+                if case let .page(destination) = item { newPage = destination } else { newPage = nil }
                 guard newPage != page else { return }
                 page = newPage; query = ""; albumID = nil; chosenArea = nil; wallQuery = ""; wallArtist = nil
             })) {
                 Section(L10n.text("browser.library")) {
-                    Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
-                    Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.artists)
-                    Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MusePage.tracks(.all))
-                    Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MusePage.tracks(.recent))
-                    Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MusePage.tracks(.frequent))
-                    Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MusePage.playlists)
-                    ForEach(lan.role == .server ? [] : Array(Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 })).sorted { lan.name($0) < lan.name($1) }, id: \.self) { id in
-                        DisclosureGroup {
-                            Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.remoteAlbums(id))
-                            Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.remoteArtists(id))
+                    Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MuseSidebarItem.page(.albums))
+                    Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MuseSidebarItem.page(.artists))
+                    Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MuseSidebarItem.page(.tracks(.all)))
+                    Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MuseSidebarItem.page(.tracks(.recent)))
+                    Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MuseSidebarItem.page(.tracks(.frequent)))
+                    Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MuseSidebarItem.page(.playlists))
+                    ForEach(sidebarDevices, id: \.self) { id in
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { expandedLibraries.contains(id) },
+                            set: { if $0 { expandedLibraries.insert(id) } else { expandedLibraries.remove(id) } }
+                        )) {
+                            Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2")
+                                .tag(MuseSidebarItem.page(.remoteAlbums(id)))
+                            Label(L10n.text("browser.artists"), systemImage: "person.2")
+                                .tag(MuseSidebarItem.page(.remoteArtists(id)))
                         } label: {
-                            Label(lan.name(id), systemImage: "desktopcomputer").contextMenu {
-                                Button(L10n.text("lan.rename")) { alias = lan.name(id); renameID = id }
-                            }
+                            Label(lan.name(id), systemImage: "desktopcomputer")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .overlay {
+                                    CoverPointerTarget { count in
+                                        selectedDevice = id
+                                        guard count == 2 else { return }
+                                        if expandedLibraries.contains(id) { expandedLibraries.remove(id) }
+                                        else { expandedLibraries.insert(id) }
+                                    }.accessibilityHidden(true)
+                                }.tag(MuseSidebarItem.device(id))
+                                .contextMenu {
+                                    Button(L10n.text("lan.rename")) { alias = lan.name(id); renameID = id }
+                                }
                         }
                     }
                 }
@@ -259,7 +295,7 @@ struct MuseWindow: View {
                         OutlineGroup(root, children: \.children) { folder in
                             Label(folder.id.lastPathComponent, systemImage: "folder")
                                 .lineLimit(1).help(folder.id.path)
-                                .tag(MusePage.tracks(.folder(folder.id)))
+                                .tag(MuseSidebarItem.page(.tracks(.folder(folder.id))))
                                 .contextMenu {
                                     Button(L10n.text("seeker.open")) { museOpenInSeeker(folder.id) }
                                     if model.roots.contains(folder.id) {

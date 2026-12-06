@@ -5,6 +5,110 @@ import SwiftUI
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    func testSidecarLyricsFollowPlaybackAndBackwardSeek() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audio = directory.appendingPathComponent("Sample's 歌.flac")
+        XCTAssertNil(try TimedLyrics.load(for: audio))
+        let source = "\u{FEFF}[ar:test]\r\n[00:04.250][00:01.25]First\r\n[00:02.00]Second\r\n[00:03]\r\n[offset:+250]"
+        try source.write(to: directory.appendingPathComponent("Sample's 歌.lrc"), atomically: true, encoding: .utf8)
+        let lyrics = try XCTUnwrap(TimedLyrics.load(for: audio))
+        XCTAssertNil(lyrics.line(at: 0.99))
+        XCTAssertEqual(lyrics.line(at: 1), "First")
+        XCTAssertNil(lyrics.line(at: 3))
+        XCTAssertEqual(lyrics.line(at: 4), "First")
+        XCTAssertEqual(lyrics.line(at: 1.75), "Second")
+        let sidecar = audio.deletingPathExtension().appendingPathExtension("lrc")
+        try "[01:00.002]Boundary\n[offset:1]".write(to: sidecar, atomically: true, encoding: .utf8)
+        let boundary = try XCTUnwrap(TimedLyrics.load(for: audio))
+        XCTAssertNil(boundary.line(at: 60.000999))
+        XCTAssertEqual(boundary.line(at: 60.001), "Boundary")
+        try "[ar:test]\n[00:00]".write(to: sidecar, atomically: true, encoding: .utf8)
+        XCTAssertNil(try TimedLyrics.load(for: audio))
+        let lastLine = Data("\n[00:01]Last".utf8)
+        try (Data(repeating: 32, count: 1024 * 1024 - lastLine.count) + lastLine).write(to: sidecar)
+        XCTAssertEqual(try TimedLyrics.load(for: audio)?.line(at: 1), "Last")
+        try Data(repeating: 32, count: 1024 * 1024 + 1).write(to: sidecar)
+        XCTAssertThrowsError(try TimedLyrics.load(for: audio)) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadTooLarge)
+        }
+        let target = directory.appendingPathComponent("other.txt")
+        try source.write(to: target, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: sidecar)
+        try FileManager.default.createSymbolicLink(at: sidecar, withDestinationURL: target)
+        XCTAssertThrowsError(try TimedLyrics.sidecarData(for: audio, sharing: true))
+        XCTAssertEqual(try TimedLyrics.load(for: audio)?.line(at: 1), "First")
+    }
+
+    @MainActor func testRemoteSidebarHeaderSelectsAndDoubleClickTogglesDisclosure() async throws {
+        let suite = "MuseTests.remoteSidebar.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(["test-peer": "M4Pro"], forKey: "lanTrustedDevices")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = MuseWindow()
+            .environmentObject(MuseModel(preferences: preferences, directory: directory, activate: false, deviceProvider: { [] }))
+            .environmentObject(LANAudio(preferences: preferences))
+            .environmentObject(UPnPModel())
+            .environmentObject(MusePlaylists(directory: directory))
+            .environmentObject(RAATMonitor())
+        let window = NSWindow(contentViewController: NSHostingController(rootView: root))
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView, table.numberOfRows >= 9 { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let content = try XCTUnwrap(window.contentView)
+        let sidebar = try XCTUnwrap(table(in: content))
+        let initialRows = sidebar.numberOfRows
+        let outline = try XCTUnwrap(sidebar as? NSOutlineView)
+        let headerRow = try XCTUnwrap((0..<initialRows).first { row in
+            outline.level(forRow: row) == 1 && (outline.item(atRow: row).map { outline.isExpandable($0) } ?? false)
+        })
+        XCTAssertNotEqual(sidebar.selectedRow, headerRow)
+        func click(_ row: Int, count: Int = 1) async throws {
+            let rect = sidebar.rect(ofRow: row)
+            let point = sidebar.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            for clickCount in 1...count {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1
+                    ))
+                    window.sendEvent(event)
+                }
+            }
+            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.15))
+        }
+        try await click(headerRow)
+        XCTAssertEqual(sidebar.selectedRow, headerRow)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows)
+        try await click(headerRow, count: 2)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows + 2)
+        XCTAssertEqual(sidebar.selectedRow, headerRow)
+        for row in [headerRow + 1, headerRow + 2] {
+            let item = try XCTUnwrap(outline.item(atRow: row))
+            XCTAssertTrue(outline.delegate?.outlineView?(outline, shouldSelectItem: item) ?? true)
+            sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(sidebar.selectedRow, row)
+        }
+        try await click(headerRow, count: 2)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows)
+        XCTAssertEqual(sidebar.selectedRow, headerRow)
+        let header = try XCTUnwrap(outline.item(atRow: headerRow))
+        outline.expandItem(header)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(sidebar.numberOfRows, initialRows + 2)
+        try await click(headerRow, count: 2)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows)
+    }
+
     @MainActor func testMainWindowUsesNonCollapsingNativeSidebar() async throws {
         func sidebar(in view: NSView) -> NSSplitViewItem? {
             if let split = view as? NSSplitView, let controller = split.delegate as? NSSplitViewController,

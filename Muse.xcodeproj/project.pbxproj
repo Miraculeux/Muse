@@ -79,6 +79,7 @@
 		D8C2F69C147F07D1EC44E393 /* MuseWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2FDF247260832C5B6D2860 /* MuseWindow.swift */; };
 		D9A88DABCBE7E1BF426CC67D /* MetadataService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7A2237DF2350FCF5DF2F8DB /* MetadataService.swift */; };
 		E14B7DAE11D6F3E8D9427435 /* DoPBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D9D50B99511B5DCDDAF6F7 /* DoPBuffer.swift */; };
+		E1823EE4EF08D9FD10F1B38D /* TimedLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 875EFB77DA08AD587B1A6E43 /* TimedLyrics.swift */; };
 		E3502E733A12763EB203E843 /* SACD.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E333FC5337C3679FE173064 /* SACD.swift */; };
 		E5675ABA8F483363A3745684 /* DecoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07A95EFF2D5A586025C605B1 /* DecoderTests.swift */; };
 		E62C6D7853A333CE74D0F997 /* EQCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC27F3C04037A20BDB244D1 /* EQCatalogTests.swift */; };
@@ -144,6 +145,7 @@
 		7696A4632F342464844BF701 /* RAATDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAATDiscoveryTests.swift; sourceTree = "<group>"; };
 		7A65133AAC4F2BD54F2BFBFB /* Muse.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Muse.icns; sourceTree = "<group>"; };
 		80A1162B5A0ABE63ECBDE6FE /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		875EFB77DA08AD587B1A6E43 /* TimedLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimedLyrics.swift; sourceTree = "<group>"; };
 		882731BDFF6C02CD1D256AC0 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTests.swift; sourceTree = "<group>"; };
 		8AEF0169D0203C60E1510144 /* tone.flac */ = {isa = PBXFileReference; path = tone.flac; sourceTree = "<group>"; };
 		8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTechnicalInfo.swift; sourceTree = "<group>"; };
@@ -364,6 +366,7 @@
 				4D84145BDA944ECC69312F59 /* OutputMonitor.swift */,
 				9F82FC83B0B4B905F9F6F84E /* ParametricEQ.swift */,
 				40454937BA3DBBDEBBDB5291 /* PCMStream.swift */,
+				875EFB77DA08AD587B1A6E43 /* TimedLyrics.swift */,
 				EB4ABFF5786153D5D65C294A /* UPnPCatalog.swift */,
 				9F750B968A99250E62F13AE1 /* UPnPController.swift */,
 				02DDE406F7D3E721F218FFD5 /* UPnPDiscovery.swift */,
@@ -569,6 +572,7 @@
 				42CA220F749B4DB79B68F467 /* RemoteLibrary.swift in Sources */,
 				E3502E733A12763EB203E843 /* SACD.swift in Sources */,
 				A652CB16BEBC88C6099AB391 /* TechnicalInfoService.swift in Sources */,
+				E1823EE4EF08D9FD10F1B38D /* TimedLyrics.swift in Sources */,
 				0B356424ED6A2EECF2BBAFF5 /* UPnPCatalog.swift in Sources */,
 				81E0C131444991DBD14B7401 /* UPnPController.swift in Sources */,
 				81CBFD6C86902E09E89693EF /* UPnPDiscovery.swift in Sources */,

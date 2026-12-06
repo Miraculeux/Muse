@@ -13,6 +13,7 @@ struct LANTrack: Codable, Identifiable {
 
 enum LANMessage: Codable {
     case requestCover(UUID), cover(UUID, Data)
+    case requestLyrics(UUID, track: UUID), lyrics(UUID, Data?), lyricsUnavailable(UUID)
     case requestPlayback(UUID, track: UUID, seconds: Double, allowPCM: Bool? = nil, nativeFLAC: Bool? = nil, windowedFLAC: Bool? = nil, directTCPFLAC: Bool? = nil, directTCPDSD: Bool? = nil)
     case dsdWindow(UUID, Int)
     case beginFLAC(UUID, String, LANCompressedFormat), flac(UUID, LANCompressedBatch), flacWindow(UUID, Int)
@@ -283,6 +284,15 @@ final class LANAudio: NSObject, ObservableObject {
     private var coverFiles: [UUID: URL] = [:]
     private var missingCovers: [UUID] = []
     private var requestedCover: UUID?
+    private var lyricRequest: (token: UUID, peer: String, url: URL)?
+    private var servingLyrics: Task<Void, Never>?
+    private var decodingLyrics: Task<Void, Never>?
+    @Published private var remoteLyrics: TimedLyrics?
+
+    func lyrics(for url: URL?, peer: String?) -> TimedLyrics? {
+        guard let lyricRequest, lyricRequest.peer == peer, lyricRequest.url == url else { return nil }
+        return remoteLyrics
+    }
     private var catalogTask: Task<Void, Never>?
     private var publishingTask: Task<Void, Never>?
     private var indexes: [String: RemoteLibrary.Index] = [:]
@@ -526,6 +536,7 @@ final class LANAudio: NSObject, ObservableObject {
         invitation(yes)
     }
     private func clearPeer() {
+        servingLyrics?.cancel(); decodingLyrics?.cancel(); lyricRequest = nil; remoteLyrics = nil
         outgoing.cancel(); incoming.cancel()
         outgoing = LANMessageCodec(); incoming = LANMessageCodec()
         if managed { audioFailed(L10n.text("lan.disconnected")) }
@@ -689,6 +700,13 @@ final class LANAudio: NSObject, ObservableObject {
             requestedStream = settings
             networkStatus = L10n.text(local.adaptive ? "lan.adaptive.active" : "lan.adaptive.original", "\(settings.bufferSeconds)")
             send(.requestStream(token, track: id, seconds: seconds, settings: settings))
+            if peerCapabilities.lrc == true, let peer, song.sacd == nil,
+               seconds == 0 || lyricRequest?.peer != peer || lyricRequest?.url != song.url {
+                decodingLyrics?.cancel()
+                let lyricToken = UUID()
+                lyricRequest = (lyricToken, peer, song.url); remoteLyrics = nil
+                send(.requestLyrics(lyricToken, track: id))
+            }
             return
         }
         requestedStream = nil; adaptivePlayback = nil
@@ -956,6 +974,46 @@ final class LANAudio: NSObject, ObservableObject {
                     }
                     missingCovers = missing; requestNextCover()
                 } catch { self.error = error.localizedDescription }
+            }
+        case let .requestLyrics(token, track):
+            guard channel != nil, peerCapabilities?.lrc == true else { return }
+            servingLyrics?.cancel()
+            guard role.shares, let song = files[track], song.sacd == nil,
+                  model?.tracks.contains(where: { $0.id == song.id }) == true else {
+                send(.lyricsUnavailable(token)); return
+            }
+            servingLyrics = Task {
+                do {
+                    let bytes = try await MuseLibraryWork.run { try TimedLyrics.sidecarData(for: song.url, sharing: true) }
+                    try Task.checkCancellation()
+                    guard files[track]?.id == song.id, model?.tracks.contains(where: { $0.id == song.id }) == true else {
+                        send(.lyricsUnavailable(token)); return
+                    }
+                    send(.lyrics(token, bytes))
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    NSLog("Muse: could not serve lyrics: %@", error.localizedDescription)
+                    send(.lyricsUnavailable(token))
+                }
+            }
+        case let .lyrics(token, bytes):
+            guard lyricRequest?.token == token, let bytes else { return }
+            decodingLyrics?.cancel()
+            decodingLyrics = Task {
+                do {
+                    let parsed = try await MuseLibraryWork.run { try TimedLyrics.decode(bytes) }
+                    guard !Task.isCancelled, lyricRequest?.token == token else { return }
+                    remoteLyrics = parsed
+                } catch {
+                    guard !Task.isCancelled, lyricRequest?.token == token else { return }
+                    lyricRequest = nil
+                    NSLog("Muse: could not decode remote lyrics: %@", error.localizedDescription)
+                }
+            }
+        case .lyricsUnavailable(let token):
+            if lyricRequest?.token == token {
+                lyricRequest = nil
+                NSLog("Muse: remote library could not read lyrics")
             }
         case .requestCover(let id):
             let url = coverFiles[id], current = session
