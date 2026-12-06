@@ -170,6 +170,8 @@ struct MuseQueue: View {
     @EnvironmentObject var model: MuseModel
 
     var body: some View {
+        let revision = model.queueRevision
+        let upcoming = model.upcoming
         VStack(alignment: .leading, spacing: 0) {
             if let current = model.current {
                 HStack(spacing: 12) {
@@ -177,47 +179,60 @@ struct MuseQueue: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Label(model.playing ? L10n.text("player.now") : L10n.text("tracks.current"), systemImage: "waveform")
                             .font(.caption).foregroundStyle(Color.accentColor)
-                        Text(current.museTitle).font(.headline)
-                        Text(current.museArtist).foregroundStyle(.secondary).font(.caption)
-                    }.lineLimit(1)
+                        MuseQueueTitle(title: current.museTitle).font(.headline)
+                        Text(current.museArtist).foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                    }
                 }.padding(18)
                 Divider()
             }
-            if model.upcoming.isEmpty {
+            if upcoming.isEmpty {
                 ContentUnavailableView(L10n.text("queue.empty"), systemImage: "text.line.first.and.arrowtriangle.forward",
                                        description: Text(L10n.text("queue.empty.help")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    Section(L10n.text("queue.upcoming", "\(model.upcoming.count)")) {
-                        ForEach(Array(model.upcoming.enumerated()), id: \.offset) { i, song in
-                            HStack(spacing: 12) {
+                    Section(L10n.text("queue.upcoming", "\(upcoming.count)")) {
+                        ForEach(Array(upcoming.enumerated()), id: \.offset) { i, song in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("\(i + 1)").font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(song.museTitle)
-                                    Text(song.museArtist).font(.caption).foregroundStyle(.secondary)
-                                }.lineLimit(1)
-                                Spacer()
-                                Text(museTime(song.duration)).monospacedDigit().foregroundStyle(.secondary)
+                                    MuseQueueTitle(title: song.museTitle)
+                                    HStack(spacing: 6) {
+                                        Text(song.museArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        Text(museTime(song.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                                    }
+                                }
                                 Menu {
-                                    Button(L10n.text("queue.up")) { model.moveQueued(from: IndexSet(integer: i), to: i - 1) }
+                                    Button(L10n.text("queue.up")) { model.moveQueued(from: IndexSet(integer: i), to: i - 1, revision: revision) }
                                         .disabled(i == 0)
-                                    Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2) }
-                                        .disabled(i + 1 == model.upcoming.count)
+                                    Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2, revision: revision) }
+                                        .disabled(i + 1 == upcoming.count)
                                     Divider()
                                     if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
-                                    Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i)) }
+                                    Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i), revision: revision) }
                                 } label: { Image(systemName: "ellipsis.circle") }
                                 .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))
                             }.padding(.vertical, 3)
                         }
-                        .onMove { model.moveQueued(from: $0, to: $1) }
-                        .onDelete { model.removeQueued(at: $0) }
+                        .onMove { model.moveQueued(from: $0, to: $1, revision: revision) }
+                        .onDelete { model.removeQueued(at: $0, revision: revision) }
                     }
                 }.listStyle(.inset)
             }
         }
+    }
+}
+
+struct MuseQueueTitle: View {
+    let title: String
+    var body: some View {
+        Text(title)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(title)
     }
 }
 

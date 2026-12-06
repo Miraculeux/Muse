@@ -371,6 +371,10 @@ final class LANAudio: NSObject, ObservableObject {
     private var pcmReplayGain: ReplayGain?
     private var pcmGainStage: PCMOutputGain?
     var pcmOutputVolume: Float? { pcmGainStage?.multiplier }
+    private var pcmOutputUID: String?
+    func refreshHeadphoneEQ() {
+        pcmGainStage?.setEQ(model?.headphoneEQ(forOutput: pcmOutputUID))
+    }
     func setVolume(_ value: Double) {
         pcmGainStage?.set(volume: value, gain: pcmReplayGain?.multiplier(model?.replayGainMode ?? .off) ?? 1)
     }
@@ -591,7 +595,7 @@ final class LANAudio: NSObject, ObservableObject {
         streamID = nil; reader = nil; pendingReads = 0; remainingGrant = 0; player?.stop(); engine?.stop()
         sacdAsset = nil
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
-        pcmReplayGain = nil; pcmGainStage = nil
+        pcmReplayGain = nil; pcmGainStage = nil; pcmOutputUID = nil
         pcmWindow = nil; pausedPCMPosition = nil; recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
         maxHandlingDelay = 0; underrunAt = nil
     }
@@ -1038,7 +1042,8 @@ final class LANAudio: NSObject, ObservableObject {
                         }
                     }
                     let e = AVAudioEngine(), p = AVAudioPlayerNode()
-                    if let device = target?.device ?? model?.effectiveDevice {
+                    let outputDevice = target?.device ?? model?.effectiveDevice
+                    if let device = outputDevice {
                         var deviceID = device.id
                         try e.outputNode.withAudioUnit { unit in
                             guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
@@ -1051,7 +1056,9 @@ final class LANAudio: NSObject, ObservableObject {
                     pcmReplayGain = requestID == id ? requestedGain : nil
                     e.attach(p)
                     pcmGainStage = try PCMOutputGain(engine: e, node: p, format: f)
+                    pcmOutputUID = outputDevice?.uid
                     setVolume(model?.volume ?? 1)
+                    refreshHeadphoneEQ()
                     try e.start()
                     engine = e; player = p
                     format = f; streamID = id; title = name; error = nil

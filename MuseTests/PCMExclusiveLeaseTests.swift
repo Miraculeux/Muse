@@ -50,9 +50,11 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         let samples = 85_013 // Beyond the gain scheduler's read-ahead window.
         let a = try fixture("first.wav", 4_099, 1, format: format)
         let b = try fixture("second.flac", samples, -1, format: format)
-        for (volume, firstGain, secondGain): (Double, Float, Float) in [(1, 1, 1), (0.5, 2, 0.25)] {
+        for (volume, firstGain, secondGain, eq): (Double, Float, Float, HeadphoneEQ?) in [
+            (1, 1, 1, nil), (0.5, 2, 0.25, nil),
+            (0.5, 2, 0.25, HeadphoneEQ(preamp: -6.020599913, bands: HeadphoneEQ.flat.bands))] {
             try checkRender(a, b, samples, format, volume: volume, firstGain: firstGain, secondGain: secondGain,
-                            fixture: fixture)
+                            eq: eq, fixture: fixture)
         }
     }
 
@@ -76,11 +78,12 @@ final class PCMExclusiveLeaseTests: XCTestCase {
     }
 
     @MainActor private func checkRender(_ a: URL, _ b: URL, _ samples: Int, _ format: AVAudioFormat,
-                                        volume: Double, firstGain: Float, secondGain: Float,
+                                        volume: Double, firstGain: Float, secondGain: Float, eq: HeadphoneEQ?,
                                         fixture: (String, Int, Float, AVAudioFormat) throws -> URL) throws {
         let engine = AVAudioEngine()
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 256)
         let player = try ExclusiveFilePlayer(url: a, engine: engine, start: 0, volume: volume, gain: firstGain) { _ in }
+        player.setEQ(eq)
         defer { player.stop() }
         for (rate, channels) in [(48_000.0, UInt32(2)), (44_100.0, UInt32(1))] {
             let other = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
@@ -109,7 +112,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
                     let t = rendered + j
                     let i = t < boundary ? t + start : (t < nextBoundary ? t - boundary : t - nextBoundary)
                     let level: Float = t < boundary ? firstGain : (t < nextBoundary ? -secondGain : 1)
-                    let expected = Float(1 + (i + c) % 37) * level * Float(volume) / 64
+                    let expected = Float(1 + (i + c) % 37) * level * Float(volume) * (eq == nil ? 1 : 0.5) / 64
                     guard abs(buffer.floatChannelData![c][j] - expected) < 0.000001 else {
                         return XCTFail("Mismatch at frame \(t), channel \(c): \(buffer.floatChannelData![c][j]) != \(expected)")
                     }

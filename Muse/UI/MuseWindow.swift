@@ -18,6 +18,7 @@ private enum MusePage: Hashable {
 }
 
 struct MuseWindow: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var model: MuseModel
     @EnvironmentObject private var playlists: MusePlaylists
     @State private var page: MusePage? = .albums
@@ -35,6 +36,7 @@ struct MuseWindow: View {
     @State private var renameID: String?
     @State private var alias = ""
     @State private var queueOpen = false
+    @SceneStorage("librarySidebarOpen") private var sidebarOpen = true
     @State private var pendingRemoval: URL?
     @State private var hiddenNotice: String?
     @State private var folders: [MuseFolder] = []
@@ -67,87 +69,98 @@ struct MuseWindow: View {
                              artist: wallArtist, participation: includeParticipation, sort: albumSort)
     }
 
-    var body: some View {
+    private var content: some View {
         VStack(spacing: 0) {
-            NavigationSplitView {
-                sidebar.navigationSplitViewColumnWidth(min: 168, ideal: 198, max: 290)
+            NavigationSplitView(columnVisibility: Binding(
+                get: { sidebarOpen ? .all : .detailOnly },
+                set: { sidebarOpen = $0 != .detailOnly }
+            )) {
+                sidebar.background(MuseSidebarDragPolicy())
+                    .navigationSplitViewColumnWidth(min: museSidebarMinimumWidth, ideal: museSidebarMinimumWidth, max: musePanelMaximumWidth)
+                    .toolbar(removing: .sidebarToggle)
             } detail: {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let message = model.busy {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text(message.isEmpty ? L10n.text("common.busy") : message)
-                        }.font(.callout).padding(10)
-                        Divider()
-                    }
-                    if let message = model.notice, !message.isEmpty, message != hiddenNotice {
-                        HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: "info.circle")
-                            Text(message).textSelection(.enabled)
-                            if let first = model.scanProblems.first {
-                                if model.scanProblems.count == 1 {
-                                    Button(L10n.text("seeker.open")) { museOpenInSeeker(first.url) }
-                                        .buttonStyle(.link).help(first.url.path)
-                                } else {
-                                    Menu(L10n.text("seeker.open")) {
-                                        ForEach(Array(model.scanProblems.enumerated()), id: \.offset) { _, problem in
-                                            Button(problem.url.path) { museOpenInSeeker(problem.url) }
-                                        }
-                                    }.fixedSize()
-                                }
-                            }
-                            Spacer()
-                            Button { hiddenNotice = message } label: { Image(systemName: "xmark") }
-                                .buttonStyle(.plain).accessibilityLabel(L10n.text("common.dismiss"))
-                        }.font(.callout).padding(10)
-                        Divider()
-                    }
-                    if let id = page?.peer, lan.activeLibrary != id {
-                        Label(L10n.text("lan.offline"), systemImage: "network.slash").font(.callout).padding(8)
-                    }
-                    if let id = page?.peer {
-                        if let error = lan.error { Text(error).font(.callout).foregroundStyle(.secondary) }
-                        browser.id(id).environment(\.remoteCoverRevision, lan.catalogRevision)
-                    } else if page == .playlists { MusePlaylistsView(query: query) }
-                    else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
-                                        wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
-                                        busy: model.busy != nil, indexRevision: searchIndex.id, filterRevision: filterRevision) { browser }
-                        .equatable() }
-                }
-                .navigationTitle(page?.title ?? L10n.text("browser.library"))
-                .toolbar { toolbar }
-            }
-            .inspector(isPresented: $queueOpen) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(L10n.text("queue.title")).font(.title3.bold())
-                        Spacer()
-                        Button { queueOpen = false } label: { Image(systemName: "sidebar.right") }
-                            .buttonStyle(.plain).accessibilityLabel(L10n.text("queue.hide")).help(L10n.text("queue.hide"))
-                    }.padding(16)
-                    Divider()
-                    MuseQueue()
-                }.inspectorColumnWidth(min: 238, ideal: 280, max: 400)
+                MuseQueueSplit(isPresented: queueOpen) { libraryDetail } panel: { queuePanel }
+                    .navigationTitle(page?.title ?? L10n.text("browser.library"))
+                    .toolbar { toolbar }
             }
             Divider()
-            if lan.receivingAudio && !lan.managed {
-                HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
-            } else { MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
-                if !song.url.isFileURL, let peer = model.remotePeer {
-                    page = .remoteAlbums(peer); query = ""; wallQuery = ""; wallArtist = nil
-                    chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
-                    return
-                }
-                guard albums.contains(where: { $0.id == song.albumID }) else { return }
-                if page != .albums { wallQuery = "" }
-                else if albumID == nil { wallQuery = query }
-                page = .albums
-                query = ""
-                chosenArea = song.area
-                albumID = song.albumID
-            }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false) }
+            playerBar
         }
-        .frame(minWidth: 850, minHeight: 520)
+    }
+
+    private var libraryDetail: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let message = model.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(message.isEmpty ? L10n.text("common.busy") : message)
+                }.font(.callout).padding(10)
+                Divider()
+            }
+            if let message = model.notice, !message.isEmpty, message != hiddenNotice {
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: "info.circle")
+                    Text(message).textSelection(.enabled)
+                    if let first = model.scanProblems.first {
+                        if model.scanProblems.count == 1 {
+                            Button(L10n.text("seeker.open")) { museOpenInSeeker(first.url) }
+                                .buttonStyle(.link).help(first.url.path)
+                        } else {
+                            Menu(L10n.text("seeker.open")) {
+                                ForEach(Array(model.scanProblems.enumerated()), id: \.offset) { _, problem in
+                                    Button(problem.url.path) { museOpenInSeeker(problem.url) }
+                                }
+                            }.fixedSize()
+                        }
+                    }
+                    Spacer()
+                    Button { hiddenNotice = message } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel(L10n.text("common.dismiss"))
+                }.font(.callout).padding(10)
+                Divider()
+            }
+            if let id = page?.peer, lan.activeLibrary != id {
+                Label(L10n.text("lan.offline"), systemImage: "network.slash").font(.callout).padding(8)
+            }
+            if let id = page?.peer {
+                if let error = lan.error { Text(error).font(.callout).foregroundStyle(.secondary) }
+                browser.id(id).environment(\.remoteCoverRevision, lan.catalogRevision)
+            } else if page == .playlists { MusePlaylistsView(query: query) }
+            else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
+                                wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
+                                busy: model.busy != nil, indexRevision: searchIndex.id, filterRevision: filterRevision) { browser }
+                .equatable() }
+        }
+    }
+
+    private var queuePanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(L10n.text("queue.title")).font(.title3.bold()).padding(16)
+            Divider()
+            MuseQueue()
+        }
+    }
+
+    @ViewBuilder private var playerBar: some View {
+        if lan.receivingAudio && !lan.managed {
+            HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
+        } else { MusePlayer(queueOpen: $queueOpen, showOutput: { outputOpen = true }, openAlbum: { song in
+            if !song.url.isFileURL, let peer = model.remotePeer {
+                page = .remoteAlbums(peer); query = ""; wallQuery = ""; wallArtist = nil
+                chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
+                return
+            }
+            guard albums.contains(where: { $0.id == song.albumID }) else { return }
+            if page != .albums { wallQuery = "" }
+            else if albumID == nil { wallQuery = query }
+            page = .albums
+            query = ""
+            chosenArea = song.area
+            albumID = song.albumID
+        }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false) }
+    }
+    var body: some View {
+        content.frame(minWidth: 850, minHeight: 520)
         .alert(L10n.text("lists.title"), isPresented: Binding(get: { playlists.error != nil }, set: { if !$0 { playlists.error = nil } })) {
             Button(L10n.text("common.done")) { playlists.error = nil }
         } message: { Text(playlists.error ?? "") }
@@ -265,6 +278,11 @@ struct MuseWindow: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Toggle(isOn: $sidebarOpen) {
+                Label(L10n.text("sidebar.toggle"), systemImage: "sidebar.left")
+            }.help(L10n.text("sidebar.toggle"))
+        }
         ToolbarItemGroup {
             Group {
                 HStack(spacing: 6) {
@@ -282,6 +300,9 @@ struct MuseWindow: View {
                 .disabled(model.busy != nil || model.roots.isEmpty).help(L10n.text("library.rescan.help"))
             Button { outputOpen = true } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
                 .help(L10n.text("output.settings.help"))
+            Button { openWindow(id: MuseEQCommands.windowID) } label: {
+                Label(L10n.text("eq.title"), systemImage: "slider.vertical.3")
+            }.help(L10n.text("eq.edit"))
             Button { lanOpen = true } label: { Label(L10n.text("lan.title"), systemImage: "network") }
                 .help(L10n.text("lan.title"))
             Toggle(isOn: $queueOpen) { Label(L10n.text("queue.title"), systemImage: "sidebar.right") }
@@ -370,6 +391,131 @@ struct MuseWindow: View {
     }
 
     private func leaveAlbum() { albumID = nil; query = wallQuery }
+}
+
+private let museSidebarMinimumWidth: CGFloat = 168
+private let musePanelMaximumWidth: CGFloat = 400
+
+struct MuseSidebarDragPolicy: NSViewRepresentable {
+    final class Probe: NSView {
+        private weak var observedItem: NSSplitViewItem?
+        private var observation: NSKeyValueObservation?
+        private var widthLimits: [NSLayoutConstraint] = []
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                scheduleUpdate()
+            } else {
+                observation = nil
+                observedItem = nil
+                NSLayoutConstraint.deactivate(widthLimits)
+                widthLimits = []
+            }
+        }
+
+        func scheduleUpdate() {
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        func apply() {
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor {
+                if let split = view as? NSSplitView,
+                   let controller = split.delegate as? NSSplitViewController,
+                   let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar }) {
+                    if let pane = split.arrangedSubviews.first(where: { self.isDescendant(of: $0) }),
+                       widthLimits.first?.firstItem !== pane {
+                        NSLayoutConstraint.deactivate(widthLimits)
+                        let minimum = pane.widthAnchor.constraint(greaterThanOrEqualToConstant: museSidebarMinimumWidth)
+                        // Allow the explicit hide command to collapse the pane.
+                        minimum.priority = NSLayoutConstraint.Priority(999)
+                        widthLimits = [minimum, pane.widthAnchor.constraint(lessThanOrEqualToConstant: musePanelMaximumWidth)]
+                        NSLayoutConstraint.activate(widthLimits)
+                    }
+                    guard observedItem !== sidebar else { return }
+                    observedItem = sidebar
+                    observation = sidebar.observe(\.canCollapse, options: [.initial, .new]) { [weak self] item, change in
+                        guard change.newValue == true else { return }
+                        Task { @MainActor [weak self] in
+                            if self?.observedItem === item, item.canCollapse { item.canCollapse = false }
+                        }
+                    }
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.scheduleUpdate() }
+}
+
+struct MuseQueueSplit<Detail: View, Panel: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var width = musePanelMaximumWidth
+    @State private var revealing = false
+    let isPresented: Bool
+    @ViewBuilder let detail: () -> Detail
+    @ViewBuilder let panel: () -> Panel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            detail().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack {
+                if isPresented || revealing {
+                    panel().modifier(MuseQueueResize(width: $width))
+                }
+            }
+            .modifier(MuseQueueReveal(width: isPresented ? width : 0))
+            .allowsHitTesting(isPresented)
+            .accessibilityHidden(!isPresented)
+            .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { revealing = $0 }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isPresented)
+        .onChange(of: isPresented) { _, open in
+            if open { width = musePanelMaximumWidth }
+        }
+    }
+}
+
+private struct MuseQueueReveal: ViewModifier, Animatable {
+    var width: CGFloat
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: width, alignment: .leading).clipped()
+    }
+}
+
+struct MuseQueueResize: ViewModifier {
+    static func width(start: CGFloat, translation: CGFloat) -> CGFloat {
+        min(musePanelMaximumWidth, max(238, start - translation))
+    }
+    @Binding var width: CGFloat
+    @State private var dragStart: CGFloat?
+
+    func body(content: Content) -> some View {
+        content.frame(width: width)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
+                    .frame(width: 8).contentShape(Rectangle())
+                    .onHover { hovering in
+                        if hovering { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { value in
+                            let start = dragStart ?? width
+                            dragStart = start
+                            width = Self.width(start: start, translation: value.translation.width)
+                        }
+                        .onEnded { _ in dragStart = nil })
+            }
+    }
 }
 
 // Position updates drive the transport, not directory filtering or table sorting.

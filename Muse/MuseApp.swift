@@ -31,6 +31,7 @@ struct MuseApp: App {
     @StateObject private var upnp = UPnPModel()
     @StateObject private var playlists = MusePlaylists()
     @StateObject private var model = MuseModel(activate: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil)
+    @State private var eqEditorOpen = false
     var body: some Scene {
         let locale = L10n.current.locale
         let add = L10n.text("menu.add"), rescan = L10n.text("menu.rescan")
@@ -54,11 +55,21 @@ struct MuseApp: App {
         }
         .defaultSize(width: 1180, height: 760)
         .commands {
+            MuseEQCommands(model: model, editorOpen: eqEditorOpen)
             CommandGroup(replacing: .newItem) {
                 Button(add) { model.addFolder() }.keyboardShortcut("o")
                 Button(rescan) { model.rescan() }.keyboardShortcut("r")
             }
         }
+        Window(L10n.text("eq.title"), id: MuseEQCommands.windowID) {
+            MuseEQEditor(initial: model.eqPresets.active(on: model.eqOutputUID), outputUID: model.eqOutputUID)
+                .environmentObject(model).environment(\.locale, locale)
+                .onAppear { eqEditorOpen = true }
+                .onDisappear { eqEditorOpen = false }
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
         Settings { LanguageSettings().environment(\.locale, locale) }
     }
 

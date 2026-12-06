@@ -63,7 +63,10 @@ final class MuseModel: ObservableObject {
     var busy: String? { busyMessage?.text }
     var notice: String? { noticeMessage?.text }
     @Published private(set) var current: Song?
-    @Published private(set) var upcoming: [Song] = []
+    private(set) var queueRevision: UInt64 = 0
+    @Published private(set) var upcoming: [Song] = [] {
+        didSet { queueRevision &+= 1 }
+    }
     @Published private(set) var playbackMode: PlaybackMode
     private var playlist: [Song] = []
     private weak var remoteLAN: LANAudio?
@@ -113,6 +116,39 @@ final class MuseModel: ObservableObject {
     @Published private(set) var matchUSBRate: Bool
     @Published private(set) var preferDSDPCMRate: Bool
     @Published private(set) var preferExclusivePCM: Bool
+    @Published private(set) var headphoneEQ: HeadphoneEQ?
+    @Published private(set) var eqPresets = HeadphonePresets()
+    @Published private(set) var eqOutputUID: String?
+    private(set) var eqLoadError: String?
+    func auditionHeadphoneEQ(_ draft: HeadphoneEQ) throws {
+        applyHeadphoneEQ(try draft.validated())
+    }
+
+    func applyHeadphoneEQ(_ value: HeadphoneEQ?) {
+        guard value != headphoneEQ else { return }
+        headphoneEQ = value
+        refreshHeadphoneEQ()
+    }
+    func restoreHeadphoneEQ() {
+        let saved = eqPresets.active(on: eqOutputUID)?.eq
+        if headphoneEQ != saved { headphoneEQ = saved }
+        // A receiver can still be rendering on the previously selected output.
+        refreshHeadphoneEQ()
+    }
+    func saveEQPreset(_ preset: HeadphonePreset, forEditedOutput uid: String?) throws {
+        try editEQPresets {
+            try $0.save(preset)
+            if let uid, uid == eqOutputUID { try $0.select(preset.id, on: uid) }
+        }
+    }
+    func editEQPresets(_ edit: (inout HeadphonePresets) throws -> Void) throws {
+        if let eqLoadError { throw MuseError.message(eqLoadError) }
+        var next = eqPresets
+        try edit(&next)
+        try next.write(to: directory)
+        eqPresets = next
+        restoreHeadphoneEQ()
+    }
     @Published var replayGainMode: ReplayGainMode {
         didSet {
             guard replayGainMode != oldValue else { return }
@@ -127,6 +163,18 @@ final class MuseModel: ObservableObject {
         }
     }
     private func gain(for song: Song?) -> Float { song?.replayGain?.multiplier(replayGainMode) ?? 1 }
+    func headphoneEQ(forOutput uid: String?) -> HeadphoneEQ? {
+        guard let uid else { return nil }
+        return uid == eqOutputUID ? headphoneEQ : eqPresets.active(on: uid)?.eq
+    }
+    private func refreshHeadphoneEQ() {
+        let eq = headphoneEQ(forOutput: routeUID)
+        playingItem?.setEQ(eq)
+        prepared?.item.setEQ(eq)
+        exclusiveFile?.setEQ(eq)
+        streamed?.outputGain.setEQ(eq)
+        remoteLAN?.refreshHeadphoneEQ()
+    }
     private var pcmLease: PCMExclusiveLease?
     private var exclusiveFile: ExclusiveFilePlayer?
     private var accessNote = L10n.Message.key("status.shared")
@@ -139,7 +187,7 @@ final class MuseModel: ObservableObject {
             if volume == 0, oldValue > 0 { preferences.set(oldValue, forKey: "volumeBeforeMute") }
             preferences.set(volume, forKey: "volume")
             native?.volume = Float(volume); streamed?.outputGain.set(volume: volume, gain: gain(for: current))
-            exclusiveFile?.node.volume = Float(volume)
+            exclusiveFile?.setVolume(volume)
             remoteLAN?.setVolume(volume)
         }
     }
@@ -202,6 +250,8 @@ final class MuseModel: ObservableObject {
         preferDSDPCMRate = preferences.object(forKey: "preferDSDPCMRate") as? Bool ?? true
         preferExclusivePCM = preferences.object(forKey: "preferExclusivePCM") as? Bool ?? true
         roots = (preferences.stringArray(forKey: "roots") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        do { eqPresets = try HeadphonePresets.load(from: directory) }
+        catch { eqLoadError = error.localizedDescription; noticeMessage = .literal(error.localizedDescription) }
         guard activate else { return }
         refreshDevices()
         monitor = OutputMonitor { [weak self] in Task { @MainActor in self?.deviceChanged() } }
@@ -348,6 +398,11 @@ final class MuseModel: ObservableObject {
     }
     func refreshDevices() {
         devices = deviceProvider()
+        let uid = effectiveDevice?.uid
+        if uid != eqOutputUID {
+            eqOutputUID = uid
+            restoreHeadphoneEQ()
+        }
         confirmedMultiplier = effectiveDevice.map(dopLimit(for:)) ?? 0
         remoteLAN?.updateCapabilities()
     }
@@ -487,7 +542,15 @@ final class MuseModel: ObservableObject {
         }
         prepareNext()
     }
-    private func editUpcoming(_ edit: (inout [Song]) -> Void) {
+    private func editUpcoming(at offsets: IndexSet, destination: Int? = nil, revision: UInt64?,
+                              _ edit: (inout [Song]) -> Void) {
+        guard revision == nil || revision == queueRevision,
+              let last = offsets.last, upcoming.indices.contains(last),
+              destination.map({ (0...upcoming.count).contains($0) }) ?? true else {
+            if noticeMessage == nil { noticeMessage = .key("queue.changed") }
+            else { NSLog("Muse: %@", L10n.text("queue.changed")) }
+            return
+        }
         // Keep played/skipped entries in the loop, and apply explicit queue edits to future rounds.
         var remaining = upcoming.reduce(into: [String: Int]()) { $0[$1.id, default: 0] += 1 }
         let prior = playlist.reversed().filter { song in
@@ -499,8 +562,12 @@ final class MuseModel: ObservableObject {
         playlist = Array(prior) + upcoming
         prepareNext()
     }
-    func removeQueued(at offsets: IndexSet) { editUpcoming { $0.remove(atOffsets: offsets) } }
-    func moveQueued(from source: IndexSet, to dest: Int) { editUpcoming { $0.move(fromOffsets: source, toOffset: dest) } }
+    func removeQueued(at offsets: IndexSet, revision: UInt64? = nil) {
+        editUpcoming(at: offsets, revision: revision) { $0.remove(atOffsets: offsets) }
+    }
+    func moveQueued(from source: IndexSet, to dest: Int, revision: UInt64? = nil) {
+        editUpcoming(at: source, destination: dest, revision: revision) { $0.move(fromOffsets: source, toOffset: dest) }
+    }
     private func recordCompletion() {
         guard let current, current.url.isFileURL else { return }
         playCounts[current.id, default: 0] += 1
@@ -746,6 +813,7 @@ final class MuseModel: ObservableObject {
                                 self.fileFinished(promoted: promoted)
                             }
                             self.exclusiveFile = file; self.playbackClock.duration = file.duration
+                            file.setEQ(self.headphoneEQ(forOutput: device.uid))
                             self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
                             self.detailMessage = self.pcmDetail(song, device)
                             self.prepareNext()
@@ -760,6 +828,7 @@ final class MuseModel: ObservableObject {
                     try Task.checkCancellation()
                     guard self.generation == token else { return }
                     item.setGain(self.gain(for: song))
+                    item.setEQ(self.headphoneEQ(forOutput: device.uid))
                     player.audioOutputDeviceUniqueID = device.uid; player.volume = Float(self.volume)
                     player.insert(item, after: nil); self.native = player; self.playingItem = item
                     if seconds > 0 { await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 44100),
@@ -798,7 +867,7 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), head: head) { [weak self] message in
+                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(.literal(message)) } else { self.trackFinished() }
                 }
@@ -920,6 +989,7 @@ final class MuseModel: ObservableObject {
                   self.upcoming.first?.id == song.id, self.playbackMode != .repeatOne,
                   native.canInsert(item, after: playingItem) else { return }
             item.setGain(self.gain(for: song))
+            item.setEQ(self.headphoneEQ(forOutput: self.routeUID))
             native.insert(item, after: playingItem); self.prepared = (song, item)
         })
     }

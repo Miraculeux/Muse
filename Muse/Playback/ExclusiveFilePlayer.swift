@@ -101,6 +101,9 @@ struct ExclusiveRenderStart {
 @MainActor final class ExclusiveFilePlayer {
     let engine: AVAudioEngine
     let node = AVAudioPlayerNode()
+    private let outputGain: PCMOutputGain
+    func setEQ(_ value: HeadphoneEQ?) { outputGain.setEQ(value) }
+    func setVolume(_ volume: Double) { outputGain.set(volume: volume, gain: 1) }
     private lazy var scheduler = GainScheduler(node)
     // A corrupt lookahead must not interrupt the track still being rendered.
     var failure: Error? { scheduler.error(for: file) }
@@ -154,8 +157,8 @@ struct ExclusiveRenderStart {
         self.gain = gain
         file = try AVAudioFile(forReading: url); self.engine = engine; self.ended = ended
         engine.attach(node)
-        try engine.connectNode(node, to: engine.mainMixerNode, format: file.processingFormat)
-        node.volume = Float(volume)
+        outputGain = try PCMOutputGain(engine: engine, node: node, format: file.processingFormat)
+        setVolume(volume)
         try schedule(frame(at: start))
     }
     func play() throws {
@@ -177,6 +180,7 @@ struct ExclusiveRenderStart {
         scheduler.reset()
         if let gain { self.gain = gain }
         node.stop()
+        outputGain.resetEQ()
         pending.removeAll(); pendingGains.removeAll(); completions.removeAll(); segment = 0
         try schedule(frame)
     }

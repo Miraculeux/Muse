@@ -1,9 +1,125 @@
 import XCTest
 import AVFoundation
 import ImageIO
+import SwiftUI
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testMainWindowUsesNonCollapsingNativeSidebar() async throws {
+        func sidebar(in view: NSView) -> NSSplitViewItem? {
+            if let split = view as? NSSplitView, let controller = split.delegate as? NSSplitViewController,
+               let item = controller.splitViewItems.first(where: { $0.behavior == .sidebar }) { return item }
+            return view.subviews.lazy.compactMap { sidebar(in: $0) }.first
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        var item: NSSplitViewItem?
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            item = NSApp.windows.filter(\.isVisible).compactMap(\.contentView).compactMap { sidebar(in: $0) }.first
+        } while item?.canCollapse != false && ContinuousClock.now < deadline
+        let native = try XCTUnwrap(item)
+        XCTAssertFalse(native.canCollapse)
+        let view = native.viewController.view
+        let split = try XCTUnwrap((native.viewController.parent as? NSSplitViewController)?.splitView)
+        let pane = try XCTUnwrap(split.arrangedSubviews.first(where: { view.isDescendant(of: $0) }))
+        let original = pane.frame.maxX
+        XCTAssertEqual(pane.frame.width, 168, accuracy: 1, "The library sidebar should start at its minimum width")
+        defer { split.setPosition(original, ofDividerAt: 0) }
+        split.setPosition(0, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.frame.width, 168, accuracy: 1)
+        split.setPosition(360, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.frame.width, 360, accuracy: 1)
+        split.setPosition(split.bounds.width - 30, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.frame.width, 400, accuracy: 1)
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+        // Outside row content both areas should let the native sidebar material show through.
+        for y: CGFloat in [75, 220] {
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide - Int(9 * scale), y: Int(y * scale)))
+            XCTAssertLessThan(pixel.alphaComponent, 0.05)
+        }
+        native.isCollapsed = true
+        split.layoutSubtreeIfNeeded()
+        XCTAssertTrue(split.isSubviewCollapsed(pane))
+        native.isCollapsed = false
+        split.layoutSubtreeIfNeeded()
+        XCTAssertFalse(split.isSubviewCollapsed(pane))
+    }
+
+    @MainActor func testDraggingPastQueueMinimumStopsWithoutCollapsing() {
+        XCTAssertEqual(MuseQueueResize.width(start: 400, translation: 600), 238)
+        XCTAssertEqual(MuseQueueResize.width(start: 238, translation: -50), 288)
+    }
+
+    @MainActor func testWindowQueueLayoutSurvivesRepeatedPresentation() async throws {
+        final class State: ObservableObject {
+            @Published var open = false
+            var visible = false
+            var panelWidth: CGFloat = 0
+            var detailWidths: [CGFloat] = []
+        }
+        struct Layout: View {
+            @ObservedObject var state: State
+            let model: MuseModel
+            var body: some View {
+                NavigationSplitView { Text("Library") } detail: {
+                    MuseQueueSplit(isPresented: state.open) {
+                        Text("Album").frame(maxWidth: .infinity)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { state.detailWidths.append($0) }
+                    } panel: {
+                        MuseQueue().environmentObject(model)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { state.panelWidth = $0 }
+                            .onAppear { state.visible = true }.onDisappear { state.visible = false }
+                    }.toolbar { Toggle("Queue", isOn: $state.open) }
+                }
+            }
+        }
+        let state = State(), model = MuseModel(activate: false, deviceProvider: { [] })
+        model.enqueue([song(1), song(2)], next: false)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: Layout(state: state, model: model)))
+        window.setContentSize(NSSize(width: 1180, height: 760))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        for width in [1180, 850, 1470] {
+            window.setContentSize(NSSize(width: width, height: 760))
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(60))
+            let closedWidth = try XCTUnwrap(state.detailWidths.last)
+            for open in [true, false] {
+                state.detailWidths = []
+                state.open = open
+                let expected = closedWidth - (open ? 400 : 0)
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                repeat {
+                    try await Task.sleep(for: .milliseconds(20))
+                    window.layoutIfNeeded()
+                } while (state.visible != open || abs((state.detailWidths.last ?? -1) - expected) > 1)
+                    && ContinuousClock.now < deadline
+                XCTAssertEqual(state.visible, open)
+                XCTAssertEqual(try XCTUnwrap(state.detailWidths.last), expected, accuracy: 1)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    XCTAssertTrue(state.detailWidths.contains { $0 > closedWidth - 399 && $0 < closedWidth - 1 },
+                                  "The library must resize through intermediate widths, not jump by 400 points")
+                }
+                if open { XCTAssertEqual(state.panelWidth, 400, accuracy: 1) }
+            }
+        }
+    }
+
+    @MainActor func testQueueTitleFitsFullTextAtNarrowInspectorWidth() {
+        let title = "The 4 Seasons: Violin Concerto in F Minor, Op. 8 No. 4, RV 297: II. Largo"
+        let size = CGSize(width: 145, height: 1000)
+        let actual = NSHostingController(rootView: MuseQueueTitle(title: title).lineLimit(1)).sizeThatFits(in: size)
+        let full = NSHostingController(rootView: Text(title)).sizeThatFits(in: size)
+        let single = NSHostingController(rootView: Text(title).lineLimit(1)).sizeThatFits(in: size)
+        XCTAssertGreaterThan(full.height, single.height)
+        XCTAssertEqual(actual.height, full.height, accuracy: 1)
+    }
+
     func testReplayGainTagReadersAndPeerCatalog() async throws {
         let root = try metadataDirectory(), files = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().appendingPathComponent("Fixtures")
@@ -84,11 +200,12 @@ final class LibraryTests: XCTestCase {
         let parameters = try XCTUnwrap(item.audioMix?.inputParameters.first)
         let tracks = try await item.asset.loadTracks(withMediaType: .audio)
         XCTAssertEqual(parameters.trackID, tracks.first?.trackID)
-        func peak() async throws -> Float {
-            let reader = try AVAssetReader(asset: item.asset)
-            let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+        func peak(for source: PCMPlaybackItem) async throws -> Float {
+            let reader = try AVAssetReader(asset: source.asset)
+            let sourceTracks = try await source.asset.loadTracks(withMediaType: .audio)
+            let output = AVAssetReaderAudioMixOutput(audioTracks: sourceTracks, audioSettings: [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32])
-            output.audioMix = item.audioMix
+            output.audioMix = source.audioMix
             let provider = reader.outputProvider(for: output)
             try reader.start()
             var result: Float = 0
@@ -99,12 +216,22 @@ final class LibraryTests: XCTestCase {
             return result
         }
         XCTAssertNotNil(parameters.audioTapProcessor)
-        let boosted = try await peak()
+        let boosted = try await peak(for: item)
         item.setGain(1)
         XCTAssertNil(item.audioMix)
-        let unity = try await peak()
+        let unity = try await peak(for: item)
         XCTAssertGreaterThan(unity, 0.01)
         XCTAssertEqual(boosted / unity, 2, accuracy: 0.001)
+        let untagged = try await PCMPlaybackItem.load(legacy)
+        untagged.setEQ(HeadphoneEQ(preamp: -6.020599913, bands: HeadphoneEQ.flat.bands))
+        let attenuated = try await peak(for: untagged)
+        XCTAssertEqual(attenuated / unity, 0.5, accuracy: 0.001)
+        untagged.setGain(2)
+        let combined = try await peak(for: untagged)
+        XCTAssertEqual(combined / unity, 1, accuracy: 0.001)
+        untagged.setEQ(nil)
+        let restored = try await peak(for: untagged)
+        XCTAssertEqual(restored / unity, 2, accuracy: 0.001)
         let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
         let model = MuseModel(preferences: prefs, activate: false)
@@ -652,6 +779,20 @@ final class LibraryTests: XCTestCase {
         model.removeQueued(at: [0,2])
         XCTAssertEqual(model.upcoming.map(\.number), [5,1])
         XCTAssertEqual(model.current, songs[2])
+    }
+
+    @MainActor func testStaleQueueActionsCannotEditTheReplacementRow() {
+        let model = MuseModel(activate: false, deviceProvider: { [] })
+        let a = song(1), b = song(2)
+        model.enqueue([a, b, a], next: false)
+        let revision = model.queueRevision
+        model.removeQueued(at: [0], revision: revision)
+        model.removeQueued(at: [0], revision: revision)
+        model.moveQueued(from: [2], to: 0, revision: revision)
+        XCTAssertEqual(model.upcoming, [b, a])
+        XCTAssertEqual(model.notice, L10n.text("queue.changed"))
+        model.moveQueued(from: [1], to: 0, revision: model.queueRevision)
+        XCTAssertEqual(model.upcoming, [a, b])
     }
 
     @MainActor func testScrubbingPreservesTrackAndQueueAndIgnoresStaleRelease() {
