@@ -1,5 +1,40 @@
 import Foundation
 
+enum ReplayGainMode: String, CaseIterable { case off, track, album }
+
+struct ReplayGain: Codable, Hashable {
+    var trackDB, albumDB, trackPeak, albumPeak: Double?
+    private static let validDB = -120.0...24.0
+
+    init(metadata: MediaMetadata) {
+        func number(_ key: String, peak: Bool = false) -> Double? {
+            for tag in metadata.tags where tag.key.caseInsensitiveCompare("REPLAYGAIN_" + key) == .orderedSame {
+                var text = tag.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !peak, text.lowercased().hasSuffix("db") {
+                    text = text.dropLast(2).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let value = Double(text), value.isFinite, peak ? value > 0 : Self.validDB.contains(value) {
+                    return value
+                }
+            }
+            return nil
+        }
+        trackDB = number("TRACK_GAIN"); albumDB = number("ALBUM_GAIN")
+        trackPeak = number("TRACK_PEAK", peak: true); albumPeak = number("ALBUM_PEAK", peak: true)
+    }
+
+    func multiplier(_ mode: ReplayGainMode) -> Float {
+        guard mode != .off else { return 1 }
+        let album = mode == .album && albumDB.map(Self.validDB.contains) == true
+        guard let db = album ? albumDB : trackDB, Self.validDB.contains(db) else { return 1 }
+        let linear = pow(10, db / 20)
+        if let peak = album ? albumPeak : trackPeak, peak.isFinite, peak > 0 {
+            return Float(min(linear, 1 / peak))
+        }
+        return Float(linear)
+    }
+}
+
 /// Metadata representation that's editor-friendly: ordered list of tag entries,
 /// plus optional cover art. Mirrors Vorbis comments naturally; AV-based formats
 /// are mapped to a small set of standard keys.

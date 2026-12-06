@@ -1,7 +1,150 @@
 import Foundation
+import CoreServices
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers
+
+private final class LibraryEventStream {
+    private final class Sink {
+        let notify: (Bool) -> Void
+        let excluded: [String]
+        init(excluded: [String], notify: @escaping (Bool) -> Void) { self.excluded = excluded; self.notify = notify }
+    }
+    private let stream: FSEventStreamRef
+    private static let deliveryQueue = DispatchQueue(label: "Muse.LibraryEvents", qos: .utility)
+
+    init?(path: String, excluding: [String], since: FSEventStreamEventId, notify: @escaping (Bool) -> Void) {
+        let sink = Sink(excluded: excluding, notify: notify)
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(sink).toOpaque(),
+                                           retain: { UnsafeRawPointer(Unmanaged<Sink>.fromOpaque($0!).retain().toOpaque()) },
+                                           release: { Unmanaged<Sink>.fromOpaque($0!).release() }, copyDescription: nil)
+        let flags = kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            guard let info else { return }
+            let sink = Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue()
+            let paths = Unmanaged<NSArray>.fromOpaque(paths).takeUnretainedValue()
+            var changed = false, rearm = false
+            for index in 0..<count {
+                let flag = Int(flags[index])
+                if flag & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
+                           kFSEventStreamEventFlagKernelDropped) != 0 {
+                    changed = true
+                }
+                guard let path = paths[index] as? String,
+                      !sink.excluded.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { continue }
+                if flag & (kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagUnmount | kFSEventStreamEventFlagMount) != 0 {
+                    rearm = true
+                }
+                if flag & kFSEventStreamEventFlagItemIsDir != 0 ||
+                    MusicLibrary.supportedExtensions.contains((path as NSString).pathExtension.lowercased()) {
+                    changed = true
+                }
+            }
+            if changed || rearm { sink.notify(rearm) }
+        }
+        guard let stream = withExtendedLifetime(sink, {
+            FSEventStreamCreate(nil, callback, &context, [path] as CFArray,
+                                since, 0.5, FSEventStreamCreateFlags(flags))
+        }) else { return nil }
+        // Filtering in the callback also handles volumes that reject stream exclusions.
+        if !excluding.isEmpty { _ = FSEventStreamSetExclusionPaths(stream, excluding as CFArray) }
+        FSEventStreamSetDispatchQueue(stream, Self.deliveryQueue)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream); FSEventStreamRelease(stream); return nil
+        }
+        self.stream = stream
+    }
+
+    deinit {
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+}
+
+@MainActor
+final class LibraryDirectoryWatcher {
+    enum Availability { case local, remoteOrUnknown, offline }
+    enum Reason { case change, periodicCheck }
+    private actor Subscription {
+        let root: URL
+        let directory: URL
+        let notify: @Sendable (Reason) async -> Void
+        var stream: LibraryEventStream?
+
+        init(root: URL, directory: URL, notify: @escaping @Sendable (Reason) async -> Void) {
+            self.root = root; self.directory = directory; self.notify = notify
+        }
+
+        private func attach(_ path: String, since: FSEventStreamEventId) {
+            stream = LibraryEventStream(path: path, excluding: MusicLibrary.excludedPaths(in: path, directory: directory), since: since) { [weak self] rearm in
+                Task { await self?.event(rearm: rearm) }
+            }
+        }
+
+        private func event(rearm: Bool) async {
+            guard stream != nil else { return }
+            if rearm { attach(MusicLibrary.physicalPath(root), since: FSEventsGetCurrentEventId()) }
+            await notify(.change)
+        }
+
+        func watch(start: FSEventStreamEventId, interval: Duration, reconciliation: Duration, probe: @Sendable (URL) -> Availability) async {
+            defer { stream = nil }
+            var previous: Availability?, previousPath: String?
+            var deadline = ContinuousClock.now.advanced(by: reconciliation)
+            while !Task.isCancelled {
+                let since = previous == nil ? start : FSEventsGetCurrentEventId()
+                let state = probe(root)
+                let path = state == .offline ? nil : MusicLibrary.physicalPath(root)
+                guard !Task.isCancelled else { return }
+                let due = ContinuousClock.now >= deadline
+                if previous != state || previousPath != path {
+                    stream = nil
+                    if let path { attach(path, since: since) }
+                    if previous != nil { await notify(.change) }
+                } else if due, let path, state == .remoteOrUnknown || stream == nil {
+                    if stream == nil { attach(path, since: since) }
+                    await notify(.periodicCheck)
+                }
+                if due { deadline = .now.advanced(by: reconciliation) }
+                previous = state; previousPath = path
+                do { try await Task.sleep(for: interval) } catch { return }
+            }
+        }
+    }
+    private var tasks: [Task<Void, Never>] = []
+
+    init(roots: [URL], directory: URL, probeInterval: Duration = .seconds(30), reconciliationInterval: Duration = .seconds(300),
+         probe: @escaping @Sendable (URL) -> Availability = { LibraryDirectoryWatcher.availability($0) },
+         changed: @escaping (Reason) -> Void) {
+        guard !roots.isEmpty else { return }
+        let start = FSEventsGetCurrentEventId()
+        tasks = Set(roots).map { root in
+            let subscription = Subscription(root: root, directory: directory) { @MainActor [weak self] reason in
+                guard self?.tasks.isEmpty == false else { return }
+                changed(reason)
+            }
+            return Task.detached(priority: .utility) {
+                await subscription.watch(start: start, interval: probeInterval, reconciliation: reconciliationInterval, probe: probe)
+            }
+        }
+    }
+
+    nonisolated private static func availability(_ root: URL) -> Availability {
+        // Recreate the URL so a previous mount's resource-value cache cannot mask reconnection.
+        let url = URL(fileURLWithPath: root.path, isDirectory: true)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              FileManager.default.isReadableFile(atPath: url.path) else { return .offline }
+        return (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true ? .local : .remoteOrUnknown
+    }
+
+    func stop() {
+        tasks.forEach { $0.cancel() }; tasks.removeAll()
+    }
+
+    deinit { tasks.forEach { $0.cancel() } }
+}
 
 struct Song: Identifiable, Hashable, Codable {
     let url: URL
@@ -11,8 +154,10 @@ struct Song: Identifiable, Hashable, Codable {
     let channels: Int
     let cover: URL?
     let sacd: SACDTrack?
-    // nil denotes a pre-bit-depth cache entry; zero means no depth was reported.
+    // Keep the original cache key for source bit depth. Zero means unknown.
     var flacBits: Int?
+    var replayGain: ReplayGain?
+    var addedAt: Date?
     var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
 
     var area: String? { sacd?.area }
@@ -46,6 +191,10 @@ enum MuseError: LocalizedError {
 }
 
 enum MusicLibrary {
+    private static let waveAIFFAndM4A: Set<String> = ["wav", "aiff", "aif", "m4a"]
+    private static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac"])
+    static let supportedExtensions = waveAIFFAndM4A.union(["flac", "mp3", "dsf", "dff", "iso"])
+
     actor CacheWriter {
         func save(_ index: Index, to url: URL) throws {
             try Task.checkCancellation()
@@ -59,6 +208,30 @@ enum MusicLibrary {
     static var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Muse", isDirectory: true)
+    }
+    static func physicalPath(_ url: URL) -> String {
+        // FSEvents and directory enumeration use physical paths (e.g. /private/tmp).
+        // standardizedFileURL and resolvingSymlinksInPath can both return /tmp instead.
+        if let path = url.withUnsafeFileSystemRepresentation({ realpath($0, nil) }) {
+            defer { free(path) }
+            return FileManager.default.string(withFileSystemRepresentation: path, length: strlen(path))
+        }
+        // The cache or an offline root may not have been created/mounted yet.
+        let parent = url.deletingLastPathComponent()
+        guard !url.lastPathComponent.isEmpty, parent.path != url.path else { return url.path }
+        return (physicalPath(parent) as NSString).appendingPathComponent(url.lastPathComponent)
+    }
+
+    static func excludedPaths(in root: URL, directory: URL) -> [String] {
+        excludedPaths(in: physicalPath(root), directory: directory)
+    }
+    fileprivate static func excludedPaths(in path: String, directory: URL) -> [String] {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Muse", isDirectory: true)
+        let prefix = path == "/" ? "/" : path + "/"
+        let data = physicalPath(directory)
+        return [data == path ? (data as NSString).appendingPathComponent("Artwork") : data, physicalPath(caches)]
+            .filter { $0 != path && $0.hasPrefix(prefix) }
     }
     struct Entry: Codable {
         let modified: Date
@@ -89,30 +262,52 @@ enum MusicLibrary {
         var index: Index = [:], offline: Index = [:], problems: [ScanProblem] = []
         var pending: [Song] = []
         var lastDelivery: ContinuousClock.Instant?
+        let scanDate = Date()
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        func retainUnavailable(_ root: URL, physical: String, failed: Set<String>? = nil) {
+            let prefix = physical.hasSuffix("/") ? physical : physical + "/"
+            for (path, entry) in old {
+                guard entry.rootPaths?.contains(root.path) ?? path.hasPrefix(prefix) else { continue }
+                if let failed {
+                    var component = path
+                    while !failed.contains(component), component.hasPrefix(prefix), component != "/" {
+                        component = (component as NSString).deletingLastPathComponent
+                    }
+                    guard failed.contains(component) else { continue }
+                }
+                if offline[path] == nil {
+                    var retained = entry
+                    retained.rootPaths = [root.path]
+                    offline[path] = retained
+                } else { offline[path]?.rootPaths?.insert(root.path) }
+            }
+        }
         for root in roots {
             try Task.checkCancellation()
             var isDirectory: ObjCBool = false
             guard fm.fileExists(atPath: root.path, isDirectory: &isDirectory), isDirectory.boolValue,
                   fm.isReadableFile(atPath: root.path) else {
                 problems.append(ScanProblem(url: root, message: L10n.text("scan.offline", "\(root.lastPathComponent)")))
-                let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-                // Older caches predate explicit root membership.
-                offline.merge(old.filter { $0.value.rootPaths?.contains(root.path) ?? $0.key.hasPrefix(prefix) }) { existing, _ in existing }
+                retainUnavailable(root, physical: physicalPath(root))
                 continue
             }
-            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: keys,
+            let physicalRoot = URL(fileURLWithPath: physicalPath(root), isDirectory: true)
+            var failed: Set<String> = []
+            guard let walker = fm.enumerator(at: physicalRoot, includingPropertiesForKeys: keys,
                 options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { url, error in
+                    failed.insert(url.path)
                     problems.append(ScanProblem(url: url, message: L10n.text("common.errorPair", "\(url.lastPathComponent)", "\(error.localizedDescription)"))); return true
                 }) else {
                     problems.append(ScanProblem(url: root, message: L10n.text("scan.readFailed", "\(root.path)")))
-                    offline.merge(old.filter { $0.value.rootPaths?.contains(root.path) ?? $0.key.hasPrefix(root.path + "/") }) { existing, _ in existing }
+                    retainUnavailable(root, physical: physicalRoot.path)
                     continue
                 }
+            let excluded = Set(excludedPaths(in: root, directory: directory))
             while let file = walker.nextObject() as? URL {
                 try Task.checkCancellation()
+                if excluded.contains(file.path) { walker.skipDescendants(); continue }
                 let ext = file.pathExtension.lowercased()
-                guard ["flac", "mp3", "dsf", "dff", "iso"].contains(ext) else { continue }
+                guard supportedExtensions.contains(ext) else { continue }
                 if index[file.path] != nil {
                     index[file.path]?.rootPaths?.insert(root.path)
                     continue
@@ -122,11 +317,20 @@ enum MusicLibrary {
                     guard v.isRegularFile == true, let date = v.contentModificationDate, let size = v.fileSize else { continue }
                     let entry: Entry
                     if var cached = old[file.path], cached.modified == date, cached.bytes == size,
-                       ext != "flac" || cached.songs.allSatisfy({ $0.flacBits != nil }) {
+                       ext == "iso" || cached.songs.allSatisfy({ $0.replayGain != nil }),
+                       !depthIndexedExtensions.contains(ext) || cached.songs.allSatisfy({ $0.flacBits != nil }) {
                         cached.rootPaths = [root.path]
                         entry = cached
                     } else {
-                        let songs = try await read(url: file, directory: directory)
+                        var songs = try await read(url: file, directory: directory)
+                        let previous = Dictionary((old[file.path]?.songs ?? []).map { ($0.id, $0) },
+                                                  uniquingKeysWith: { first, _ in first })
+                        for i in songs.indices {
+                            let id = songs[i].id
+                            // A pre-upgrade track has an unknown date, not today's date.
+                            if let oldSong = previous[id] { songs[i].addedAt = oldSong.addedAt }
+                            else { songs[i].addedAt = scanDate }
+                        }
                         entry = Entry(modified: date, bytes: size, songs: songs, rootPaths: [root.path])
                     }
                     index[file.path] = entry
@@ -137,19 +341,29 @@ enum MusicLibrary {
                         lastDelivery = .now
                     }
                 } catch is CancellationError { throw CancellationError() }
-                catch { problems.append(ScanProblem(url: file, message: L10n.text("common.errorPair", "\(file.lastPathComponent)", "\(error.localizedDescription)"))) }
+                catch {
+                    failed.insert(file.path)
+                    problems.append(ScanProblem(url: file, message: L10n.text("common.errorPair", "\(file.lastPathComponent)", "\(error.localizedDescription)")))
+                }
             }
+            if !failed.isEmpty { retainUnavailable(root, physical: physicalRoot.path, failed: failed) }
         }
         try Task.checkCancellation()
         if !pending.isEmpty { await progress(ScanBatch(filesScanned: index.count, songs: pending)) }
-        return ScanResult(visible: index, cache: index.merging(offline) { online, _ in online }, problems: problems)
+        let cache = index.merging(offline) { online, unavailable in
+            var entry = online
+            entry.rootPaths?.formUnion(unavailable.rootPaths ?? [])
+            return entry
+        }
+        return ScanResult(visible: index, cache: cache, problems: problems)
     }
 
     static func read(url: URL, directory: URL) async throws -> [Song] {
         let parent = url.deletingLastPathComponent()
         let sidecar = ["cover.jpg", "folder.jpg", "cover.png", "folder.png", "front.jpg"]
             .map { parent.appendingPathComponent($0) }.first { FileManager.default.isReadableFile(atPath: $0.path) }
-        if url.pathExtension.lowercased() == "iso" {
+        let ext = url.pathExtension.lowercased()
+        if ext == "iso" {
             return try await SACD.tracks(in: url).map { track in
                 Song(url: url, title: track.title, artist: track.artist,
                      album: track.album, albumArtist: track.artist, disc: 1, number: track.number,
@@ -158,6 +372,9 @@ enum MusicLibrary {
             }
         }
         let (md, info) = try await MetadataService().readAll(url)
+        if waveAIFFAndM4A.contains(ext), info.sampleRate == nil || info.channels == nil {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let cover = try md.coverArt.flatMap { try thumbnail($0, directory: directory) } ?? sidecar
         func number(_ string: String?) -> Int { Int(string?.split(separator: "/").first?.trimmingCharacters(in: .whitespaces) ?? "") ?? 0 }
         return [Song(url: url, title: md.title ?? url.deletingPathExtension().lastPathComponent,
@@ -166,7 +383,8 @@ enum MusicLibrary {
                      disc: number(md.discNumber), number: number(md.trackNumber),
                      duration: info.durationSeconds ?? 0, rate: info.sampleRate ?? 0,
                      channels: info.channels ?? 0, cover: cover, sacd: nil,
-                     flacBits: url.pathExtension.lowercased() == "flac" ? info.bitsPerSample ?? 0 : nil)]
+                     flacBits: depthIndexedExtensions.contains(ext) ? info.bitsPerSample ?? 0 : nil,
+                     replayGain: ReplayGain(metadata: md))]
     }
 
     private static func thumbnail(_ data: Data, directory: URL) throws -> URL? {

@@ -52,6 +52,8 @@ final class MuseModel: ObservableObject {
         didSet { libraryRevision &+= 1 }
     }
     private(set) var libraryRevision: UInt64 = 0
+    @Published private(set) var playCounts: [String: Int]
+    private(set) var playCountRevision: UInt64 = 0
     @Published private(set) var roots: [URL] = []
     @Published private var busyMessage: L10n.Message?
     @Published private var noticeMessage: L10n.Message? {
@@ -111,6 +113,20 @@ final class MuseModel: ObservableObject {
     @Published private(set) var matchUSBRate: Bool
     @Published private(set) var preferDSDPCMRate: Bool
     @Published private(set) var preferExclusivePCM: Bool
+    @Published var replayGainMode: ReplayGainMode {
+        didSet {
+            guard replayGainMode != oldValue else { return }
+            preferences.set(replayGainMode.rawValue, forKey: "replayGainMode")
+            if let current {
+                playingItem?.setGain(gain(for: current))
+                streamed?.outputGain.set(volume: volume, gain: gain(for: current))
+                if exclusiveFile != nil { prepareNext() }
+            }
+            if let prepared { prepared.item.setGain(gain(for: prepared.song)) }
+            remoteLAN?.setVolume(volume)
+        }
+    }
+    private func gain(for song: Song?) -> Float { song?.replayGain?.multiplier(replayGainMode) ?? 1 }
     private var pcmLease: PCMExclusiveLease?
     private var exclusiveFile: ExclusiveFilePlayer?
     private var accessNote = L10n.Message.key("status.shared")
@@ -122,7 +138,7 @@ final class MuseModel: ObservableObject {
         didSet {
             if volume == 0, oldValue > 0 { preferences.set(oldValue, forKey: "volumeBeforeMute") }
             preferences.set(volume, forKey: "volume")
-            native?.volume = Float(volume); streamed?.node.volume = Float(volume)
+            native?.volume = Float(volume); streamed?.outputGain.set(volume: volume, gain: gain(for: current))
             exclusiveFile?.node.volume = Float(volume)
             remoteLAN?.setVolume(volume)
         }
@@ -142,15 +158,19 @@ final class MuseModel: ObservableObject {
     private let preferences: UserDefaults, directory: URL
     private let deviceProvider: () -> [MuseDevice]
     private var scanTask: Task<Void, Never>?, transportTask: Task<Void, Never>?
+    private var directoryWatcher: LibraryDirectoryWatcher?
+    private var scanDelay: Task<Void, Never>?
+    private var scanDirty = false, scansStopped = false
     private var history: [Song] = []
     private var generation = UUID(), scanID = UUID()
     private var native: AVQueuePlayer?, dop: ExclusiveIntegerSession?, streamed: PCMStream?
-    private var prepared: (song: Song, item: AVPlayerItem)?
+    private var prepared: (song: Song, item: PCMPlaybackItem)?
+    private var preparingItem: (songID: String, task: Task<Void, Never>)?
     private var headTask: Task<Void, Never>?
     private var headSongID: String?
     private var nextHead: PCMHead?
     private var sacdAsset: SACDAsset?
-    private var playingItem: AVPlayerItem?
+    private var playingItem: PCMPlaybackItem?
     private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
     private var mediaKeys: MediaKeys?
@@ -168,12 +188,14 @@ final class MuseModel: ObservableObject {
          playbackActivity: PlaybackActivity = PlaybackActivity(),
          deviceProvider: @escaping () -> [MuseDevice] = AudioOutputs.list) {
         self.preferences = preferences; self.directory = directory
+        playCounts = preferences.dictionary(forKey: "localPlayCounts") as? [String: Int] ?? [:]
         self.playbackActivity = playbackActivity
         self.deviceProvider = deviceProvider
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
         volume = preferences.object(forKey: "volume") as? Double ?? 0.7
+        replayGainMode = preferences.string(forKey: "replayGainMode").flatMap(ReplayGainMode.init(rawValue:)) ?? .off
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
         strictFLAC = preferences.bool(forKey: "strictFLAC")
         matchUSBRate = preferences.object(forKey: "matchUSBRate") as? Bool ?? true
@@ -200,6 +222,7 @@ final class MuseModel: ObservableObject {
                 if self?.playingItem === item { self?.fail(message.map(L10n.Message.literal) ?? .key("status.failedAudio")) }
             }
         }
+        watchLibraryFolders()
         rescan()
     }
     deinit {
@@ -215,14 +238,45 @@ final class MuseModel: ObservableObject {
         saveRoots()
     }
     func removeFolder(_ url: URL) { roots.removeAll { $0 == url }; saveRoots() }
-    private func saveRoots() { preferences.set(roots.map(\.path), forKey: "roots"); rescan() }
+    private func saveRoots() {
+        preferences.set(roots.map(\.path), forKey: "roots")
+        if directoryWatcher != nil { watchLibraryFolders() }
+        rescan()
+    }
+    func watchLibraryFolders() {
+        guard !scansStopped else { return }
+        directoryWatcher?.stop()
+        directoryWatcher = LibraryDirectoryWatcher(roots: roots, directory: directory) { [weak self] in self?.libraryDidChange($0) }
+    }
+    func libraryDidChange(_ reason: LibraryDirectoryWatcher.Reason = .change) {
+        guard !scansStopped, !roots.isEmpty else { return }
+        if scanTask != nil {
+            // A slow NAS scan already serves a periodic check; only actual changes require a follow-up.
+            if reason == .change { scanDirty = true }
+            return
+        }
+        // Fixed window from the first event so a continuous import cannot postpone the scan.
+        guard scanDelay == nil else { return }
+        scanDelay = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.rescan()
+        }
+    }
     func rescan() {
+        guard !scansStopped else { return }
+        scanDelay?.cancel(); scanDelay = nil; scanDirty = false
         scanTask?.cancel()
         let id = UUID(); scanID = id
         let roots = roots, directory = directory
         let cache = directory.appendingPathComponent("library-v1.json")
         busyMessage = .key("scan.reading")
         scanTask = Task { [weak self] in
+            defer {
+                if let self, self.scanID == id {
+                    self.scanTask = nil
+                    if self.scanDirty { self.libraryDidChange() }
+                }
+            }
             var displayed = Set(self?.tracks.map(\.id) ?? [])
             let publish: @MainActor @Sendable (MusicLibrary.ScanBatch) -> Void = { [weak self] batch in
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
@@ -336,7 +390,8 @@ final class MuseModel: ObservableObject {
         guard strictFLAC != enabled else { return }
         strictFLAC = enabled
         preferences.set(enabled, forKey: "strictFLAC")
-        if playing, current?.url.pathExtension.lowercased() == "flac" || prepared.map({ requiresIntegerOutput($0.song) }) == true {
+        if playing, current?.url.pathExtension.lowercased() == "flac" || prepared.map({ requiresIntegerOutput($0.song) }) == true ||
+            (enabled && exclusiveFile?.queuedURLs.contains { $0.pathExtension.lowercased() == "flac" } == true) {
             stopTransport()
             signalMessage = .key("status.paused")
             detailMessage = .key("status.resumeCheck")
@@ -370,6 +425,11 @@ final class MuseModel: ObservableObject {
     }
     func play(_ songs: [Song], from song: Song) {
         guard let i = songs.firstIndex(where: { $0.id == song.id }) else { return }
+        play(songs, at: i)
+    }
+    func play(_ songs: [Song], at i: Int) {
+        guard songs.indices.contains(i) else { return }
+        let song = songs[i]
         history.removeAll(); playlist = songs
         if playbackMode == .shuffle {
             upcoming = Self.unplayed(songs, excluding: [song]).shuffled()
@@ -411,7 +471,14 @@ final class MuseModel: ObservableObject {
         let additions = playbackMode == .shuffle
             ? Self.unplayed(songs, excluding: history + [current].compactMap { $0 } + upcoming) : songs
         if next {
-            let index = current.flatMap { song in playlist.firstIndex { $0.id == song.id } }.map { $0 + 1 } ?? 0
+            let index: Int
+            let position = playlist.count - upcoming.count - 1
+            if playbackMode != .shuffle, playlist.indices.contains(position), playlist[position].id == current?.id {
+                // Upcoming is the unplayed suffix, even when the current song occurs twice.
+                index = position + 1
+            } else {
+                index = current.flatMap { song in playlist.firstIndex { $0.id == song.id } }.map { $0 + 1 } ?? 0
+            }
             playlist.insert(contentsOf: songs, at: index)
             upcoming.insert(contentsOf: additions, at: 0)
         } else {
@@ -434,7 +501,15 @@ final class MuseModel: ObservableObject {
     }
     func removeQueued(at offsets: IndexSet) { editUpcoming { $0.remove(atOffsets: offsets) } }
     func moveQueued(from source: IndexSet, to dest: Int) { editUpcoming { $0.move(fromOffsets: source, toOffset: dest) } }
+    private func recordCompletion() {
+        guard let current, current.url.isFileURL else { return }
+        playCounts[current.id, default: 0] += 1
+        playCountRevision &+= 1
+        preferences.set(playCounts, forKey: "localPlayCounts")
+    }
+
     func trackFinished() {
+        recordCompletion()
         if playbackMode == .repeatOne, let current { begin(current); return }
         next()
     }
@@ -514,27 +589,10 @@ final class MuseModel: ObservableObject {
             position = target
             if let file = exclusiveFile {
                 nativeScrubID = nil
-                do { try file.seek(target) } catch { fail(.literal(error.localizedDescription)) }
+                do { try file.seek(target, gain: gain(for: current)); prepareNext(resumeFile: true) } catch { fail(.literal(error.localizedDescription)) }
                 return
             }
             guard let native, let item = playingItem else { return }
-            if current.url.pathExtension.lowercased() == "flac", let device = pcmDevice {
-                // AVPlayerItem can take seconds to seek a local FLAC. Schedule from the
-                // decoded frame offset instead, keeping the existing device and access mode.
-                let token = generation
-                nativeScrubID = nil
-                playingItem = nil; prepared = nil; native.removeAllItems(); self.native = nil
-                do {
-                    let file = try ExclusiveFilePlayer(url: current.url, device: device, start: target, volume: volume) { [weak self] in
-                        guard let self, self.generation == token else { return }
-                        self.trackFinished()
-                    }
-                    exclusiveFile = file
-                    playbackClock.duration = file.duration
-                    prepareNext()
-                } catch { fail(.literal(error.localizedDescription)) }
-                return
-            }
             item.seek(to: CMTime(seconds: target, preferredTimescale: 44100), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
                 Task { @MainActor in
                     guard let self, self.nativeScrubID == id, self.playingItem === item else { return }
@@ -556,6 +614,7 @@ final class MuseModel: ObservableObject {
         if remoteLAN?.managed == true { remoteLAN?.stopAudio() }
         cancelHead()
         nativeScrubID = nil
+        preparingItem?.task.cancel(); preparingItem = nil
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
@@ -580,7 +639,10 @@ final class MuseModel: ObservableObject {
 
     func shutdown() {
         mediaKeys?.stop(); mediaKeys = nil
-        scanTask?.cancel()
+        scansStopped = true
+        directoryWatcher?.stop(); directoryWatcher = nil
+        scanDelay?.cancel(); scanDelay = nil; scanDirty = false
+        scanTask?.cancel(); scanTask = nil; scanID = UUID()
         if !restoreOnScan || current != nil || !upcoming.isEmpty {
             var saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
                                    history: history.map(\.id), seconds: position, playlist: playlist.map(\.id))
@@ -677,18 +739,27 @@ final class MuseModel: ObservableObject {
                         guard self.generation == token, self.effectiveDevice?.uid == device.uid else { return }
                         self.rateNote = note
                     }
-                    if self.pcmLease != nil {
-                        let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume) { [weak self] in
-                            guard let self, self.generation == token, self.exclusiveFile != nil else { return }
-                            self.trackFinished()
+                    if self.pcmLease != nil || (sharedReason == nil && ExclusiveFilePlayer.isLocalCandidate(url)) {
+                        do {
+                            let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song)) { [weak self] promoted in
+                                guard let self, self.generation == token, self.exclusiveFile != nil else { return }
+                                self.fileFinished(promoted: promoted)
+                            }
+                            self.exclusiveFile = file; self.playbackClock.duration = file.duration
+                            self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
+                            self.detailMessage = self.pcmDetail(song, device)
+                            self.prepareNext()
+                            try file.play()
+                            return
+                        } catch {
+                            self.exclusiveFile?.stop(); self.exclusiveFile = nil
+                            if self.pcmLease != nil { throw error }
                         }
-                        self.exclusiveFile = file; self.playbackClock.duration = file.duration
-                        self.signalMessage = .literal("\(url.pathExtension.uppercased()) · PCM")
-                        self.detailMessage = self.pcmDetail(song, device)
-                        self.prepareNext()
-                        return
                     }
-                    let item = Self.playbackItem(url), player = AVQueuePlayer()
+                    let item = try await PCMPlaybackItem.load(song), player = AVQueuePlayer()
+                    try Task.checkCancellation()
+                    guard self.generation == token else { return }
+                    item.setGain(self.gain(for: song))
                     player.audioOutputDeviceUniqueID = device.uid; player.volume = Float(self.volume)
                     player.insert(item, after: nil); self.native = player; self.playingItem = item
                     if seconds > 0 { await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 44100),
@@ -727,7 +798,7 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, head: head) { [weak self] message in
+                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), head: head) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(.literal(message)) } else { self.trackFinished() }
                 }
@@ -777,25 +848,85 @@ final class MuseModel: ObservableObject {
         }
     }
 
-    private static func playbackItem(_ url: URL) -> AVPlayerItem {
-        AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+
+    private func fileSuccessor(_ index: Int) -> Song? {
+        if playbackMode == .repeatOne { return current }
+        if upcoming.indices.contains(index) { return upcoming[index] }
+        guard playbackMode == .repeatAll, !playlist.isEmpty else { return nil }
+        return playlist[(index - upcoming.count) % playlist.count]
     }
 
-    private func prepareNext() {
+    private func fileFinished(promoted: URL?) {
+        guard let promoted, let song = fileSuccessor(0), song.url == promoted, let file = exclusiveFile else {
+            trackFinished(); return
+        }
+        recordCompletion()
+        if playbackMode != .repeatOne {
+            if upcoming.isEmpty { upcoming = playlist; history = [] }
+            else if let current { history.append(current) }
+            upcoming.removeFirst()
+        }
+        current = song; playbackClock.duration = file.duration; position = file.position
+        signalMessage = .literal("\(song.url.pathExtension.uppercased()) · PCM")
+        detailMessage = pcmDetail(song, pcmDevice)
+        prepareNext()
+    }
+
+    private func prepareNext(resumeFile: Bool = false) {
         preparePCMHead()
+        if let file = exclusiveFile, nativeScrubID == nil {
+            func candidate(_ index: Int) -> Song? {
+                guard let song = fileSuccessor(index), let current, !song.isDSD, !requiresIntegerOutput(song), ExclusiveFilePlayer.isLocalCandidate(song.url),
+                      PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute)
+                else { return nil }
+                return song
+            }
+            let queued = file.queuedURLs
+            let changedTail = queued.indices.contains(where: { candidate($0)?.url != queued[$0] })
+            let changedGain = !file.gainsMatch(current: gain(for: current), queued: queued.indices.map { gain(for: fileSuccessor($0)) })
+            if changedTail || changedGain {
+                // AVAudioPlayerNode cannot remove just its tail. Rebuild from the current frame on edits.
+                let frame = file.currentFrame
+                guard frame < file.frameCount else {
+                    if changedTail { trackFinished() }
+                    return
+                }
+                do { try file.reschedule(frame: frame, gain: gain(for: current)) } catch { fail(.literal(error.localizedDescription)); return }
+            }
+            var index = file.queuedURLs.count
+            while index < 16, file.needsLookahead, let song = candidate(index), file.append(song.url, gain: gain(for: song)) {
+                index += 1
+            }
+            if resumeFile || changedTail || changedGain {
+                do { try file.node.playAudio() } catch { fail(.literal(error.localizedDescription)) }
+            }
+            return
+        }
         guard nativeScrubID == nil, let native, let playingItem, native.currentItem === playingItem else { return }
         if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id { return }
         if let prepared { native.remove(prepared.item); self.prepared = nil }
-        guard playbackMode != .repeatOne, let song = upcoming.first, song.url.isFileURL, !song.isDSD, !requiresIntegerOutput(song), let current,
-              PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
-        let item = Self.playbackItem(song.url)
-        if native.canInsert(item, after: playingItem) {
-            native.insert(item, after: playingItem); prepared = (song, item)
+        if let preparingItem {
+            if playbackMode != .repeatOne, preparingItem.songID == upcoming.first?.id { return }
+            preparingItem.task.cancel(); self.preparingItem = nil
         }
+        guard playbackMode != .repeatOne, let song = upcoming.first, song.url.isFileURL, !song.isDSD, !requiresIntegerOutput(song),
+              !ExclusiveFilePlayer.isLocalCandidate(song.url), let current,
+              PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
+        preparingItem = (song.id, Task { [weak self] in
+            let item = try? await PCMPlaybackItem.load(song)
+            guard let self, !Task.isCancelled else { return }
+            self.preparingItem = nil
+            guard let item, self.nativeScrubID == nil, native.currentItem === playingItem,
+                  self.upcoming.first?.id == song.id, self.playbackMode != .repeatOne,
+                  native.canInsert(item, after: playingItem) else { return }
+            item.setGain(self.gain(for: song))
+            native.insert(item, after: playingItem); self.prepared = (song, item)
+        })
     }
     private func didEnd(_ item: AVPlayerItem) {
         guard nativeScrubID == nil, playingItem === item else { return }
         if playbackMode != .repeatOne, let prepared, prepared.song.id == upcoming.first?.id {
+            recordCompletion()
             if let current { history.append(current) }
             current = upcoming.removeFirst(); self.prepared = nil
             playbackClock.duration = prepared.song.duration
@@ -818,7 +949,13 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return
         }
+        if exclusiveFile != nil || native != nil, let current, Date() >= nextRateRead {
+            nextRateRead = Date().addingTimeInterval(1)
+            let detail = pcmDetail(current, pcmDevice)
+            if detail != detailMessage { detailMessage = detail }
+        }
         if let exclusiveFile {
+            if let error = exclusiveFile.failure { fail(.literal(error.localizedDescription)); return }
             position = exclusiveFile.position
             if exclusiveFile.startTimedOut(at: position), let current {
                 guard let device = effectiveDevice, device.uid == routeUID else {
@@ -839,11 +976,6 @@ final class MuseModel: ObservableObject {
             } else if dop.finished { trackFinished() } else { position = dop.position }
         } else if let streamed { position = streamed.position }
         else if let native {
-            if let current, Date() >= nextRateRead {
-                nextRateRead = Date().addingTimeInterval(1)
-                let detail = pcmDetail(current, pcmDevice)
-                if detail != detailMessage { detailMessage = detail }
-            }
             if let item = playingItem, item.status == .failed {
                 fail(item.error.map { .literal($0.localizedDescription) } ?? .key("audio.decodeFailed")); return
             }

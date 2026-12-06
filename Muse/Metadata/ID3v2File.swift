@@ -74,7 +74,7 @@ struct ID3v2File {
     /// Build a small tag containing only sidebar frames. Embedded-ID3 containers
     /// reuse this reader and the normal parser/decoder, without loading APIC.
     static func readSummaryTag(handle: any ID3TagReader, offset: UInt64,
-                               available: UInt64) throws -> Data {
+                               available: UInt64, retaining ids: Set<String> = ["TIT2", "TRCK"]) throws -> Data {
         try Task.checkCancellation()
         guard available >= 10 else { throw ID3Error.truncated }
         try handle.seek(toOffset: offset)
@@ -91,7 +91,7 @@ struct ID3v2File {
             guard payload.count == tagSize else { throw ID3Error.truncated }
             let parsed = try parse(head + payload, url: URL(fileURLWithPath: "/"))
             try Task.checkCancellation()
-            return encodeTag(frames: parsed.frames.filter { $0.id == "TIT2" || $0.id == "TRCK" }, padding: 0)
+            return encodeTag(frames: parsed.frames.filter { ids.contains($0.id) }, padding: 0)
         }
         let end = 10 + tagSize
         var p = 10
@@ -115,7 +115,7 @@ struct ID3v2File {
                 : Int(beUInt32(header, 4))
             let dataStart = p + 10
             guard dataStart + size <= end else { break }
-            if id == "TIT2" || id == "TRCK" {
+            if ids.contains(id) {
                 let payload = handle.readData(ofLength: size)
                 guard payload.count == size else { throw ID3Error.truncated }
                 frames.append(header)

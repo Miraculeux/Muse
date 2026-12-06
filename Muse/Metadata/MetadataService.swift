@@ -33,6 +33,13 @@ struct MetadataService {
             return try readMP4(url, summaryOnly: summaryOnly)
         case "aiff", "aif", "aifc":
             return try readAIFF(url, summaryOnly: summaryOnly)
+        case "wav":
+            var md = try await readAVAsset(url, summaryOnly: summaryOnly)
+            for tag in try waveInfo(url, summaryOnly: summaryOnly)
+                where tag.key.uppercased().hasPrefix("REPLAYGAIN_") || md.first(tag.key) == nil {
+                md.tags.append(tag)
+            }
+            return md
         case "mka", "mkv", "webm":
             return try readMatroska(url, summaryOnly: summaryOnly)
         case "avi":
@@ -404,6 +411,60 @@ struct MetadataService {
         case "CREATIONDATE", "DATE": return "DATE"
         default: return k
         }
+    }
+
+    // MARK: - WAVE
+
+    // AVFoundation does not expose all WAVE LIST/INFO fields (notably IPRD and IPRT).
+    private func waveInfo(_ url: URL, summaryOnly: Bool) throws -> [MediaMetadata.Tag] {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let length = try file.seekToEnd()
+        try file.seek(toOffset: 0)
+        let header = file.readData(ofLength: 12)
+        guard header.starts(with: "RIFF".utf8), header.suffix(4).elementsEqual("WAVE".utf8) else { return [] }
+        func size(_ bytes: Data) -> UInt64 {
+            bytes.reversed().reduce(0) { $0 << 8 | UInt64($1) }
+        }
+        func chunks(from start: UInt64, to end: UInt64,
+                    visit: (String, UInt64, UInt64) throws -> Void) throws {
+            var offset = start
+            while offset + 8 <= end {
+                try Task.checkCancellation()
+                try file.seek(toOffset: offset)
+                let chunk = file.readData(ofLength: 8)
+                guard chunk.count == 8 else { break }
+                let count = size(chunk.suffix(4)), payload = offset + 8
+                guard count <= end - payload else { break }
+                try visit(String(decoding: chunk.prefix(4), as: UTF8.self), payload, count)
+                offset = payload + count + (count & 1)
+            }
+        }
+        let keys = ["INAM": "TITLE", "IART": "ARTIST", "IPRD": "ALBUM", "IPRT": "TRACKNUMBER", "ITRK": "TRACKNUMBER"]
+        var tags: [MediaMetadata.Tag] = []
+        try chunks(from: 12, to: min(length, 8 + size(header[4..<8]))) { name, start, count in
+            if name.uppercased() == "ID3 " {
+                let ids: Set<String> = summaryOnly ? ["TIT2", "TRCK"] :
+                    ["TIT2", "TRCK", "TPOS", "TALB", "TPE1", "TPE2", "TXXX"]
+                if let bytes = try? ID3v2File.readSummaryTag(handle: file, offset: start, available: count, retaining: ids),
+                   let parsed = try? ID3v2File.parse(bytes, url: url) {
+                    for entry in parsed.decoded().entries {
+                        tags.append(.init(key: entry.key, value: entry.value))
+                    }
+                }
+                try Task.checkCancellation()
+                return
+            }
+            guard name == "LIST", count >= 4, file.readData(ofLength: 4).elementsEqual("INFO".utf8) else { return }
+            try chunks(from: start + 4, to: start + count) { id, _, bytes in
+                guard let key = keys[id], !summaryOnly || key == "TITLE" || key == "TRACKNUMBER",
+                      bytes <= 65_536 else { return }
+                let text = file.readData(ofLength: Int(bytes)).prefix { $0 != 0 }
+                if let value = String(data: text, encoding: .utf8) ?? String(data: text, encoding: .isoLatin1),
+                   !value.isEmpty { tags.append(.init(key: key, value: value)) }
+            }
+        }
+        return tags
     }
 
     // MARK: - Image helpers

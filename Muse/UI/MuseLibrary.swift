@@ -138,14 +138,15 @@ struct MuseFolder: Identifiable {
     let id: URL
     let children: [MuseFolder]?
 
-    static func contains(_ song: Song, in directory: URL) -> Bool {
-        song.url.standardizedFileURL.pathComponents.starts(with: directory.standardizedFileURL.pathComponents)
+    static func scannedDirectory(_ url: URL) -> URL {
+        URL(fileURLWithPath: MusicLibrary.physicalPath(url), isDirectory: true).standardizedFileURL
     }
 
     static func tree(roots: [URL], tracks: [Song]) -> [MuseFolder] {
         var edges = [String: Set<URL>]()
         let directories = Set(tracks.map { $0.url.deletingLastPathComponent().standardizedFileURL })
-        let rootPaths = Set(roots.map { $0.standardizedFileURL.pathComponents })
+        let scanned = roots.map(scannedDirectory)
+        let rootPaths = Set(scanned.map(\.pathComponents))
         for directory in directories {
             let components = directory.pathComponents
             guard let depth = rootPaths.lazy.filter({ components.starts(with: $0) }).map(\.count).min() else { continue }
@@ -156,13 +157,13 @@ struct MuseFolder: Identifiable {
                 child = parent
             }
         }
-        func node(_ url: URL) -> MuseFolder {
-            let children = edges[url.standardizedFileURL.path]?.sorted {
+        func node(_ url: URL, scanned: URL) -> MuseFolder {
+            let children = edges[scanned.path]?.sorted {
                 $0.path.localizedStandardCompare($1.path) == .orderedAscending
-            }.map(node)
+            }.map { node(url.appendingPathComponent($0.lastPathComponent, isDirectory: true), scanned: $0) }
             return MuseFolder(id: url, children: children)
         }
-        return roots.map(node)
+        return zip(roots, scanned).map { node($0, scanned: $1) }
     }
 }
 
@@ -211,6 +212,19 @@ enum MuseLibraryWork {
     }
 }
 
+enum MuseTrackScope: Hashable {
+    case all, recent, frequent, folder(URL)
+
+    var title: String {
+        switch self {
+        case .all: return L10n.text("library.allSongs")
+        case .recent: return L10n.text("library.recentSongs")
+        case .frequent: return L10n.text("library.frequentSongs")
+        case .folder(let url): return url.lastPathComponent
+        }
+    }
+}
+
 struct MuseSearchIndex {
     let id = UUID()
     private struct Entry {
@@ -254,13 +268,34 @@ struct MuseSearchIndex {
     }
 
     func tracks(in directory: URL, query: String) async throws -> [Song] {
+        try await tracks(in: .folder(directory), query: query, counts: [:])
+    }
+
+    func tracks(in scope: MuseTrackScope, query: String, counts: [String: Int]) async throws -> [Song] {
         try await MuseLibraryWork.run {
-            let path = directory.standardizedFileURL.pathComponents
+            let path: [String]
+            if case .folder(let directory) = scope { path = MuseFolder.scannedDirectory(directory).pathComponents }
+            else { path = [] }
             let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
             var result: [Song] = []
             for entry in entries {
                 try Task.checkCancellation()
-                if entry.path.starts(with: path), entry.matches(tokens) { result.append(entry.song) }
+                guard entry.path.starts(with: path), entry.matches(tokens) else { continue }
+                if scope == .frequent, counts[entry.song.id, default: 0] == 0 { continue }
+                result.append(entry.song)
+            }
+            switch scope {
+            case .recent:
+                result.sort {
+                    let a = $0.addedAt ?? .distantPast, b = $1.addedAt ?? .distantPast
+                    return a == b ? $0.id < $1.id : a > b
+                }
+            case .frequent:
+                result.sort {
+                    let a = counts[$0.id, default: 0], b = counts[$1.id, default: 0]
+                    return a == b ? $0.id < $1.id : a > b
+                }
+            default: break
             }
             return result
         }

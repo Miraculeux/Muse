@@ -1,6 +1,126 @@
 import AVFAudio
 import AudioToolbox
 import Foundation
+import AVFoundation
+import Accelerate
+import MediaToolbox
+
+/// Mixer volume is specified only for 0...1. A flat EQ provides the positive
+/// dB stage; attenuation stays on the mixer, including exact digital mute.
+final class PCMOutputGain {
+    private let boost = AVAudioUnitEQ(numberOfBands: 0)
+    private let mixer: AVAudioMixerNode
+
+    init(engine: AVAudioEngine, node: AVAudioPlayerNode, format: AVAudioFormat) throws {
+        mixer = engine.mainMixerNode
+        engine.attach(boost)
+        try engine.connectNode(node, to: boost, format: format)
+        try engine.connectNode(boost, to: mixer, format: format)
+    }
+
+    func set(volume: Double, gain: Float) {
+        boost.globalGain = gain > 1 ? 20 * log10(gain) : 0
+        mixer.outputVolume = Float(volume) * min(1, gain)
+    }
+
+    var multiplier: Float { mixer.outputVolume * pow(10, boost.globalGain / 20) }
+}
+
+final class PCMPlaybackItem: AVPlayerItem, @unchecked Sendable {
+    private var gainTrack: AVAssetTrack?
+    private var boosts: [Float: MTAudioProcessingTap] = [:]
+
+    @MainActor static func load(_ song: Song) async throws -> PCMPlaybackItem {
+        let asset = AVURLAsset(url: song.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let item = PCMPlaybackItem(asset: asset)
+        if let tags = song.replayGain, tags.trackDB != nil || tags.albumDB != nil {
+            item.gainTrack = try await asset.loadTracks(withMediaType: .audio).first
+            for gain in Set([tags.multiplier(.track), tags.multiplier(.album)]) where gain > 1 {
+                item.boosts[gain] = try NativePCMBoost.tap(gain)
+            }
+        }
+        return item
+    }
+
+    func setGain(_ gain: Float) {
+        guard gain != 1, let gainTrack else { audioMix = nil; return }
+        let parameters = AVMutableAudioMixInputParameters(track: gainTrack)
+        if gain > 1 {
+            parameters.audioTapProcessor = boosts[gain]
+        } else {
+            parameters.setVolume(gain, at: .zero)
+        }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [parameters]
+        audioMix = mix
+    }
+}
+
+// AVAudioMix volume is limited to unity. Scale the decoded PCM in place for
+// positive gain; each queued item owns its tap and thus its exact boundary.
+private final class NativePCMBoost {
+    private let gain: Float
+    private var floatPCM = false
+    private var scratch: AVAudioPCMBuffer?
+    private var toFloat: AudioConverterRef?, fromFloat: AudioConverterRef?
+    private init(_ gain: Float) { self.gain = gain }
+    private static func state(_ tap: MTAudioProcessingTap) -> NativePCMBoost {
+        Unmanaged<NativePCMBoost>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    }
+    static func tap(_ gain: Float) throws -> MTAudioProcessingTap {
+        let state = NativePCMBoost(gain)
+        var callbacks = MTAudioProcessingTapCallbacks(version: 0, clientInfo: Unmanaged.passUnretained(state).toOpaque(),
+            init: { _, client, storage in
+                storage.pointee = Unmanaged<NativePCMBoost>.fromOpaque(client!).retain().toOpaque()
+            }, finalize: { Unmanaged<NativePCMBoost>.fromOpaque(MTAudioProcessingTapGetStorage($0)).release() },
+            prepare: { tap, maxFrames, format in NativePCMBoost.state(tap).prepare(format.pointee, maxFrames) },
+            unprepare: { NativePCMBoost.state($0).unprepare() }, process: { tap, count, _, buffers, frames, flags in
+                guard MTAudioProcessingTapGetSourceAudio(tap, count, buffers, flags, nil, frames) == noErr
+                else { frames.pointee = 0; return }
+                NativePCMBoost.state(tap).scale(buffers, frames: frames.pointee)
+            })
+        var tap: MTAudioProcessingTap?
+        let status = withExtendedLifetime(state) {
+            MTAudioProcessingTapCreate(nil, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
+        }
+        guard status == noErr, let tap else { throw MuseError.message(L10n.text("pcm.openFailed")) }
+        return tap
+    }
+    private func prepare(_ input: AudioStreamBasicDescription, _ maxFrames: Int) {
+        floatPCM = input.mBitsPerChannel == 32 &&
+            input.mFormatFlags & (kAudioFormatFlagIsFloat | kAudioFormatFlagIsBigEndian) == kAudioFormatFlagIsFloat
+        guard !floatPCM,
+              let float = AVAudioFormat(standardFormatWithSampleRate: input.mSampleRate, channels: input.mChannelsPerFrame),
+              let capacity = AVAudioFrameCount(exactly: maxFrames) else { return }
+        var source = input
+        guard AudioConverterNew(&source, float.streamDescription, &toFloat) == noErr,
+              AudioConverterNew(float.streamDescription, &source, &fromFloat) == noErr else { return }
+        scratch = AVAudioPCMBuffer(pcmFormat: float, frameCapacity: capacity)
+    }
+    private func unprepare() {
+        if let toFloat { AudioConverterDispose(toFloat) }
+        if let fromFloat { AudioConverterDispose(fromFloat) }
+        toFloat = nil; fromFloat = nil; scratch = nil
+    }
+    private func scale(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
+        guard frames > 0 else { return }
+        var pcm = list
+        if !floatPCM {
+            guard let scratch, let toFloat, frames <= scratch.frameCapacity else { return }
+            scratch.frameLength = UInt32(frames)
+            pcm = scratch.mutableAudioBufferList
+            guard AudioConverterConvertComplexBuffer(toFloat, UInt32(frames), list, pcm) == noErr else { return }
+        }
+        var gain = gain
+        for buffer in UnsafeMutableAudioBufferListPointer(pcm) {
+            guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            vDSP_vsmul(samples, 1, &gain, samples, 1, vDSP_Length(frames * Int(buffer.mNumberChannels)))
+        }
+        if !floatPCM, let fromFloat {
+            AudioConverterConvertComplexBuffer(fromFloat, UInt32(frames), pcm, list)
+        }
+    }
+}
 
 struct PCMHead {
     static let seconds = 5
@@ -73,6 +193,7 @@ struct PCMHead {
 final class PCMStream {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
+    let outputGain: PCMOutputGain
     private let process = Process()
     private var reader: Task<Void, Never>?
     private var active = true
@@ -91,7 +212,7 @@ final class PCMStream {
         Bundle.main.url(forAuxiliaryExecutable: "muse-decoder")
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
-    init(url: URL, device: MuseDevice, start: Double, volume: Double, head: PCMHead? = nil,
+    init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1, head: PCMHead? = nil,
          decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
@@ -109,8 +230,8 @@ final class PCMStream {
               let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)
         else { throw MuseError.message(L10n.text("pcm.noRate")) }
         engine.attach(node)
-        try engine.connectNode(node, to: engine.mainMixerNode, format: format)
-        node.volume = Float(volume)
+        outputGain = try PCMOutputGain(engine: engine, node: node, format: format)
+        outputGain.set(volume: volume, gain: gain)
         process.executableURL = executable
         // The bounded preroll preserves decoder history before the exact output-side trim.
         let rate = Int(sampleRate.rounded())

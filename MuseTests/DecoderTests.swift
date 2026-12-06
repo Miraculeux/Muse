@@ -122,15 +122,24 @@ final class DecoderTests: XCTestCase {
         guard let device = AudioOutputs.list().first(where: { $0.uid == AudioOutputs.defaultUID() }) else {
             throw XCTSkip("Requires a working default audio output")
         }
-        let decoder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: decoder) }
+        let decoder = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let ready = decoder.appendingPathExtension("ready")
+        defer {
+            try? FileManager.default.removeItem(at: decoder)
+            try? FileManager.default.removeItem(at: ready)
+        }
         // Emit only 1024 silent stereo frames and keep stdout open.
-        try Data("#!/bin/sh\n/bin/dd if=/dev/zero bs=8192 count=1 2>/dev/null\nexec /bin/sleep 8\n".utf8).write(to: decoder)
+        try Data("#!/bin/sh\n/bin/dd if=/dev/zero bs=8192 count=1 2>/dev/null || exit 1\n: > \"$0.ready\"\nexec /bin/sleep 8\n".utf8).write(to: decoder)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: decoder.path)
         let stream = try PCMStream(url: decoder, device: device, start: 0, volume: 0, decoderURL: decoder) { message in
             XCTFail("Unexpected completion: \(message ?? "EOF")")
         }
         defer { stream.stop() }
+        let launchDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !FileManager.default.fileExists(atPath: ready.path), ContinuousClock.now < launchDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ready.path), "Fake decoder did not emit its first block")
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !stream.node.isPlaying, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))

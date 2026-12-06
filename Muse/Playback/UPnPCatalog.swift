@@ -112,8 +112,9 @@ struct UPnPCatalog {
                 for type in mime.map({ [$0] }) ?? Self.aliases(song) {
                     var attributes = "protocolInfo=\"\(UPnP.protocolInfo(type))\""
                     let rate = song.rate.isFinite ? UInt32(max(0, min(Double(UInt32.max), song.rate))) : 0
-                    let values = [("duration", UPnP.time(song.duration)), ("sampleFrequency", "\(rate)"),
-                                  ("nrAudioChannels", "\(song.channels)"), ("bitsPerSample", "\(song.bitDepth)")]
+                    var values = [("duration", UPnP.time(song.duration)), ("sampleFrequency", "\(rate)"),
+                                  ("nrAudioChannels", "\(song.channels)")]
+                    if song.bitDepth > 0 { values.append(("bitsPerSample", "\(song.bitDepth)")) }
                     for (key, value) in values where wants("res") || wants("res@" + key) { attributes += " \(key)=\"\(value)\"" }
                     content += "<res \(attributes)>\(UPnP.escape(resource(song, base: base, mime: type).absoluteString))</res>"
                 }

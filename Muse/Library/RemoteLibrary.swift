@@ -12,6 +12,7 @@ struct RemoteMetadata: Codable {
     let area: String?
     var directoryName: String?
     var transportControls: Bool?
+    var replayGain: ReplayGain?
 }
 
 enum RemoteLibrary {
@@ -51,14 +52,16 @@ enum RemoteLibrary {
             let songs = tracks.map { track -> Song in
                 let m = track.metadata
                 let album = m?.albumID ?? RemoteLibrary.id("legacy")
-                let ext: String = ["mp3","flac","dsf","dff","iso","wav","aiff","m4a"].first { $0 == (m?.fileType ?? "") } ?? "audio"
+                let type = m?.fileType.lowercased() ?? ""
+                let ext = MusicLibrary.supportedExtensions.contains(type) ? type : "audio"
                 let url = URL(string: "muse-peer://library/\(album.uuidString)/\(track.id.uuidString).\(ext)")!
                 let sacd = m?.area.map { SACDTrack(number: m?.number ?? 0, title: track.title, album: m?.album ?? "",
                                                     artist: track.artist, area: $0, duration: m?.duration ?? 0) }
                 return Song(url: url, title: track.title, artist: track.artist, album: m?.album ?? "",
                             albumArtist: m?.albumArtist ?? "", disc: m?.disc ?? 0, number: m?.number ?? 0,
                             duration: m?.duration ?? 0, rate: m?.rate ?? 0, channels: m?.channels ?? 0,
-                            cover: m?.coverID.map { RemoteLibrary.art($0, in: dir) }, sacd: sacd, flacBits: m?.bits)
+                            cover: m?.coverID.map { RemoteLibrary.art($0, in: dir) }, sacd: sacd, flacBits: m?.bits,
+                            replayGain: m?.replayGain)
             }
             let names = Dictionary(tracks.compactMap { track -> (UUID, String)? in
                 guard let m = track.metadata, let name = m.directoryName else { return nil }

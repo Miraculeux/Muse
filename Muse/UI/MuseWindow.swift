@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum MusePage: Hashable {
-    case albums, artists, folder(URL), remoteAlbums(String), remoteArtists(String)
+    case albums, artists, playlists, tracks(MuseTrackScope), remoteAlbums(String), remoteArtists(String)
 
     var peer: String? {
         switch self { case .remoteAlbums(let id), .remoteArtists(let id): return id; default: return nil }
@@ -11,13 +11,15 @@ private enum MusePage: Hashable {
         switch self {
         case .albums, .remoteAlbums: return L10n.text("browser.albums")
         case .artists, .remoteArtists: return L10n.text("browser.artists")
-        case .folder(let url): return url.lastPathComponent
+        case .tracks(let scope): return scope.title
+        case .playlists: return L10n.text("lists.title")
         }
     }
 }
 
 struct MuseWindow: View {
     @EnvironmentObject var model: MuseModel
+    @EnvironmentObject private var playlists: MusePlaylists
     @State private var page: MusePage? = .albums
     @State private var query = ""
     @State private var albumID: String?
@@ -106,7 +108,8 @@ struct MuseWindow: View {
                     if let id = page?.peer {
                         if let error = lan.error { Text(error).font(.callout).foregroundStyle(.secondary) }
                         browser.id(id).environment(\.remoteCoverRevision, lan.catalogRevision)
-                    } else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
+                    } else if page == .playlists { MusePlaylistsView(query: query) }
+                    else { MuseBrowserSnapshot(locale: L10n.current.locale, page: page, albumID: albumID, area: chosenArea, query: query, albums: albums,
                                         wallArtist: wallArtist, includeParticipation: includeParticipation, searching: searching, albumSort: albumSort, tracks: model.tracks, currentID: model.current?.id,
                                         busy: model.busy != nil, indexRevision: searchIndex.id, filterRevision: filterRevision) { browser }
                         .equatable() }
@@ -145,6 +148,9 @@ struct MuseWindow: View {
             }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false) }
         }
         .frame(minWidth: 850, minHeight: 520)
+        .alert(L10n.text("lists.title"), isPresented: Binding(get: { playlists.error != nil }, set: { if !$0 { playlists.error = nil } })) {
+            Button(L10n.text("common.done")) { playlists.error = nil }
+        } message: { Text(playlists.error ?? "") }
         .sheet(isPresented: $outputOpen) { MuseOutputSettings().environmentObject(model) }
         .sheet(isPresented: $lanOpen) { MuseLANWindow(lan: lan).environmentObject(model) }
         .onChange(of: model.busy == nil) { _, finished in if finished { lan.refreshLibrary() } }
@@ -199,7 +205,7 @@ struct MuseWindow: View {
             }
         }
         .onChange(of: model.roots) { _, roots in
-            if case let .folder(url) = page,
+            if case let .tracks(.folder(url)) = page,
                !roots.contains(where: { url.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents) }) {
                 page = .albums
             }
@@ -220,6 +226,10 @@ struct MuseWindow: View {
                 Section(L10n.text("browser.library")) {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.albums)
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MusePage.artists)
+                    Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MusePage.tracks(.all))
+                    Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MusePage.tracks(.recent))
+                    Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MusePage.tracks(.frequent))
+                    Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MusePage.playlists)
                     ForEach(lan.role == .server ? [] : Array(Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 })).sorted { lan.name($0) < lan.name($1) }, id: \.self) { id in
                         DisclosureGroup {
                             Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MusePage.remoteAlbums(id))
@@ -236,7 +246,7 @@ struct MuseWindow: View {
                         OutlineGroup(root, children: \.children) { folder in
                             Label(folder.id.lastPathComponent, systemImage: "folder")
                                 .lineLimit(1).help(folder.id.path)
-                                .tag(MusePage.folder(folder.id))
+                                .tag(MusePage.tracks(.folder(folder.id)))
                                 .contextMenu {
                                     Button(L10n.text("seeker.open")) { museOpenInSeeker(folder.id) }
                                     if model.roots.contains(folder.id) {
@@ -354,8 +364,8 @@ struct MuseWindow: View {
                     }).id(detail.id)
                 }
             }
-        } else if case .folder(let directory) = page {
-            MuseFolderTracks(index: searchIndex, directory: directory, query: query, model: model).id(page)
+        } else if case .tracks(let scope) = page {
+            MuseIndexedTracks(index: searchIndex, scope: scope, query: query, model: model).id(page)
         }
     }
 

@@ -105,7 +105,17 @@ enum TechnicalInfoService {
                let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
                 if asbd.mSampleRate > 0 { info.sampleRate = asbd.mSampleRate }
                 if asbd.mChannelsPerFrame > 0 { info.channels = Int(asbd.mChannelsPerFrame) }
-                if asbd.mBitsPerChannel > 0 { info.bitsPerSample = Int(asbd.mBitsPerChannel) }
+                if asbd.mBitsPerChannel > 0 {
+                    info.bitsPerSample = Int(asbd.mBitsPerChannel)
+                } else if asbd.mFormatID == kAudioFormatAppleLossless {
+                    switch asbd.mFormatFlags {
+                    case kAppleLosslessFormatFlag_16BitSourceData: info.bitsPerSample = 16
+                    case kAppleLosslessFormatFlag_20BitSourceData: info.bitsPerSample = 20
+                    case kAppleLosslessFormatFlag_24BitSourceData: info.bitsPerSample = 24
+                    case kAppleLosslessFormatFlag_32BitSourceData: info.bitsPerSample = 32
+                    default: break
+                    }
+                }
                 info.codec = codecName(asbd.mFormatID)
             }
         }

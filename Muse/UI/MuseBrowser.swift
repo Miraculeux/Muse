@@ -5,6 +5,8 @@ struct MuseTrackTable: View {
     let model: MuseModel
     let currentID: String?
     let remotePlay: (([Song], Song) -> Void)?
+    let displayedCounts: [String: Int]?
+    let showsAddedDate: Bool
     @State private var selection = Set<String>()
     @State private var order: [KeyPathComparator<Song>]
     @State private var sortedRows: [Song] = []
@@ -15,10 +17,13 @@ struct MuseTrackTable: View {
         let locale: Locale
     }
 
-    init(_ songs: [Song], model: MuseModel, albumOrder: Bool = false, remotePlay: (([Song], Song) -> Void)? = nil) {
+    init(_ songs: [Song], model: MuseModel, albumOrder: Bool = false, displayedCounts: [String: Int]? = nil, showsAddedDate: Bool = false,
+         remotePlay: (([Song], Song) -> Void)? = nil) {
         self.songs = songs
         self.model = model
         self.remotePlay = remotePlay
+        self.displayedCounts = displayedCounts
+        self.showsAddedDate = showsAddedDate
         currentID = model.current?.id
         _order = State(initialValue: albumOrder ? [] : [KeyPathComparator(\Song.museTitle)])
     }
@@ -52,6 +57,12 @@ struct MuseTrackTable: View {
                                 .accessibilityLabel(L10n.text("tracks.current"))
                         }
                         Text(song.museTitle).lineLimit(1)
+                        if let count = displayedCounts?[song.id] {
+                            Text(L10n.text("library.playCount", "\(count)")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if showsAddedDate, let date = song.addedAt {
+                            Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let area = song.area, !area.isEmpty {
                             Text(museAreaName(area)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -80,6 +91,7 @@ struct MuseTrackTable: View {
                         if remotePlay == nil {
                         Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
                         Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
+                        MusePlaylistActions(songs: picked)
                         MuseUPnPMenu(songs: picked)
                         Divider()
                         Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
@@ -110,29 +122,37 @@ struct MuseTrackTable: View {
     }
 }
 
-struct MuseFolderTracks: View {
+struct MuseIndexedTracks: View {
     let index: MuseSearchIndex
-    let directory: URL
+    let scope: MuseTrackScope
     let query: String
     @ObservedObject var model: MuseModel
     @State private var rows: [Song] = []
     @State private var completed: QueryKey?
+    @State private var errorText: String?
     private struct QueryKey: Equatable {
         let index: UUID
-        let directory: URL
+        let scope: MuseTrackScope
+        let playCountRevision: UInt64
         let query: String
     }
 
     var body: some View {
-        let key = QueryKey(index: index.id, directory: directory, query: query)
+        let key = QueryKey(index: index.id, scope: scope, playCountRevision: scope == .frequent ? model.playCountRevision : 0, query: query)
         Group {
-            if completed == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if rows.isEmpty && query.isEmpty {
+            if let errorText { Text(errorText) }
+            else if completed == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else if case .folder = scope, rows.isEmpty && query.isEmpty {
                 ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
                                        description: Text(L10n.text("folder.empty.help")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if rows.isEmpty && query.isEmpty && scope == .frequent {
+                ContentUnavailableView(L10n.text("library.noPlays"), systemImage: "music.note")
+            } else if rows.isEmpty && query.isEmpty {
+                ContentUnavailableView(L10n.text("library.empty"), systemImage: "music.note.list")
             } else if rows.isEmpty { MuseNoResults() }
-            else { MuseTrackTable(rows, model: model) }
+            else { MuseTrackTable(rows, model: model, albumOrder: scope == .recent || scope == .frequent,
+                                  displayedCounts: scope == .frequent ? model.playCounts : nil, showsAddedDate: scope == .recent) }
         }
         .disabled(completed != key)
         .overlay {
@@ -142,12 +162,12 @@ struct MuseFolderTracks: View {
         }
         .task(id: key) {
             do {
-                let result = try await index.tracks(in: directory, query: query)
+                let result = try await index.tracks(in: scope, query: query, counts: scope == .frequent ? model.playCounts : [:])
                 try Task.checkCancellation()
-                rows = result; completed = key
+                rows = result; completed = key; errorText = nil
             } catch is CancellationError {
             } catch {
-                NSLog("Muse: folder filtering failed: %@", error.localizedDescription)
+                errorText = error.localizedDescription; completed = key
             }
         }
     }

@@ -355,6 +355,7 @@ final class LANAudio: NSObject, ObservableObject {
     }
     var receivingAudio: Bool { streamID != nil }
     private var requestID: UUID?
+    private var requestedGain: ReplayGain?
     private var servingID: UUID?
     private var legacyRequest = false
     private var startOffset: Double = 0
@@ -367,7 +368,12 @@ final class LANAudio: NSObject, ObservableObject {
         guard let t = player?.lastRenderTime, let pt = player?.playerTime(forNodeTime: t), pt.sampleRate > 0 else { return startOffset }
         return startOffset + max(0, Double(pt.sampleTime) / pt.sampleRate)
     }
-    func setVolume(_ value: Double) { player?.volume = Float(value) }
+    private var pcmReplayGain: ReplayGain?
+    private var pcmGainStage: PCMOutputGain?
+    var pcmOutputVolume: Float? { pcmGainStage?.multiplier }
+    func setVolume(_ value: Double) {
+        pcmGainStage?.set(volume: value, gain: pcmReplayGain?.multiplier(model?.replayGainMode ?? .off) ?? 1)
+    }
     func pausePCM(at position: Double) -> Bool {
         guard managed, player != nil || conversionTarget != nil || model?.current?.isDSD == false else { return false }
         pausedPCMPosition = position
@@ -585,6 +591,7 @@ final class LANAudio: NSObject, ObservableObject {
         streamID = nil; reader = nil; pendingReads = 0; remainingGrant = 0; player?.stop(); engine?.stop()
         sacdAsset = nil
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
+        pcmReplayGain = nil; pcmGainStage = nil
         pcmWindow = nil; pausedPCMPosition = nil; recovery = LANPCMRecovery(); lastPCMPacket = nil; maxPacketGap = 0
         maxHandlingDelay = 0; underrunAt = nil
     }
@@ -611,7 +618,7 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
 
-    nonisolated private static func makeCatalog(_ songs: [Song]) -> ([LANTrack], [UUID: Song], [UUID: URL]) {
+    nonisolated static func makeCatalog(_ songs: [Song]) -> ([LANTrack], [UUID: Song], [UUID: URL]) {
         var files: [UUID: Song] = [:], coverFiles: [UUID: URL] = [:]
         var covers: [URL: UUID] = [:]
         let tracks = songs.map { song -> LANTrack in
@@ -627,7 +634,7 @@ final class LANAudio: NSObject, ObservableObject {
                                                      fileType: song.url.pathExtension.lowercased(), disc: song.albumDisc, number: song.number,
                                                      channels: song.channels, bits: song.bitDepth, rate: song.rate, duration: song.duration,
                                                      coverID: art, area: song.area, directoryName: song.albumDirectory.lastPathComponent,
-                                                     transportControls: true))
+                                                     transportControls: true, replayGain: song.replayGain))
         }
         return (tracks, files, coverFiles)
     }
@@ -646,6 +653,7 @@ final class LANAudio: NSObject, ObservableObject {
         legacyRequest = track.metadata?.transportControls != true
         guard !legacyRequest || seconds == 0 else { throw MuseError.message(L10n.text("lan.upgradeControls")) }
         let token = UUID()
+        requestedGain = track.metadata?.replayGain
         requestID = token; startOffset = seconds; error = nil
         if peerCapabilitiesVersion == 1, !legacyRequest {
             let connection = session
@@ -890,7 +898,8 @@ final class LANAudio: NSObject, ObservableObject {
                   track.metadata?.transportControls == true else { throw MuseError.message(L10n.text("lan.format")) }
             let index = RemoteLibrary.Index([track], peer: peer)
             guard let song = index.albums.first?.songs.first else { throw MuseError.message(L10n.text("lan.format")) }
-            if !remoteTracks.contains(where: { $0.id == track.id }) { remoteTracks.append(track) }
+            if let index = remoteTracks.firstIndex(where: { $0.id == track.id }) { remoteTracks[index] = track }
+            else { remoteTracks.append(track) }
             model?.playRemote([song], from: song, peer: peer, lan: self)
         case let .streamFallback(id, profile):
             guard requestID == id, let requested = requestedStream, let peerCapabilities else { return }
@@ -1038,9 +1047,14 @@ final class LANAudio: NSObject, ObservableObject {
                             guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
                         }
                     }
-                    p.volume = Float(model?.volume ?? 1)
-                    e.attach(p); try e.connectNode(p, to: e.mainMixerNode, format: f); try e.start()
-                    engine = e; player = p; format = f; streamID = id; title = name; error = nil
+                    // Unsolicited legacy pushes carry no trustworthy track identity.
+                    pcmReplayGain = requestID == id ? requestedGain : nil
+                    e.attach(p)
+                    pcmGainStage = try PCMOutputGain(engine: e, node: p, format: f)
+                    setVolume(model?.volume ?? 1)
+                    try e.start()
+                    engine = e; player = p
+                    format = f; streamID = id; title = name; error = nil
                     conversionTarget = nil
                     flacDecoder = decoder
                     if managed {

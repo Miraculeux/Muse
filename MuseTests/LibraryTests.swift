@@ -4,6 +4,114 @@ import ImageIO
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    func testReplayGainTagReadersAndPeerCatalog() async throws {
+        let root = try metadataDirectory(), files = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let metadata = MediaMetadata(tags: [.init(key: "REPLAYGAIN_ALBUM_GAIN", value: "-3 dB")])
+        for name in ["tone.flac", "interchange.aiff", "aac.m4a", "wave.wav"] {
+            let url = root.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: files.appendingPathComponent(name), to: url)
+            if url.pathExtension == "wav" {
+                var data = try Data(contentsOf: url)
+                let tag = ID3v2File.encodeTag(frames: [
+                    ID3Frame(id: "TPOS", data: ID3Frame.encodeText("2/3")),
+                    ID3Frame(id: "TXXX", data: ID3Frame.encodeTXXX(description: "REPLAYGAIN_ALBUM_GAIN", value: "invalid")),
+                    ID3Frame(id: "TXXX", data:
+                    ID3Frame.encodeTXXX(description: "replaygain_album_gain", value: "-3 dB"))], padding: 0)
+                func le(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) } }
+                data.append(Data("id3 ".utf8) + le(tag.count) + tag)
+                if !tag.count.isMultiple(of: 2) { data.append(0) }
+                data.replaceSubrange(4..<8, with: le(data.count - 8))
+                try data.write(to: url)
+            } else { try MetadataService().write(metadata, to: url) }
+            let songs = try await MusicLibrary.read(url: url, directory: root)
+            let song = try XCTUnwrap(songs.first)
+            XCTAssertEqual(song.replayGain?.albumDB, -3, name)
+            if name == "wave.wav" { XCTAssertEqual(song.disc, 2) }
+            var track = try XCTUnwrap(LANAudio.makeCatalog([song]).0.first)
+            func roundTrip(_ track: LANTrack) throws -> Song {
+                let bytes = try PropertyListEncoder().encode(track)
+                let copy = try PropertyListDecoder().decode(LANTrack.self, from: bytes)
+                return try XCTUnwrap(RemoteLibrary.Index([copy], peer: "test").albums.first?.songs.first)
+            }
+            XCTAssertEqual(try roundTrip(track).replayGain, song.replayGain)
+            track.metadata?.replayGain = nil
+            XCTAssertNil(try roundTrip(track).replayGain)
+        }
+    }
+
+    func testReplayGainModesPeaksAndMalformedTags() throws {
+        let md = MediaMetadata(tags: [
+            .init(key: "ReplayGain_Track_Gain", value: " NaN dB "),
+            .init(key: "replaygain_track_gain", value: " +6.0 DB\n"),
+            .init(key: "REPLAYGAIN_TRACK_PEAK", value: "0.75"),
+            .init(key: "REPLAYGAIN_ALBUM_GAIN", value: "-6.02060 dB"),
+            .init(key: "REPLAYGAIN_ALBUM_PEAK", value: "-1")])
+        var tags = ReplayGain(metadata: md)
+        XCTAssertEqual(tags.multiplier(.off), 1)
+        XCTAssertEqual(tags.multiplier(.track), 1 / 0.75, accuracy: 0.00001)
+        XCTAssertEqual(tags.multiplier(.album), 0.5, accuracy: 0.00001)
+        tags.albumDB = nil
+        XCTAssertEqual(tags.multiplier(.album), tags.multiplier(.track))
+        for value in ["", "3oops", "inf", "1000000 dB", "-inf"] {
+            let bad = ReplayGain(metadata: MediaMetadata(tags: [.init(key: "REPLAYGAIN_TRACK_GAIN", value: value)]))
+            XCTAssertEqual(bad.multiplier(.album), 1)
+        }
+    }
+
+    @MainActor func testReplayGainCacheMigrationAndNativeItemGain() async throws {
+        let directory = try metadataDirectory()
+        let root = directory.appendingPathComponent("Music")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("01.mp3")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/tone.mp3")
+        try FileManager.default.copyItem(at: fixture, to: url)
+        try ID3v2File.write(url: url, entries: [("replaygain_track_gain", "+6.02 dB")], cover: nil)
+        func scan(_ old: MusicLibrary.Index) async throws -> MusicLibrary.Index {
+            try await MusicLibrary.scan(roots: [root], old: old, directory: directory) { _ in }.cache
+        }
+        let index = try await scan([:])
+        let entry = try XCTUnwrap(index[url.path]), song = try XCTUnwrap(entry.songs.first)
+        XCTAssertEqual(song.replayGain?.trackDB, 6.02)
+        var legacy = song
+        legacy.replayGain = nil
+        let data = try JSONEncoder().encode([url.path: MusicLibrary.Entry(modified: entry.modified, bytes: entry.bytes,
+                                                                           songs: [legacy], rootPaths: entry.rootPaths)])
+        let upgraded = try await scan(JSONDecoder().decode(MusicLibrary.Index.self, from: data))
+        XCTAssertEqual(upgraded[url.path]?.songs, [song])
+        let item = try await PCMPlaybackItem.load(song)
+        item.setGain(try XCTUnwrap(song.replayGain).multiplier(.track))
+        let parameters = try XCTUnwrap(item.audioMix?.inputParameters.first)
+        let tracks = try await item.asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(parameters.trackID, tracks.first?.trackID)
+        func peak() async throws -> Float {
+            let reader = try AVAssetReader(asset: item.asset)
+            let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32])
+            output.audioMix = item.audioMix
+            let provider = reader.outputProvider(for: output)
+            try reader.start()
+            var result: Float = 0
+            while let buffer = try await provider.next() {
+                let bytes = try buffer.withUnsafeSampleBuffer { try XCTUnwrap(CMSampleBufferGetDataBuffer($0)).dataBytes() }
+                bytes.withUnsafeBytes { for x in $0.bindMemory(to: Float.self) { result = max(result, abs(x)) } }
+            }
+            return result
+        }
+        XCTAssertNotNil(parameters.audioTapProcessor)
+        let boosted = try await peak()
+        item.setGain(1)
+        XCTAssertNil(item.audioMix)
+        let unity = try await peak()
+        XCTAssertGreaterThan(unity, 0.01)
+        XCTAssertEqual(boosted / unity, 2, accuracy: 0.001)
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false)
+        XCTAssertEqual(model.replayGainMode, .off)
+        model.replayGainMode = .album
+        XCTAssertEqual(MuseModel(preferences: prefs, activate: false).replayGainMode, .album)
+    }
     func testVolumeSliderQuantizationPreservesStepsAndClampsRange() {
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.6, in: -60...0, step: 1), -21)
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.4, in: -60...0, step: 1), -20)
@@ -421,6 +529,20 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ends, 2)
     }
 
+    func testGlobalViewsFilterAndRankLocalTracks() async throws {
+        var first = song(1), second = song(2)
+        first.addedAt = Date(timeIntervalSince1970: 10)
+        second.addedAt = Date(timeIntervalSince1970: 20)
+        let legacy = song(3), index = MuseSearchIndex(tracks: [first, legacy, second])
+        let counts = [first.id: 2, second.id: 1]
+        let recent = try await index.tracks(in: .recent, query: "", counts: counts)
+        let frequent = try await index.tracks(in: .frequent, query: "artist", counts: counts)
+        let all = try await index.tracks(in: .all, query: "album 3", counts: counts)
+        XCTAssertEqual(recent.map(\.id), [second.id, first.id, legacy.id])
+        XCTAssertEqual(frequent.map(\.id), [first.id, second.id])
+        XCTAssertEqual(all.map(\.id), [legacy.id])
+    }
+
     @MainActor func testPlaybackSleepProtectionReleasesWhenOutputIsUnavailable() throws {
         let suite = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -437,6 +559,25 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(starts, 1); XCTAssertEqual(ends, 1)
         model.shutdown()
         XCTAssertEqual(ends, 1)
+    }
+
+    @MainActor func testFrequentStatsCountLocalCompletionsButNotSkipsOrPeerTracks() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let local = song(1), skipped = song(2)
+        let peer = Song(url: URL(string: "muse-peer://library/example")!, title: "Remote", artist: "", album: "", albumArtist: "",
+                        disc: 0, number: 0, duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        model.play([skipped, local, peer], at: 0)
+        model.next()
+        model.setPlaybackMode(.repeatOne)
+        model.trackFinished()
+        model.setPlaybackMode(.sequential)
+        model.trackFinished()
+        model.trackFinished()
+        XCTAssertEqual(model.playCounts, [local.id: 2])
+        XCTAssertEqual(MuseModel(preferences: prefs, activate: false).playCounts, model.playCounts)
     }
 
     @MainActor func testRepeatModesHandleCompletionAndManualSkip() {
@@ -709,6 +850,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(first.problems.isEmpty)
         XCTAssertEqual(first.visible.count, 1)
         let s = try XCTUnwrap(first.visible.values.first?.songs.first)
+        let added = try XCTUnwrap(s.addedAt)
         XCTAssertEqual(s.url.resolvingSymlinksInPath().path, url.resolvingSymlinksInPath().path)
         XCTAssertEqual(s.rate, 44100); XCTAssertEqual(s.duration, 1)
         XCTAssertEqual(s.bitDepth, 16)
@@ -720,6 +862,237 @@ final class LibraryTests: XCTestCase {
         let legacy = first.cache.mapValues { MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [legacySong], rootPaths: $0.rootPaths) }
         let upgraded = try await MusicLibrary.scan(roots: [library], old: legacy, directory: cache) { _ in }
         XCTAssertEqual(upgraded.visible.values.first?.songs.first?.bitDepth, 16)
+        XCTAssertEqual(upgraded.visible.values.first?.songs.first?.addedAt, added)
+        legacySong.addedAt = nil
+        let undated = first.cache.mapValues { MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [legacySong], rootPaths: $0.rootPaths) }
+        let migrated = try await MusicLibrary.scan(roots: [library], old: undated, directory: cache) { _ in }
+        XCTAssertNil(try XCTUnwrap(migrated.visible.values.first?.songs.first).addedAt)
+    }
+
+    private func watcherFixture() throws -> URL {
+        let folder = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @MainActor private func awaitWatcher(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    func testWatcherCacheExclusionAcrossMacOSTmpAliases() {
+        let fm = FileManager.default
+        let short = URL(fileURLWithPath: "/tmp", isDirectory: true)
+        let physical = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        let name = UUID().uuidString
+        for (root, cacheParent) in [(short, physical), (physical, short)] {
+            let cache = cacheParent.appendingPathComponent(name)
+            XCTAssertFalse(fm.fileExists(atPath: cache.path))
+            XCTAssertEqual(MusicLibrary.excludedPaths(in: root, directory: cache), ["/private/tmp/\(name)"])
+        }
+    }
+
+    func testAliasRootBrowseAndOfflineCacheMembership() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Music", isDirectory: true)
+        let album = root.appendingPathComponent("Album", isDirectory: true)
+        let alias = folder.appendingPathComponent("Alias", isDirectory: true)
+        let cache = folder.appendingPathComponent("Cache")
+        try fm.createDirectory(at: album, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        try fm.copyItem(at: fixture, to: album.appendingPathComponent("track.flac"))
+        let first = try await MusicLibrary.scan(roots: [alias, root], old: [:], directory: cache) { _ in }
+        let track = try XCTUnwrap(first.visible.values.first?.songs.first)
+        let index = try await MuseLibraryIndex.build(tracks: [track], roots: [alias], sort: .directory)
+        let child = try XCTUnwrap(index.folders.first?.children?.first?.id)
+        XCTAssertEqual(child.path, alias.appendingPathComponent("Album").path)
+        for url in [alias, child] {
+            let rows = try await index.search.tracks(in: url, query: "")
+            XCTAssertEqual(rows, [track])
+        }
+        try fm.removeItem(at: alias)
+        let oneOffline = try await MusicLibrary.scan(roots: [alias, root], old: first.cache, directory: cache) { _ in }
+        XCTAssertEqual(oneOffline.visible.count, 1)
+        let onlyOffline = try await MusicLibrary.scan(roots: [alias], old: oneOffline.cache, directory: cache) { _ in }
+        XCTAssertTrue(onlyOffline.visible.isEmpty)
+        XCTAssertEqual(onlyOffline.cache.values.first?.songs, [track])
+        XCTAssertEqual(onlyOffline.cache.values.first?.rootPaths, [alias.path])
+    }
+
+    func testScanPreservesDateAcrossTransientReadFailureButDropsDeletedFiles() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Music"), cache = folder.appendingPathComponent("Cache")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("track.wav"), deleted = root.appendingPathComponent("deleted.wav")
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "wave", withExtension: "wav"))
+        for target in [file, deleted] { try fm.copyItem(at: fixture, to: target) }
+        let first = try await MusicLibrary.scan(roots: [root], old: [:], directory: cache) { _ in }
+        let path = MusicLibrary.physicalPath(file)
+        let added = try XCTUnwrap(first.cache[path]?.songs.first?.addedAt)
+        try fm.removeItem(at: deleted)
+        try Data("incomplete transfer".utf8).write(to: file)
+        let incomplete = try await MusicLibrary.scan(roots: [root], old: first.cache, directory: cache) { _ in }
+        XCTAssertEqual(incomplete.problems.count, 1)
+        XCTAssertTrue(incomplete.visible.isEmpty)
+        XCTAssertEqual(Array(incomplete.cache.keys), [path])
+        try Data(contentsOf: fixture).write(to: file)
+        let restored = try await MusicLibrary.scan(roots: [root], old: incomplete.cache, directory: cache) { _ in }
+        XCTAssertEqual(restored.visible[path]?.songs.first?.addedAt, added)
+    }
+
+    @MainActor func testWatcherRecursesAndIgnoresItsCacheAndRemovedRoots() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let realParent = folder.appendingPathComponent("actual"), alias = folder.appendingPathComponent("alias")
+        try fm.createDirectory(at: realParent, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: realParent)
+        let root = alias.appendingPathComponent("Music", isDirectory: true)
+        let nested = root.appendingPathComponent("Artist/Album", isDirectory: true)
+        let cache = realParent.appendingPathComponent("Music/Cache", isDirectory: true)
+        for folder in [nested, cache] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set([root.path], forKey: "roots")
+        let model = MuseModel(preferences: prefs, directory: cache, activate: false)
+        defer { model.shutdown() }
+        model.watchLibraryFolders()
+        let song = nested.appendingPathComponent("track.flac")
+        try fm.copyItem(at: fixture, to: song)
+        let songPath = try XCTUnwrap(song.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        try await awaitWatcher { model.busy == nil && model.tracks.map(\.url.path) == [songPath] }
+        let renamed = nested.appendingPathComponent("renamed.flac")
+        try fm.moveItem(at: song, to: renamed)
+        let renamedPath = try XCTUnwrap(renamed.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        try await awaitWatcher { model.busy == nil && model.tracks.map(\.url.path) == [renamedPath] }
+        try fm.removeItem(at: renamed)
+        try await awaitWatcher { model.busy == nil && model.tracks.isEmpty }
+        let beforeCacheWrite = model.libraryRevision
+        try fm.copyItem(at: fixture, to: cache.appendingPathComponent("cached.flac"))
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(model.libraryRevision, beforeCacheWrite, "No scan for app-owned files inside a selected root")
+        model.removeFolder(model.roots[0])
+        try await awaitWatcher { model.busy == nil }
+        let revision = model.libraryRevision
+        try fm.copyItem(at: fixture, to: song)
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(model.libraryRevision, revision)
+    }
+
+    @MainActor func testWatcherReconcilesSilentNASAndDetectsReconnectWithoutEvents() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Music", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let cache = folder.appendingPathComponent("Cache")
+        var reconciled = 0
+        let remote = LibraryDirectoryWatcher(roots: [root], directory: cache, probeInterval: .milliseconds(30),
+                                             reconciliationInterval: .milliseconds(150), probe: { _ in .remoteOrUnknown }) { reason in
+            if reason == .periodicCheck { reconciled += 1 }
+        }
+        try await awaitWatcher { reconciled > 0 }
+        remote.stop()
+        let stopped = reconciled
+        let disconnected = folder.appendingPathComponent("offline")
+        let initial = expectation(description: "Initial probe sees offline root")
+        initial.assertForOverFulfill = false
+        try Data().write(to: disconnected)
+        var transitions = 0
+        let watcher = LibraryDirectoryWatcher(roots: [root], directory: cache, probeInterval: .milliseconds(50),
+                                             reconciliationInterval: .seconds(3600), probe: { _ in
+            if FileManager.default.fileExists(atPath: disconnected.path) { initial.fulfill(); return .offline }
+            return .remoteOrUnknown
+        }) { reason in
+            XCTAssertEqual(reason, .change)
+            transitions += 1
+        }
+        defer { watcher.stop() }
+        await fulfillment(of: [initial], timeout: 3)
+        try fm.removeItem(at: disconnected)
+        try await awaitWatcher { transitions >= 1 }
+        let reconnected = transitions
+        try Data().write(to: disconnected)
+        try await awaitWatcher { transitions > reconnected }
+        XCTAssertEqual(reconciled, stopped)
+    }
+
+    @MainActor func testWatcherFollowsRetargetedAliasWithoutWaitingForPeriodicScan() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let a = folder.appendingPathComponent("A"), b = folder.appendingPathComponent("B")
+        for target in [a, b] { try fm.createDirectory(at: target, withIntermediateDirectories: true) }
+        let alias = folder.appendingPathComponent("Music")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: a)
+        var changes = 0
+        let watcher = LibraryDirectoryWatcher(roots: [alias], directory: folder.appendingPathComponent("Cache"),
+                                              probeInterval: .milliseconds(50), reconciliationInterval: .seconds(3600)) { reason in
+            XCTAssertEqual(reason, .change)
+            changes += 1
+        }
+        defer { watcher.stop() }
+        try Data().write(to: a.appendingPathComponent("before.flac"))
+        try await awaitWatcher { changes > 0 }
+        let beforeSwap = changes
+        try fm.removeItem(at: alias)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: b)
+        try await awaitWatcher { changes > beforeSwap }
+        let afterSwap = changes
+        try Data().write(to: b.appendingPathComponent("after.flac"))
+        try await awaitWatcher { changes > afterSwap }
+    }
+
+    @MainActor func testSlowNASProbeDoesNotDelayLocalChanges() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        defer { try? fm.removeItem(at: folder) }
+        let nas = folder.appendingPathComponent("NAS"), local = folder.appendingPathComponent("Local")
+        for root in [nas, local] { try fm.createDirectory(at: root, withIntermediateDirectories: true) }
+        let gate = DispatchSemaphore(value: 0), probing = expectation(description: "NAS probe started")
+        var changed = false
+        let watcher = LibraryDirectoryWatcher(roots: [nas, local], directory: folder.appendingPathComponent("Cache"),
+                                              probeInterval: .seconds(60), probe: { url in
+            if url == nas {
+                probing.fulfill()
+                _ = gate.wait(timeout: .now() + 15)
+                return .offline
+            }
+            return .local
+        }) { reason in if reason == .change { changed = true } }
+        defer { watcher.stop(); gate.signal() }
+        await fulfillment(of: [probing], timeout: 3)
+        try Data().write(to: local.appendingPathComponent("new.flac"))
+        try await awaitWatcher { changed }
+    }
+
+    @MainActor func testWatcherChangesDuringScanCoalesceWithoutCancellingIt() async throws {
+        let folder = try watcherFixture(), fm = FileManager.default
+        defer { try? fm.removeItem(at: folder) }
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        try fm.copyItem(at: fixture, to: folder.appendingPathComponent("track.flac"))
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set([folder.path], forKey: "roots")
+        let model = MuseModel(preferences: prefs, directory: folder.appendingPathComponent("Cache"), activate: false)
+        var publications = 0
+        let observation = model.$tracks.dropFirst().sink { _ in
+            publications += 1
+            if publications == 1 { for _ in 0..<50 { model.libraryDidChange() } }
+            if publications == 3 { model.libraryDidChange(.periodicCheck) }
+        }
+        defer { observation.cancel() }
+        model.rescan()
+        // One partial publication, then the manual and follow-up scans both finish.
+        try await awaitWatcher { model.libraryRevision >= 3 && model.busy == nil }
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(model.libraryRevision, 3)
+        model.libraryDidChange()
+        model.shutdown()
+        model.libraryDidChange()
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(model.libraryRevision, 3)
     }
 
     func testOfflineRootHiddenUntilReconnected() async throws {
@@ -808,5 +1181,65 @@ final class LibraryTests: XCTestCase {
             let samples = try XCTUnwrap(buffer.floatChannelData?[0])
             XCTAssertGreaterThan((0..<Int(buffer.frameLength)).map { abs(samples[$0]) }.max() ?? 0, 0.01)
         }
+    }
+
+    func testScanRealWaveAIFFAndM4AStreams() async throws {
+        let directory = try metadataDirectory()
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let cases = [
+            ("wave.wav", "wave.WAV", "Wave Tone", "PCM", 24),
+            ("interchange.aiff", "tone.aiff", "AIFF Tone", "PCM", 16),
+            ("interchange.aiff", "alias.AIF", "AIFF Tone", "PCM", 16),
+            ("aac.m4a", "aac.m4a", "AAC Tone", "AAC", 0),
+            ("alac.m4a", "alac.M4A", "ALAC Tone", "ALAC", 24)
+        ]
+        for (fixture, name, _, _, _) in cases {
+            let url = Bundle(for: LibraryTests.self).url(forResource: fixture, withExtension: nil)
+                ?? fixtures.appendingPathComponent(fixture)
+            try FileManager.default.copyItem(at: url,
+                                             to: directory.appendingPathComponent(name))
+        }
+        try Data("not audio".utf8).write(to: directory.appendingPathComponent("broken.m4a"))
+        try Data().write(to: directory.appendingPathComponent("ignored.mp4"))
+        let scan = try await MusicLibrary.scan(roots: [directory], old: [:], directory: directory) { _ in }
+        XCTAssertEqual(scan.problems.map(\.url.lastPathComponent), ["broken.m4a"])
+        XCTAssertEqual(scan.visible.count, cases.count)
+        var previous = scan.cache
+        let wavePath = try XCTUnwrap(previous.keys.first { $0.hasSuffix("/wave.WAV") })
+        let entry = try XCTUnwrap(previous[wavePath])
+        var missingDepth = try XCTUnwrap(entry.songs.first)
+        missingDepth.flacBits = nil
+        previous[wavePath] = MusicLibrary.Entry(modified: entry.modified, bytes: entry.bytes,
+                                                songs: [missingDepth], rootPaths: entry.rootPaths)
+        let migrated = try await MusicLibrary.scan(roots: [directory], old: previous, directory: directory) { _ in }
+        XCTAssertEqual(migrated.visible[wavePath]?.songs.first?.bitDepth, 24)
+        for (_, name, title, codec, depth) in cases {
+            let song = try XCTUnwrap(scan.visible.values.flatMap(\.songs).first { $0.url.lastPathComponent == name })
+            XCTAssertEqual(song.title, title); XCTAssertEqual(song.album, "Fixture"); XCTAssertEqual(song.artist, "Muse")
+            XCTAssertEqual(song.number, 3); XCTAssertEqual(song.channels, 1); XCTAssertEqual(song.rate, 48_000)
+            XCTAssertEqual(song.duration, 0.125, accuracy: 0.025); XCTAssertEqual(song.bitDepth, depth)
+            let catalog = try UPnPCatalog(songs: [song])
+            let object = try XCTUnwrap(catalog.objects[UPnPCatalog.id(song)])
+            let xml = catalog.didl([object], base: URL(string: "http://localhost/")!)
+            let res = try XCTUnwrap(UPnPXML.parse(Data(xml.utf8)).children.first?.child("res"))
+            XCTAssertEqual(res.attributes["bitsPerSample"], depth == 0 ? nil : String(depth))
+            let (_, info) = try await MetadataService().readAll(song.url)
+            XCTAssertEqual(info.codec, codec)
+            let audio = try AVAudioFile(forReading: song.url)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 4096))
+            try audio.read(into: buffer)
+            let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+            XCTAssertGreaterThan((0..<Int(buffer.frameLength)).map { abs(samples[$0]) }.max() ?? 0, 0.01)
+        }
+    }
+
+    func testRemoteCatalogPreservesAIFAlias() throws {
+        let metadata = RemoteMetadata(albumID: UUID(), album: "Album", albumArtist: "Muse", fileType: "aif",
+                                      disc: 1, number: 2, channels: 1, bits: 16, rate: 48_000, duration: 1,
+                                      coverID: nil, area: nil)
+        let track = LANTrack(id: UUID(), title: "Tone", artist: "Muse", metadata: metadata)
+        let song = try XCTUnwrap(RemoteLibrary.Index([track], peer: "fixture").albums.first?.songs.first)
+        XCTAssertEqual(song.url.pathExtension, "aif")
+        XCTAssertEqual(song.bitDepth, 16)
     }
 }

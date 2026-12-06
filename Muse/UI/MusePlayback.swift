@@ -274,6 +274,12 @@ struct MuseOutputSettings: View {
                     Text(L10n.text("raat.help")).font(.caption).foregroundStyle(.secondary)
                 }
                 Section(L10n.text("output.pcm")) {
+                    Picker("ReplayGain", selection: $model.replayGainMode) {
+                        ForEach(ReplayGainMode.allCases, id: \.self) { mode in
+                            Text(L10n.text("replayGain." + mode.rawValue)).tag(mode)
+                        }
+                    }
+                    Text(L10n.text("replayGain.help")).font(.caption).foregroundStyle(.secondary)
                     Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))
                     Text(L10n.text("integer.help")).font(.caption).foregroundStyle(.secondary)
                     Toggle(L10n.text("output.exclusive"), isOn: Binding(get: { model.preferExclusivePCM },

@@ -446,6 +446,8 @@ final class LANAudioTests: XCTestCase {
         for c in 0..<2 { channels[c].initialize(repeating: 0, count: Int(buf.frameLength)) }
         try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100,
                                                      AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 16]).write(from: buf)
+        try MetadataService().write(MediaMetadata(tags: [.init(key: "REPLAYGAIN_TRACK_GAIN", value: "-6.0206 dB"),
+                                                        .init(key: "REPLAYGAIN_ALBUM_GAIN", value: "+6.0206 dB")]), to: url)
         let dsfURL = dir.appendingPathComponent("SilentDSD.dsf")
         var fixture = Data("DSD ".utf8)
         func le<T: FixedWidthInteger>(_ value: T) {
@@ -458,6 +460,8 @@ final class LANAudioTests: XCTestCase {
         let prefs = try XCTUnwrap(UserDefaults(suiteName: key))
         defer { prefs.removePersistentDomain(forName: key) }
         prefs.set([dir.path], forKey: "roots")
+        prefs.set(0.4, forKey: "volume")
+        prefs.set("track", forKey: "replayGainMode")
         let model = MuseModel(preferences: prefs, directory: dir, activate: false)
         model.rescan()
         let bPrefs = try XCTUnwrap(UserDefaults(suiteName: key + "-b"))
@@ -493,6 +497,7 @@ final class LANAudioTests: XCTestCase {
         let pcm = try XCTUnwrap(model.tracks.first { !$0.isDSD })
         a.push(pcm)
         try await until("push reception") { !b.title.isEmpty }
+        XCTAssertEqual(try XCTUnwrap(b.pcmOutputVolume), 0.2, accuracy: 0.00001)
         try await until("push playback drained") { a.title.isEmpty && b.title.isEmpty }
         try await until("remote album index") { a.index(bKey.id) != nil }
         let rows = try XCTUnwrap(a.index(bKey.id)).albums.flatMap(\.songs)
@@ -507,6 +512,12 @@ final class LANAudioTests: XCTestCase {
         a.play([selected, selected], starting: selected, from: bKey.id)
         try await until("pull reception") { !a.title.isEmpty }
         XCTAssertTrue(model.signal.contains("TCP · FLAC → PCM"))
+        XCTAssertEqual(try XCTUnwrap(a.pcmOutputVolume), 0.2, accuracy: 0.00001)
+        model.replayGainMode = .off
+        XCTAssertEqual(try XCTUnwrap(a.pcmOutputVolume), 0.4, accuracy: 0.00001)
+        model.replayGainMode = .album
+        model.volume = 0.6
+        XCTAssertEqual(try XCTUnwrap(a.pcmOutputVolume), 1.2, accuracy: 0.00001)
         XCTAssertEqual(model.current?.id, selected.id)
         XCTAssertEqual(model.upcoming.count, 1)
         try await until("remote clock") { a.position > 0.1 }

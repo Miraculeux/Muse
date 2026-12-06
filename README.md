@@ -2,13 +2,31 @@
 
 <img src="./Docs/Muse-icon.png" width="96" height="96" alt="Muse 应用图标">
 
-Muse 是面向 Apple Silicon Mac 的本地音乐播放器，支持 macOS 27 及以上版本。支持 FLAC、MP3、DSF、DFF 和 SACD ISO，按专辑、艺术家或文件夹组织曲库，不修改源文件。解码工具随应用提供，无需另装。
+Muse 是面向 Apple Silicon Mac 的本地音乐播放器，支持 macOS 27 及以上版本。可扫描 FLAC、MP3、WAV、AIFF/AIF、M4A（AAC 或 ALAC）、DSF、DFF 和 SACD ISO，按专辑、艺术家、文件夹或自建歌单播放，不修改源文件。更新后重新扫描现有音乐文件夹即可加入新增格式。解码工具随应用提供，无需另装。
+
+侧栏的「全部歌曲」「最近添加」「最常播放」覆盖当前可用的本地曲库，均可搜索和播放。最近添加按首次入库批次倒序，重扫或编辑标签不改变入库时间；升级前没有日期记录的曲目排在最后。最常播放按本机播放至曲尾的次数排序，支持无缝切曲和单曲循环；手动切歌、暂停和单纯加入队列不计次。统计保存在本机，不修改音乐标签。
+
+在本地曲目表中右键单首或多首歌曲，可加入收藏或已有歌单。在侧栏「歌单 → 管理歌单」可新建、重命名、删除歌单，或将当前曲目和待播队列另存为歌单。歌单可调整顺序并保留重复曲目；收藏不会重复。移除歌单或其中的曲目不删除音频文件。曲库暂时离线时保留歌单条目。
+
+歌单支持导入 UTF-8 的 M3U / M3U8、导出 M3U8。先把音乐所在文件夹加入本地曲库，再导入歌单；相对路径以歌单所在目录为准。找不到曲目或遇到指向其他主机的文件 URL 时提示行号，不会把它替换成本机的同名文件。导出到音乐目录或其上层时使用相对路径，其他曲目使用绝对路径；跨机器迁移时建议将歌单与音乐一起移动。SACD ISO 使用额外注释保存区域和曲号，第三方播放器可能只识别 ISO 文件。歌单不保存音频，也不包含远端曲库曲目或网络电台 URL。
 
 播放器支持 macOS 媒体键。除常规 PCM 播放外，Muse 还支持 DSD 转 PCM，以及在兼容 USB DAC 上进行 DoP 和 FLAC 原样输出。
+
+连续播放本地 PCM / FLAC 专辑时，同采样率、声道格式兼容的曲目可在同一输出时间线上衔接，不靠淡入淡出掩盖接缝。软件离线渲染测试逐帧比对了从曲中跳转后 WAV → FLAC → WAV 的两处边界。此结论不等同于所有 DAC 的实机验证；严格整数 FLAC 原样输出、DSD/DoP、网络播放，以及需要切换采样率、声道格式或设备时，不承诺无缝。
+
+跳转或移除已预排的下一轨时，Muse 会先重新排好当前曲目的剩余采样帧及兼容的后续曲目，再恢复播放。编辑已预排的音频可能短暂停顿。
 
 本地与 Muse-to-Muse 的软件音量采用 −60 至 0 dB 的分贝刻度，加长的滑杆隐藏密集刻度但仍保持每步 1 dB；点击音量数值可按 0.1 dB 精调。0 dB 表示不衰减，静音显示 −∞ dB，这不是麦克风测量的声压级。实际增益按 `10^(dB/20)` 换算，因此加减同样的 dB 步进彼此对称，不会在低音量处突然跳变。保留原有音量偏好和静音前的音量；DoP／原样输出仍使用硬件音量，不进行软件衰减。
 
 Muse 启动时会主动查询局域网中的 RAAT 端点，并持续监听 SOOD 设备消息；目前仅支持发现，不支持 RAAT 网络播放。
+
+**ReplayGain（输出设置 → PCM）** 默认关闭。「曲目」使用每首歌的增益；「专辑」优先使用专辑增益，以保留同一专辑中曲目间的响度差，没有时改用曲目增益。扫描读取已有的 `REPLAYGAIN_TRACK_GAIN` / `ALBUM_GAIN` 及对应 `PEAK` 标签（如 FLAC Vorbis 注释、ID3 自定义文本和 M4A 自由格式标签），不分析响度、不写入源文件。旧索引在下次在线扫描时更新。缺失或无效增益不调整；有效峰值会限制增益以避免已知的削波，没有峰值时正增益可能削波。软件 PCM 上的增益与用户音量相乘，静音仍为静音；连续切歌按各曲目的标签处理。DoP 和严格 FLAC 整数原样输出绕过增益，以免改变传输位流。
+
+Muse 对 Muse 的点播以及经协商的推送，在接收端解码为 PCM 时可使用对端提供的标签。旧目录、没有曲目标识的旧版推送和外部 UPnP/DLNA 渲染器不应用 Muse 的增益；网络 DoP 同样绕过。
+
+WAV 扫描同时读取 LIST/INFO 与内嵌 ID3 曲目信息。通过 UPnP 提供 WAV、AIFF 或 ALAC 时，目录报告已知源位深；AAC 等没有源位深的格式省略该字段。
+
+**ReplayGain (Output Settings → PCM)** defaults to Off. Track uses track gain; Album uses album gain or falls back to track gain. Muse caches existing gain and peak tags on scan (including FLAC comments, ID3 custom text and M4A freeform tags); it does not measure loudness or edit files. Rescan online folders to refresh older indexes. Missing or invalid gains leave levels unchanged. A matching peak limits gain; positive gain without a peak can clip. Software PCM applies each track’s gain together with user volume, including during gapless playback. DoP and strict bit-perfect FLAC bypass all software gain. For Muse-to-Muse playback, the receiving Mac can apply tags supplied with an identified track, including negotiated pushes. Untagged legacy catalogs, unidentified pushes and external UPnP/DLNA renderers are not normalized by Muse.
 
 两台 Mac 上的 Muse 可通过 Bonjour 配对。远端资料库按设备名称或自定义名称显示专辑墙和艺术家，元数据与封面缩略图缓存在本机，音频只在点播时传输。网络 DSD 默认仅通过接收端已确认能力的 USB DAC 独占 DoP 播放，支持立体声 DSF、未压缩 DFF 和 SACD ISO 立体声曲目。接收端也可开启「优先 DoP，允许转 PCM」：当 DoP 无法启动且双方均支持转换时，源 Mac 解码为 88.2 kHz 双声道 PCM，送到接收端所选输出。启用网络自适应后，此授权也允许正在播放的 DSD 因持续带宽不足或网络欠载转为 PCM/AAC；设备断开、失去授权或硬件格式异常仍会停止，不自动切到其他输出。
 
@@ -42,6 +60,10 @@ DSD 转 PCM 跳转先在输入端定位，再解码约 1–2 秒的预滚音频�
 点播原生 DSD 时，已配对的双方也通过独立加密 TCP 顺序传输原始位流与曲尾标记，按剩余容量和帧数成批请求。接收端仍需已确认支持 DoP 的 USB DAC；例如 DSD128 显示 `LAN · TCP · DSD128 → DoP`。旧协议直接推送或接收端设置 `lanDSDUseMultipeer=true` 时使用配对控制通道传输。`lanFLACUseMultipeer` 和 `lanDSDUseMultipeer` 保留旧偏好名称，但现在均指新的 TCP 控制通道。双方声明可选 `pcmTCP` 能力时，AAC 和 PCM 也使用独立加密音频连接，切换或停止立即取消旧连接，未发送完的音频不会排在新流控制消息前；不支持该能力或关闭独立传输时仍使用控制通道。连接断开本身不会触发转 PCM。
 服务器在送流期间阻止系统因空闲而休眠，显示器仍可熄灭。读完文件或停止后保留「接收缓冲上限 + 10 秒」的交接时间（自适应对端最多 25 秒，旧对端 15 秒）：下一轨复用同一防睡请求；无后续播放则自动释放，断开连接时立即释放。只广播曲库时不申请防睡。
 播放端也统一阻止空闲系统休眠，覆盖本地 PCM/FLAC/DSD、远端接收播放及旧协议直接推送；正常点播从准备播放起持有保护，缓冲等待期间仍保留。暂停、停止、队列结束、播放失败或退出时释放，恢复播放时重新申请。此保护允许显示器熄灭，不拦截手动睡眠、合盖导致的睡眠或低电量强制睡眠；若本机同时作为服务器送流，服务器独立的防休眠保护仍按上述规则保留。
+
+加入曲库的本地文件夹会递归监控：在任意子目录添加、移走、改名或修改音乐文件后，Muse 会合并短时间内的变更并重新扫描。扫描途中收到变更，不打断当前扫描，完成后再补扫一次；也可以随时手动重新扫描。选择家目录等大范围文件夹时，Muse 会跳过自己的曲库数据和媒体缓存。
+
+NAS 可能漏发文件通知。Muse 约每 30 秒在后台独立检查各个目录；离线或暂时读失败的曲目先隐藏并保留缓存，在原路径重新挂载后自动补扫。通过符号链接加入的文件夹保留原来的侧栏路径；链接改指其他目录后也会补扫。对在线网络卷、类型不明的卷或无法建立监控的目录，约每 5 分钟额外核对一次。移除文件夹或退出 Muse 会停止相应监控。
 
 资料库扫描结束时的排序、缓存保存，以及专辑、艺术家和文件夹索引构建都在后台进行；新的扫描结果会取消过时的界面索引任务。
 专辑搜索使用预建搜索字段，在后台筛选并取消过时查询；文件夹筛选和歌曲表排序也在后台执行，结果按输入缓存，改变选中歌曲不会重新排序。查询期间显示等待状态或暂时禁用旧结果，避免操作过时的列表。局域网曲库消息的编码、解码和加解密使用后台顺序队列，保持控制消息顺序；断开连接后丢弃旧会话的待处理结果。
