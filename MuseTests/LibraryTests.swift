@@ -48,7 +48,7 @@ final class LibraryTests: XCTestCase {
         preferences.set(["test-peer": "M4Pro"], forKey: "lanTrustedDevices")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let root = MuseWindow()
+        let root = MuseWindow(settingsPanel: .constant(nil))
             .environmentObject(MuseModel(preferences: preferences, directory: directory, activate: false, deviceProvider: { [] }))
             .environmentObject(LANAudio(preferences: preferences))
             .environmentObject(UPnPModel())

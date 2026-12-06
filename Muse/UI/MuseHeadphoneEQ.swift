@@ -2,14 +2,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MuseEQCommands: Commands {
-    static let windowID = "headphone-eq"
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: MuseModel
-    let editorOpen: Bool
+    let settingsPanel: MuseSettingsPanel?
+    let edit: () -> Void
 
     var body: some Commands {
         CommandMenu("EQ") {
-            Button(L10n.text("eq.edit")) { openWindow(id: Self.windowID) }
+            Button(L10n.text("eq.edit")) { openWindow(id: "library"); edit() }
+                .disabled(settingsPanel != nil)
             Divider()
             Picker(L10n.text("eq.presets"), selection: Binding(get: { model.eqPresets.active(on: model.eqOutputUID)?.id }, set: { id in
                 guard let uid = model.eqOutputUID else { return }
@@ -18,7 +19,7 @@ struct MuseEQCommands: Commands {
             })) {
                 Text(L10n.text("replayGain.off")).tag(nil as UUID?)
                 ForEach(model.eqPresets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
-            }.pickerStyle(.inline).disabled(model.eqOutputUID == nil || editorOpen)
+            }.pickerStyle(.inline).disabled(model.eqOutputUID == nil || settingsPanel == .eq)
         }
     }
 }
@@ -43,76 +44,9 @@ struct MuseEQEditor: View {
     private var sameOutput: Bool { originalOutput == model.eqOutputUID }
 
     var body: some View {
-        ScrollView { controls }
-            .frame(width: 620)
-            .frame(minHeight: 320, idealHeight: 590, maxHeight: .infinity)
-    }
-
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 0) {
             HStack {
-                Text(L10n.text("eq.title")).font(.title2.bold())
-                Spacer()
-                Menu(L10n.text("eq.presets")) {
-                    Button(L10n.text("eq.new")) { replace(HeadphonePreset(name: "", eq: .flat)) }
-                    ForEach(model.eqPresets.presets) { p in Button(p.name) { replace(p) } }
-                    Divider()
-                    Button(L10n.text("eq.import")) { importText() }
-                    Button(L10n.text("eq.lookup")) { catalog = true }
-                    if model.eqPresets.presets.contains(where: { $0.id == draft.id }) {
-                        Button(L10n.text("common.remove"), role: .destructive) { deleting = true }
-                    }
-                }.fixedSize()
-            }
-            LabeledContent(L10n.text("eq.name")) {
-                TextField(L10n.text("eq.name"), text: $draft.name).labelsHidden()
-            }
-            if let source = draft.source {
-                Text([source, draft.target].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            EQResponseView(eq: draft.eq)
-            HStack {
-                Text(L10n.text("eq.preamp"))
-                Slider(value: $draft.eq.preamp, in: -30...30, step: 0.1)
-                EQNumber(value: $draft.eq.preamp, width: 58)
-                    .id(fieldsRevision).accessibilityLabel(L10n.text("eq.preamp"))
-                Text("dB")
-            }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
-                GridRow {
-                    Text(L10n.text("eq.on")); Text(L10n.text("eq.filter")); Text("Hz")
-                    Text("dB"); Text("Q"); Text("")
-                }.font(.caption).foregroundStyle(.secondary)
-                ForEach(draft.eq.bands.indices, id: \.self) { index in
-                    GridRow {
-                        Toggle("", isOn: $draft.eq.bands[index].enabled).labelsHidden()
-                        Picker("", selection: $draft.eq.bands[index].kind) {
-                            ForEach(EQBandKind.allCases, id: \.self) { kind in Text(L10n.text("eq." + kind.rawValue)).tag(kind) }
-                        }.labelsHidden().frame(width: 130)
-                        EQNumber(value: $draft.eq.bands[index].frequency, width: 76).accessibilityLabel("Hz")
-                        EQNumber(value: $draft.eq.bands[index].gain, width: 64).accessibilityLabel("dB")
-                        EQNumber(value: $draft.eq.bands[index].q, width: 64).accessibilityLabel("Q")
-                        Button { draft.eq.bands.remove(at: index); fieldsRevision += 1 } label: { Image(systemName: "minus.circle") }
-                            .disabled(draft.eq.bands.count <= 1).accessibilityLabel(L10n.text("common.remove"))
-                    }
-                }
-            }.id(fieldsRevision)
-            Button(L10n.text("eq.addBand")) { draft.eq.bands.append(EQBand(kind: .peak, frequency: 1000, gain: 0, q: 1)) }
-                .disabled(draft.eq.bands.count >= 10)
-            if !sameOutput { Text(L10n.text("eq.outputChanged")).font(.caption).foregroundStyle(.secondary) }
-            if let message = error ?? model.eqLoadError { Text(message).foregroundStyle(.red).textSelection(.enabled) }
-            if model.hardwareVolume && model.headphoneEQ != nil {
-                Label(L10n.text("eq.bitPerfect"), systemImage: "waveform.slash").font(.caption)
-            }
-            Divider()
-            HStack {
-                Toggle(L10n.text("eq.preview"), isOn: Binding(get: { sameOutput && preview }, set: { enabled in
-                    preview = enabled
-                    if enabled { audition() } else { model.applyHeadphoneEQ(nil) }
-                })).toggleStyle(.switch)
-                    .disabled(!sameOutput || model.eqOutputUID == nil || model.hardwareVolume
-                              || (!preview && !draftIsValid))
+                Label(L10n.text("eq.title"), systemImage: "slider.vertical.3").font(.title2.bold())
                 Spacer()
                 Button(L10n.text("common.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("eq.save")) {
@@ -121,10 +55,20 @@ struct MuseEQEditor: View {
                         dismiss()
                     } catch { self.error = error.localizedDescription }
                 }.disabled(!draftIsValid)
+            }.padding(20)
+            if let message = error ?? model.eqLoadError {
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 10)
             }
-            if sameOutput, originalOutput != nil { Text(L10n.text("eq.previewHelp")).font(.caption).foregroundStyle(.secondary) }
-            Text(L10n.text("eq.bypass")).font(.caption).foregroundStyle(.secondary)
-        }.padding(20).frame(width: 605)
+            Divider()
+            Form {
+                Section(L10n.text("eq.presets")) { presetControls }
+                Section(L10n.text("eq.filter")) { filterControls }
+                Section(L10n.text("eq.preview")) { previewControls }
+            }.formStyle(.grouped)
+        }
+        .frame(width: 620, height: 600)
         .disabled(importing != nil)
         .onPreferenceChange(InvalidEQNumber.self) { invalidNumber = $0 }
         .overlay { if importing != nil { ProgressView() } }
@@ -142,6 +86,73 @@ struct MuseEQEditor: View {
                 catch { self.error = error.localizedDescription }
             }
         }
+    }
+
+    @ViewBuilder private var presetControls: some View {
+        Menu(L10n.text("eq.presets")) {
+            Button(L10n.text("eq.new")) { replace(HeadphonePreset(name: "", eq: .flat)) }
+            ForEach(model.eqPresets.presets) { p in Button(p.name) { replace(p) } }
+            Divider()
+            Button(L10n.text("eq.import")) { importText() }
+            Button(L10n.text("eq.lookup")) { catalog = true }
+            if model.eqPresets.presets.contains(where: { $0.id == draft.id }) {
+                Button(L10n.text("common.remove"), role: .destructive) { deleting = true }
+            }
+        }.fixedSize()
+        LabeledContent(L10n.text("eq.name")) {
+            TextField(L10n.text("eq.name"), text: $draft.name).labelsHidden()
+        }
+        if let source = draft.source {
+            Text([source, draft.target].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder private var filterControls: some View {
+        EQResponseView(eq: draft.eq)
+        HStack {
+            Text(L10n.text("eq.preamp"))
+            Slider(value: $draft.eq.preamp, in: -30...30, step: 0.1)
+            EQNumber(value: $draft.eq.preamp, width: 58)
+                .id(fieldsRevision).accessibilityLabel(L10n.text("eq.preamp"))
+            Text("dB")
+        }
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+            GridRow {
+                Text(L10n.text("eq.on")); Text(L10n.text("eq.filter")); Text("Hz")
+                Text("dB"); Text("Q"); Text("")
+            }.font(.caption).foregroundStyle(.secondary)
+            ForEach(draft.eq.bands.indices, id: \.self) { index in
+                GridRow {
+                    Toggle("", isOn: $draft.eq.bands[index].enabled).labelsHidden()
+                    Picker("", selection: $draft.eq.bands[index].kind) {
+                        ForEach(EQBandKind.allCases, id: \.self) { kind in Text(L10n.text("eq." + kind.rawValue)).tag(kind) }
+                    }.labelsHidden().frame(width: 130)
+                    EQNumber(value: $draft.eq.bands[index].frequency, width: 76).accessibilityLabel("Hz")
+                    EQNumber(value: $draft.eq.bands[index].gain, width: 64).accessibilityLabel("dB")
+                    EQNumber(value: $draft.eq.bands[index].q, width: 64).accessibilityLabel("Q")
+                    Button { draft.eq.bands.remove(at: index); fieldsRevision += 1 } label: { Image(systemName: "minus.circle") }
+                        .disabled(draft.eq.bands.count <= 1).accessibilityLabel(L10n.text("common.remove"))
+                }
+            }
+        }.id(fieldsRevision)
+        Button(L10n.text("eq.addBand")) { draft.eq.bands.append(EQBand(kind: .peak, frequency: 1000, gain: 0, q: 1)) }
+            .disabled(draft.eq.bands.count >= 10)
+    }
+
+    @ViewBuilder private var previewControls: some View {
+        if !sameOutput { Text(L10n.text("eq.outputChanged")).font(.caption).foregroundStyle(.secondary) }
+        if model.hardwareVolume && model.headphoneEQ != nil {
+            Label(L10n.text("eq.bitPerfect"), systemImage: "waveform.slash").font(.caption)
+        }
+        Toggle(L10n.text("eq.preview"), isOn: Binding(get: { sameOutput && preview }, set: { enabled in
+            preview = enabled
+            if enabled { audition() } else { model.applyHeadphoneEQ(nil) }
+        })).toggleStyle(.switch)
+            .disabled(!sameOutput || model.eqOutputUID == nil || model.hardwareVolume
+                      || (!preview && !draftIsValid))
+        if sameOutput, originalOutput != nil { Text(L10n.text("eq.previewHelp")).font(.caption).foregroundStyle(.secondary) }
+        Text(L10n.text("eq.bypass")).font(.caption).foregroundStyle(.secondary)
     }
 
     private var draftIsValid: Bool { !invalidNumber && (try? draft.eq.validated()) != nil }
