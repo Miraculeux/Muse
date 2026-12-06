@@ -646,6 +646,10 @@ final class MuseModel: ObservableObject {
         if resume { stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
         return Scrub(token: generation, resume: resume, nativeID: nil)
     }
+    func cancelScrub(_ scrub: Scrub) {
+        if scrub.resume { finishScrub(scrub, at: position) }
+    }
+
     func finishScrub(_ scrub: Scrub, at seconds: Double) {
         guard generation == scrub.token, let current, seconds.isFinite else { return }
         if let id = scrub.nativeID {

@@ -2,9 +2,84 @@ import XCTest
 import AVFoundation
 import ImageIO
 import SwiftUI
+import Vision
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testDisplayedLyricAdvancesWhenRestoredLocalTrackResumes() async throws {
+        let key = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: key))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(key)
+        let music = dir.appendingPathComponent("Music"), cache = dir.appendingPathComponent("Cache")
+        try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
+        defer { prefs.removePersistentDomain(forName: key); try? FileManager.default.removeItem(at: dir) }
+        do {
+            let url = music.appendingPathComponent("Resume.wav")
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+            buffer.frameLength = 44100
+            for _ in 0..<16 { try file.write(from: buffer) }
+        }
+        try "[00:00]Opening\n[00:02]Restored line\n[00:03]Following line\n[00:06]After seek"
+            .write(to: music.appendingPathComponent("Resume.lrc"), atomically: true, encoding: .utf8)
+        prefs.set([music.path], forKey: "roots")
+        prefs.set(0, forKey: "volume"); prefs.set(false, forKey: "preferExclusivePCM")
+        let previous = MuseModel(preferences: prefs, directory: cache, activate: false)
+        previous.rescan()
+        func wait(_ description: String, _ condition: () throws -> Bool) async throws {
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            repeat {
+                if try condition() { return }
+                try await Task.sleep(for: .milliseconds(40))
+            } while ContinuousClock.now < limit
+            throw MuseError.message("Timed out: \(description)")
+        }
+        try await wait("Track scanned") { !previous.tracks.isEmpty }
+        let track = try XCTUnwrap(previous.tracks.first)
+        previous.play([track], from: track)
+        previous.finishScrub(previous.beginScrub(), at: 2)
+        previous.shutdown()
+        let model = MuseModel(preferences: prefs, directory: cache)
+        defer { model.shutdown() }
+        guard model.effectiveDevice != nil else { throw XCTSkip("No audio output") }
+        let player = MusePlayer(queueOpen: .constant(false), showOutput: {}, openAlbum: { _ in },
+                                canOpenAlbum: false, remoteLyrics: nil).environmentObject(model)
+        let hosting = NSHostingController(rootView: player)
+        let window = NSWindow(contentViewController: hosting)
+        window.setContentSize(NSSize(width: 1180, height: 150))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func displayedText() throws -> [String] {
+            let view = hosting.view
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let image = try XCTUnwrap(bitmap.cgImage)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        }
+        try await wait("Queue restored") { model.current != nil }
+        try await wait("Restored lyric rendered") { try displayedText().contains("Restored line") }
+        XCTAssertFalse(model.playing)
+        model.toggle()
+        try await wait("Playback advances past the next timestamp") { model.position >= 3 }
+        try await wait("Following lyric rendered") { try displayedText().contains("Following line") }
+        model.toggle()
+        model.seek(6)
+        try await wait("Seek lyric rendered") { try displayedText().contains("After seek") }
+        model.cancelScrub(model.beginScrub())
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.position, 6)
+        model.toggle()
+        try await wait("Playback resumed after seek") { model.position > 6.2 }
+        let pending = model.beginScrub(), stoppedAt = model.position
+        model.cancelScrub(pending)
+        try await wait("Cancelled drag resumes the playback clock") { model.position > stoppedAt + 0.2 }
+    }
+
     func testSidecarLyricsFollowPlaybackAndBackwardSeek() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

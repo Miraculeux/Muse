@@ -7,22 +7,15 @@ struct MusePlayer: View {
     let openAlbum: (Song) -> Void
     let canOpenAlbum: Bool
     let remoteLyrics: TimedLyrics?
-    @State private var draft: Double?
     @State private var loadedLyrics: (url: URL, lyrics: TimedLyrics)?
     private var lyricURL: URL? {
         guard let song = model.current, song.url.isFileURL, song.sacd == nil else { return nil }
         return song.url
     }
     var body: some View {
-        VStack(spacing: 6) {
-            if let lyrics = remoteLyrics ?? loadedLyrics.flatMap({ $0.url == lyricURL ? $0.lyrics : nil }) {
-                MuseLyricLine(lyrics: lyrics, clock: model.playbackClock, draft: draft)
-            }
-            controls
-            MuseTimeline(model: model, clock: model.playbackClock, draft: $draft)
-                .id(model.current?.id).frame(minWidth: 105)
-        }
-        .onChange(of: model.current?.id) { _, _ in draft = nil }
+        MusePlaybackProgress(model: model, clock: model.playbackClock,
+                             lyrics: remoteLyrics ?? loadedLyrics.flatMap { $0.url == lyricURL ? $0.lyrics : nil },
+                             controls: controls)
         .task(id: lyricURL) {
             loadedLyrics = nil
             guard let url = lyricURL else { return }
@@ -125,30 +118,40 @@ struct MusePlayer: View {
     }
 }
 
-private struct MuseLyricLine: View {
-    let lyrics: TimedLyrics
+private struct MusePlaybackProgress<Controls: View>: View {
+    let model: MuseModel
     @ObservedObject var clock: MusePlaybackClock
-    let draft: Double?
+    let lyrics: TimedLyrics?
+    let controls: Controls
+    @GestureState private var draft: Double?
 
     var body: some View {
-        let line = lyrics.line(at: draft ?? clock.seconds)
-        Text(verbatim: line ?? " ").font(.body).lineLimit(1)
-            .frame(maxWidth: .infinity).accessibilityHidden(line == nil)
+        let position = draft ?? clock.seconds
+        VStack(spacing: 6) {
+            if let lyrics {
+                let line = lyrics.line(at: position)
+                Text(verbatim: line ?? " ").font(.body).lineLimit(1)
+                    .id(line).frame(maxWidth: .infinity).accessibilityHidden(line == nil)
+            }
+            controls
+            MuseTimeline(model: model, duration: clock.duration, seconds: position, draft: $draft)
+                .id(model.current?.id).frame(minWidth: 105)
+        }
     }
 }
 
 private struct MuseTimeline: View {
     let model: MuseModel
-    @ObservedObject var clock: MusePlaybackClock
-    @Binding var draft: Double?
+    let duration: Double
+    let seconds: Double
+    let draft: GestureState<Double?>
     @FocusState private var timelineFocused: Bool
     @State private var scrub: MuseModel.Scrub?
 
     var body: some View {
-        let duration = model.current == nil ? 0 : clock.duration
-        let canSeek = duration.isFinite && duration > 0
+        let canSeek = model.current != nil && duration.isFinite && duration > 0
         let end = canSeek ? duration : 1
-        let position = min(end, max(0, draft ?? clock.seconds))
+        let position = min(end, max(0, seconds))
         VStack(spacing: 2) {
             GeometryReader { geometry in
                 let inset: CGFloat = 6
@@ -170,14 +173,18 @@ private struct MuseTimeline: View {
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { event in
+                    .updating(draft) { event, value, _ in value = time(event.location.x) }
+                    .onChanged { _ in
                         if scrub == nil { scrub = model.beginScrub() }
-                        draft = time(event.location.x)
                     }
                     .onEnded { event in
                         if let scrub { model.finishScrub(scrub, at: time(event.location.x)) }
-                        scrub = nil; draft = nil
+                        scrub = nil
                     })
+                .onChange(of: draft.wrappedValue != nil) { _, dragging in
+                    if !dragging { cancelPendingScrub() }
+                }
+                .onDisappear { cancelPendingScrub() }
             }
             .frame(height: 20)
             .focusable()
@@ -199,6 +206,12 @@ private struct MuseTimeline: View {
                 Text(canSeek ? museTime(ceil(duration)) : "—")
             }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }
+    }
+
+    private func cancelPendingScrub() {
+        guard let pending = scrub else { return }
+        scrub = nil
+        model.cancelScrub(pending)
     }
 }
 
