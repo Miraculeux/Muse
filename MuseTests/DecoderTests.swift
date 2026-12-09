@@ -147,11 +147,7 @@ final class DecoderTests: XCTestCase {
         XCTAssertTrue(stream.node.isPlaying, "Do not wait for five seconds of decoded samples or EOF")
     }
 
-    func testPredecodedDSDHeadJoinsLiveTailWithoutDroppingOrRepeatingSamples() async throws {
-        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
-        let rate = 48000, blocks = 460 // Just over five seconds of stereo DSD64.
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dsf")
-        defer { try? FileManager.default.removeItem(at: url) }
+    static func writeDSD64(to url: URL, blocks: Int) throws {
         var dsf = Data()
         func le<T: FixedWidthInteger>(_ n: T) { withUnsafeBytes(of: n.littleEndian) { dsf.append(contentsOf: $0) } }
         dsf.append(Data("DSD ".utf8)); le(UInt64(28)); le(UInt64(92 + blocks * 8192)); le(UInt64(0))
@@ -160,6 +156,14 @@ final class DecoderTests: XCTestCase {
         dsf.append(Data("data".utf8)); le(UInt64(12 + blocks * 8192))
         for i in 0..<blocks { dsf.append(Data(repeating: UInt8(truncatingIfNeeded: i), count: 8192)) }
         try dsf.write(to: url)
+    }
+
+    func testPredecodedDSDHeadJoinsLiveTailWithoutDroppingOrRepeatingSamples() async throws {
+        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
+        let rate = 48000
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dsf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Self.writeDSD64(to: url, blocks: 460) // Just over five seconds of stereo DSD64.
         func output(skip: Int) throws -> Data {
             let p = Process(), pipe = Pipe()
             p.executableURL = decoder; p.arguments = PCMHead.arguments(url, rate: rate, skipFrames: skip)

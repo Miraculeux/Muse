@@ -2,28 +2,31 @@ import AppKit
 import IOKit.hidsystem
 import MediaPlayer
 
-enum VolumeKey {
-    case up, down, mute
+struct VolumeKeyRouter {
+    private var captured = Set<Int32>()
 
-    @MainActor static func handle(_ data: Int, on model: MuseModel) -> Bool {
-        guard model.acceptsVolumeKeys else { return false }
-        let key: Self
-        switch Int32(truncatingIfNeeded: data >> 16) {
-        case NX_KEYTYPE_SOUND_UP: key = .up
-        case NX_KEYTYPE_SOUND_DOWN: key = .down
-        case NX_KEYTYPE_MUTE: key = .mute
-        default: return false
-        }
+    @MainActor mutating func handle(_ data: Int, on model: MuseModel) -> Bool {
+        let key = Int32(truncatingIfNeeded: data >> 16)
+        guard key == NX_KEYTYPE_SOUND_UP || key == NX_KEYTYPE_SOUND_DOWN || key == NX_KEYTYPE_MUTE else { return false }
+        let repeating = data & 1 != 0
         switch (data >> 8) & 0xff {
-        case 0x0b: return true // Consume the matching key-up without changing volume twice.
-        case 0x0a: break
+        case 0x0b: return captured.remove(key) != nil
+        case 0x0a:
+            if repeating {
+                guard captured.contains(key) else { return false }
+                guard model.acceptsVolumeKeys else { return true }
+            } else {
+                captured.remove(key)
+                guard model.acceptsVolumeKeys else { return false }
+                captured.insert(key)
+            }
         default: return false
         }
         let floor = MuseVolumeScale.range.lowerBound
         switch key {
-        case .up: model.setVolumeDecibels(model.volume == 0 ? floor : model.volumeDecibels + 1)
-        case .down: model.setVolumeDecibels(model.volumeDecibels <= floor ? -.infinity : model.volumeDecibels - 1)
-        case .mute: if data & 1 == 0 { model.toggleMute() }
+        case NX_KEYTYPE_SOUND_UP: model.setVolumeDecibels(model.volume == 0 ? floor : model.volumeDecibels + 1)
+        case NX_KEYTYPE_SOUND_DOWN: model.setVolumeDecibels(model.volumeDecibels <= floor ? -.infinity : model.volumeDecibels - 1)
+        default: if !repeating { model.toggleMute() }
         }
         return true
     }
@@ -50,6 +53,7 @@ enum MediaKeyAction {
 @MainActor
 final class MediaKeys {
     private weak var model: MuseModel?
+    private var volumeKeys = VolumeKeyRouter()
     private var volumeTap: CFMachPort?
     private var lastPermissionCheck = -Double.infinity
     private var reportedTapFailure = false
@@ -132,9 +136,9 @@ final class MediaKeys {
                 let keys = Unmanaged<MediaKeys>.fromOpaque(context!).takeUnretainedValue()
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     if let tap = keys.volumeTap { CGEvent.tapEnable(tap: tap, enable: true) }
-                } else if let model = keys.model, model.acceptsVolumeKeys,
+                } else if let model = keys.model,
                           let nsEvent = NSEvent(cgEvent: event), nsEvent.type == .systemDefined,
-                          nsEvent.subtype.rawValue == 8, VolumeKey.handle(nsEvent.data1, on: model) {
+                          nsEvent.subtype.rawValue == 8, keys.volumeKeys.handle(nsEvent.data1, on: model) {
                     return nil
                 }
                 return Unmanaged.passUnretained(event)

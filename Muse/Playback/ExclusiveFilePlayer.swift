@@ -12,11 +12,14 @@ private final class GainScheduler: @unchecked Sendable {
     }
     private let queue = DispatchQueue(label: "Muse.PCM.gain", qos: .userInitiated)
     private let node: AVAudioPlayerNode
+    private let completionType: AVAudioPlayerNodeCompletionCallbackType
     private var jobs: [Job] = []
     private var inFlight = 0, revision = 0
     private let errorLock = NSLock()
     private var failure: (file: AVAudioFile, error: Error)?
-    init(_ node: AVAudioPlayerNode) { self.node = node }
+    init(_ node: AVAudioPlayerNode, completionType: AVAudioPlayerNodeCompletionCallbackType) {
+        self.node = node; self.completionType = completionType
+    }
     func error(for file: AVAudioFile) -> Error? {
         errorLock.withLock { failure?.file === file ? failure?.error : nil }
     }
@@ -46,10 +49,10 @@ private final class GainScheduler: @unchecked Sendable {
             guard remaining > 0 else { throw MuseError.message(L10n.text("exclusive.seekFailed")) }
             if job.gain == 1 {
                 if job.frame == 0 {
-                    node.scheduleFile(job.file, at: nil, completionCallbackType: .dataPlayedBack, completionHandler: job.done)
+                    node.scheduleFile(job.file, at: nil, completionCallbackType: completionType, completionHandler: job.done)
                 } else if let n = AVAudioFrameCount(exactly: remaining) {
                     node.scheduleSegment(job.file, startingFrame: job.frame, frameCount: n, at: nil,
-                                         completionCallbackType: .dataPlayedBack, completionHandler: job.done)
+                                         completionCallbackType: completionType, completionHandler: job.done)
                 } else { throw MuseError.message(L10n.text("exclusive.seekFailed")) }
                 jobs.removeFirst()
                 continue
@@ -68,7 +71,7 @@ private final class GainScheduler: @unchecked Sendable {
             let last = Int64(buffer.frameLength) == remaining, token = revision
             if last { jobs.removeFirst() } else { jobs[0].frame += Int64(buffer.frameLength) }
             if !last { inFlight += 1 }
-            node.scheduleBuffer(buffer, completionCallbackType: last ? .dataPlayedBack : .dataConsumed) { [weak self] type in
+            node.scheduleBuffer(buffer, completionCallbackType: last ? completionType : .dataConsumed) { [weak self] type in
                 if last { job.done(type) }
                 else { self?.refill(token) }
             }
@@ -105,7 +108,7 @@ struct ExclusiveRenderStart {
     private let outputGain: PCMOutputGain
     func setEQ(_ value: HeadphoneEQ?) { outputGain.setEQ(value) }
     func setVolume(_ volume: Double) { outputGain.set(volume: volume, gain: 1) }
-    private lazy var scheduler = GainScheduler(node)
+    private lazy var scheduler = GainScheduler(node, completionType: engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack)
     // A corrupt lookahead must not interrupt the track still being rendered.
     var failure: Error? { scheduler.error(for: file) }
     private var gain: Float
@@ -148,18 +151,8 @@ struct ExclusiveRenderStart {
         if directSpeaker {
             // Hogging the built-in speaker can remove the system default. Drive the graph
             // from the selected HAL device instead of AVAudioEngine's default-device aggregate.
-            let description = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
-                                                        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
-            let output = try AUAudioUnit(componentDescription: description)
-            try output.setDeviceID(device.id)
-            guard let format = AVAudioFormat(standardFormatWithSampleRate: output.outputBusses[0].format.sampleRate, channels: 2) else {
-                throw MuseError.message(L10n.text("exclusive.openFailed"))
-            }
-            try output.inputBusses[0].setFormat(format)
-            try engine.enableManualRenderingMode(.realtime, format: format, maximumFrameCount: output.maximumFramesToRender)
+            let output = try makeSpeakerPCMOutput(device: device, engine: engine)
             try self.init(url: url, engine: engine, start: start, volume: volume, gain: gain, ended: ended)
-            output.outputProvider = Self.speakerProvider(engine.manualRenderingBlock)
-            try output.allocateRenderResources()
             speakerOutput = output
             return
         }
@@ -182,17 +175,6 @@ struct ExclusiveRenderStart {
         setVolume(volume)
         try schedule(frame(at: start))
     }
-    private nonisolated static func speakerProvider(_ render: @escaping AVAudioEngineManualRenderingBlock) -> AURenderPullInputBlock {
-        { _, _, frames, _, buffers in
-            var error: OSStatus = noErr
-            switch render(frames, buffers, &error) {
-            case .success: return noErr
-            case .cannotDoInCurrentContext: return kAudioUnitErr_CannotDoInCurrentContext
-            default: return error == noErr ? kAudioUnitErr_FailedInitialization : error
-            }
-        }
-    }
-
     func play() throws {
         do { try engine.start(); try node.playAudio(); try speakerOutput?.startHardware(); renderStart = ExclusiveRenderStart() }
         catch { node.stop(); engine.stop(); throw error }

@@ -5,6 +5,29 @@ import AVFoundation
 import Accelerate
 import MediaToolbox
 
+func makeSpeakerPCMOutput(device: MuseDevice, engine: AVAudioEngine) throws -> AUAudioUnit {
+    let description = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+                                                componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+    let output = try AUAudioUnit(componentDescription: description)
+    try output.setDeviceID(device.id)
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: output.outputBusses[0].format.sampleRate, channels: 2) else {
+        throw MuseError.message(L10n.text("exclusive.openFailed"))
+    }
+    try output.inputBusses[0].setFormat(format)
+    try engine.enableManualRenderingMode(.realtime, format: format, maximumFrameCount: output.maximumFramesToRender)
+    let render = engine.manualRenderingBlock
+    output.outputProvider = { _, _, frames, _, buffers in
+        var error: OSStatus = noErr
+        switch render(frames, buffers, &error) {
+        case .success: return noErr
+        case .cannotDoInCurrentContext: return kAudioUnitErr_CannotDoInCurrentContext
+        default: return error == noErr ? kAudioUnitErr_FailedInitialization : error
+        }
+    }
+    try output.allocateRenderResources()
+    return output
+}
+
 /// Mixer volume is specified only for 0...1. A flat EQ provides the positive
 /// dB stage; attenuation stays on the mixer, including exact digital mute.
 final class PCMOutputGain {
@@ -256,6 +279,7 @@ struct PCMHead {
 @MainActor
 final class PCMStream {
     let engine = AVAudioEngine()
+    private let speakerOutput: AUAudioUnit?
     let node = AVAudioPlayerNode()
     let outputGain: PCMOutputGain
     private let process = Process()
@@ -267,7 +291,8 @@ final class PCMStream {
     private let startTime: Double
     private(set) var sampleRate: Double = 0
     var position: Double {
-        guard let time = node.lastRenderTime, let pt = node.playerTime(forNodeTime: time),
+        guard let time = node.lastRenderTime, time.isSampleTimeValid || time.isHostTimeValid,
+              let pt = node.playerTime(forNodeTime: time),
               pt.sampleRate > 0 else { return startTime }
         return startTime + max(0, Double(pt.sampleTime) / pt.sampleRate)
     }
@@ -277,19 +302,25 @@ final class PCMStream {
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
     init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1, eq: HeadphoneEQ? = nil, head: PCMHead? = nil,
-         decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
+         directSpeaker: Bool = false, decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
         guard let executable = decoderURL ?? Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
-        var target = AudioDeviceID(device.id)
-        let output = engine.outputNode
-        try output.withAudioUnit { unit in
-            guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
-            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                                              &target, UInt32(MemoryLayout.size(ofValue: target)))
-            guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+        if directSpeaker {
+            speakerOutput = try makeSpeakerPCMOutput(device: device, engine: engine)
+            sampleRate = engine.manualRenderingFormat.sampleRate
+        } else {
+            speakerOutput = nil
+            var target = AudioDeviceID(device.id)
+            let output = engine.outputNode
+            try output.withAudioUnit { unit in
+                guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
+                let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                                  &target, UInt32(MemoryLayout.size(ofValue: target)))
+                guard status == noErr else { throw MuseError.message(L10n.text("pcm.deviceFailed", "\(status)")) }
+            }
+            sampleRate = output.outputFormat(forBus: 0).sampleRate
         }
-        sampleRate = output.outputFormat(forBus: 0).sampleRate
         guard (8_000...768_000).contains(sampleRate),
               let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)
         else { throw MuseError.message(L10n.text("pcm.noRate")) }
@@ -315,8 +346,10 @@ final class PCMStream {
         }
         do {
             try engine.start()
+            try speakerOutput?.startHardware()
             try process.run()
         } catch {
+            speakerOutput?.stopHardware()
             engine.stop()
             try? errors.fileHandleForWriting.close()
             throw error
@@ -382,7 +415,7 @@ final class PCMStream {
     private func schedule(_ buffer: AVAudioPCMBuffer, permit: AsyncStream<Void>.Continuation) throws {
         guard active else { return }
         pending += 1
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        node.scheduleBuffer(buffer, completionCallbackType: speakerOutput == nil ? .dataPlayedBack : .dataRendered) { [weak self] _ in
             permit.yield(())
             Task { @MainActor in
                 guard let self, self.active else { return }
@@ -402,6 +435,7 @@ final class PCMStream {
         active = false; onEnd = nil
         reader?.cancel()
         if process.isRunning { process.terminate() }
+        speakerOutput?.stopHardware()
         node.stop(); engine.stop()
     }
 }

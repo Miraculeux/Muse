@@ -148,7 +148,8 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         defer { model.shutdown() }
         guard model.effectiveDevice != nil else { throw XCTSkip("No PCM output available") }
         let volumeUp = 0x0a00, volumeUpReleased = 0x0b00, mute = 0x070a00
-        XCTAssertFalse(VolumeKey.handle(volumeUp, on: model))
+        var keys = VolumeKeyRouter()
+        XCTAssertFalse(keys.handle(volumeUp, on: model))
         model.play(songs, at: 0)
         func wait(_ condition: () -> Bool) async throws {
             let limit = ContinuousClock.now.advanced(by: .seconds(4))
@@ -156,14 +157,16 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             XCTAssertTrue(condition())
         }
         try await wait { model.position > 0.03 }
-        XCTAssertTrue(VolumeKey.handle(volumeUp, on: model))
-        XCTAssertTrue(VolumeKey.handle(volumeUpReleased, on: model))
+        XCTAssertFalse(keys.handle(volumeUp | 1, on: model))
+        XCTAssertFalse(keys.handle(volumeUpReleased, on: model))
+        XCTAssertTrue(keys.handle(volumeUp, on: model))
         XCTAssertEqual(model.volumeDecibels, -60, accuracy: 0.001)
-        XCTAssertTrue(VolumeKey.handle(volumeUp | 1, on: model))
+        XCTAssertTrue(keys.handle(volumeUp | 1, on: model))
+        XCTAssertTrue(keys.handle(volumeUpReleased, on: model))
         XCTAssertEqual(model.volumeDecibels, -59, accuracy: 0.001)
-        XCTAssertFalse(VolumeKey.handle(0x100a00, on: model)) // Play/pause belongs to MPRemoteCommandCenter.
-        XCTAssertTrue(VolumeKey.handle(mute, on: model))
-        XCTAssertTrue(VolumeKey.handle(mute | 1, on: model))
+        XCTAssertFalse(keys.handle(0x100a00, on: model)) // Play/pause belongs to MPRemoteCommandCenter.
+        XCTAssertTrue(keys.handle(mute, on: model))
+        XCTAssertTrue(keys.handle(mute | 1, on: model))
         XCTAssertEqual(model.volume, 0)
         model.replayGainMode = .album
         model.removeQueued(at: [0])
@@ -178,7 +181,9 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         model.toggle()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(model.playing)
-        XCTAssertFalse(VolumeKey.handle(volumeUp, on: model))
+        XCTAssertTrue(keys.handle(mute | 1, on: model))
+        XCTAssertTrue(keys.handle(0x070b00, on: model))
+        XCTAssertFalse(keys.handle(volumeUp, on: model))
         XCTAssertEqual(model.current, songs[0])
     }
 
@@ -306,6 +311,24 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             default: XCTFail("Resume did not request exclusive access: \(model.signalDetail)")
             }
         }
+        model.seek(7.5)
+        let transition = ContinuousClock.now.advanced(by: .seconds(3))
+        while model.current == song, ContinuousClock.now < transition { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.current, nextSong, model.signalDetail)
+        XCTAssertEqual(model.playCounts[song.id], 1)
+        XCTAssertEqual(owner(), getpid())
+        let dsf = dir.appendingPathComponent("converted.dsf")
+        try DecoderTests.writeDSD64(to: dsf, blocks: 160)
+        let dsd = Song(url: dsf, title: "Converted", artist: "", album: "", albumArtist: "", disc: 1,
+                       number: 1, duration: 1.86, rate: 2822400, channels: 2, cover: nil, sacd: nil)
+        model.play([dsd], at: 0)
+        try await expectPlayback(after: 0.1)
+        XCTAssertEqual(model.current, dsd)
+        XCTAssertEqual(owner(), getpid(), model.signalDetail)
+        let end = ContinuousClock.now.advanced(by: .seconds(4))
+        while model.playing, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(model.current, model.signalDetail)
+        XCTAssertEqual(owner(), -1)
     }
 
     func testDoesNotStealOrReleaseAnotherLease() throws {

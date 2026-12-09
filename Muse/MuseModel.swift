@@ -475,6 +475,7 @@ final class MuseModel: ObservableObject {
         }
     }
     private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) {
+        pcmDevice = device
         if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return }
         guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else { return }
         if pcmLease?.held == true { accessNote = .key("status.exclusive"); return }
@@ -818,7 +819,6 @@ final class MuseModel: ObservableObject {
                 }
                 if !song.isDSD {
                     self.configurePCMAccess(device, sharedReason: sharedReason)
-                    self.pcmDevice = device
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
                     if self.matchingThisRoute {
                         self.detailMessage = .key("rate.matching")
@@ -889,7 +889,8 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head) { [weak self] message in
+                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head,
+                                           directSpeaker: self.pcmLease != nil && HAL.builtInSpeaker(device.id)) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(.literal(message)) } else { self.trackFinished() }
                 }
