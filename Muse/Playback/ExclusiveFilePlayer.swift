@@ -100,6 +100,7 @@ struct ExclusiveRenderStart {
 /// Device-bound file playback; the caller owns any exclusive lease.
 @MainActor final class ExclusiveFilePlayer {
     let engine: AVAudioEngine
+    private var speakerOutput: AUAudioUnit?
     let node = AVAudioPlayerNode()
     private let outputGain: PCMOutputGain
     func setEQ(_ value: HeadphoneEQ?) { outputGain.setEQ(value) }
@@ -126,7 +127,8 @@ struct ExclusiveRenderStart {
     private var renderStart = ExclusiveRenderStart()
     func startTimedOut(at position: Double) -> Bool { renderStart.timedOut(position: position) }
     var currentFrame: AVAudioFramePosition {
-        guard let render = node.lastRenderTime, let time = node.playerTime(forNodeTime: render),
+        guard let render = node.lastRenderTime, render.isSampleTimeValid || render.isHostTimeValid,
+              let time = node.playerTime(forNodeTime: render),
               time.sampleRate > 0 else { return max(0, -timelineOrigin) }
         let frame = time.sampleRate == file.processingFormat.sampleRate ? time.sampleTime :
             AVAudioFramePosition((Double(time.sampleTime) * file.processingFormat.sampleRate / time.sampleRate).rounded())
@@ -140,8 +142,27 @@ struct ExclusiveRenderStart {
         let id = file.fileFormat.streamDescription.pointee.mFormatID
         return file.length > 0 && (id == kAudioFormatLinearPCM || id == kAudioFormatFLAC)
     }
-    convenience init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1, ended: @escaping @MainActor (URL?) -> Void) throws {
+    convenience init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1,
+                     directSpeaker: Bool = false, ended: @escaping @MainActor (URL?) -> Void) throws {
         let engine = AVAudioEngine()
+        if directSpeaker {
+            // Hogging the built-in speaker can remove the system default. Drive the graph
+            // from the selected HAL device instead of AVAudioEngine's default-device aggregate.
+            let description = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+                                                        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+            let output = try AUAudioUnit(componentDescription: description)
+            try output.setDeviceID(device.id)
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: output.outputBusses[0].format.sampleRate, channels: 2) else {
+                throw MuseError.message(L10n.text("exclusive.openFailed"))
+            }
+            try output.inputBusses[0].setFormat(format)
+            try engine.enableManualRenderingMode(.realtime, format: format, maximumFrameCount: output.maximumFramesToRender)
+            try self.init(url: url, engine: engine, start: start, volume: volume, gain: gain, ended: ended)
+            output.outputProvider = Self.speakerProvider(engine.manualRenderingBlock)
+            try output.allocateRenderResources()
+            speakerOutput = output
+            return
+        }
         var id = device.id
         try engine.outputNode.withAudioUnit { unit in
             guard let unit,
@@ -161,8 +182,19 @@ struct ExclusiveRenderStart {
         setVolume(volume)
         try schedule(frame(at: start))
     }
+    private nonisolated static func speakerProvider(_ render: @escaping AVAudioEngineManualRenderingBlock) -> AURenderPullInputBlock {
+        { _, _, frames, _, buffers in
+            var error: OSStatus = noErr
+            switch render(frames, buffers, &error) {
+            case .success: return noErr
+            case .cannotDoInCurrentContext: return kAudioUnitErr_CannotDoInCurrentContext
+            default: return error == noErr ? kAudioUnitErr_FailedInitialization : error
+            }
+        }
+    }
+
     func play() throws {
-        do { try engine.start(); try node.playAudio() }
+        do { try engine.start(); try node.playAudio(); try speakerOutput?.startHardware(); renderStart = ExclusiveRenderStart() }
         catch { node.stop(); engine.stop(); throw error }
     }
 
@@ -228,5 +260,10 @@ struct ExclusiveRenderStart {
         try scheduler.schedule(file, frame: frame, gain: gain, done: done)
         renderStart = ExclusiveRenderStart()
     }
-    func stop() { scheduleID = UUID(); scheduler.reset(); node.stop(); engine.stop() }
+    func stop() {
+        speakerOutput?.stopHardware()
+        speakerOutput?.deallocateRenderResources()
+        speakerOutput = nil
+        scheduleID = UUID(); scheduler.reset(); node.stop(); engine.stop()
+    }
 }

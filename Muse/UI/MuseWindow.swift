@@ -419,7 +419,12 @@ struct MuseWindow: View {
                             Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
                         }.padding(.horizontal, 20).padding(.top, 16)
                         MuseCoverWall(items: matches, active: detail == nil && !searching,
-                                      cover: \.cover, title: \.title, subtitle: \.artist) { album in
+                                      cover: \.cover, title: \.title, subtitle: \.artist, play: { album in
+                            let songs = album.songs(in: album.areas.first ?? "")
+                            guard let first = songs.first else { return }
+                            if let peer { lan.play(songs, starting: first, from: peer) }
+                            else { model.play(songs, from: first) }
+                        }) { album in
                             wallQuery = query; query = ""; chosenArea = nil; albumID = album.id
                         }
                     }

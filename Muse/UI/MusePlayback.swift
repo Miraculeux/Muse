@@ -74,6 +74,9 @@ struct MusePlayer: View {
                 transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"), model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
                     .font(.title)
                 transport(L10n.text("player.next"), "forward.end.fill", model.next)
+                transport(L10n.text("player.releaseOutput"), model.outputIsExclusive ? "lock.fill" : "lock.open", model.pauseAndReleaseOutput)
+                    .accessibilityValue(L10n.text(model.outputIsExclusive ? "status.exclusive" : "status.shared"))
+                    .disabled(!model.canReleaseOutput)
             }.disabled(model.current == nil && model.upcoming.isEmpty)
                 .padding(.horizontal, 6)
             Toggle(isOn: $queueOpen) {
@@ -350,6 +353,11 @@ struct MuseOutputSettings: View {
                                                           set: { model.setPreferExclusivePCM($0) }))
                     Text(L10n.text("output.exclusive.help"))
                         .font(.caption).foregroundStyle(.secondary)
+                    Toggle(L10n.text("volume.speaker.manage"), isOn: $model.manageSpeakerVolume)
+                        .disabled(!model.preferExclusivePCM)
+                    Text(L10n.text("volume.speaker.help")).font(.caption).foregroundStyle(.secondary)
+                    Button(L10n.text("volume.keys.authorize"), action: model.requestVolumeKeys)
+                    Text(L10n.text("volume.keys.help")).font(.caption).foregroundStyle(.secondary)
                     Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate },
                                                                set: { model.setMatchUSBRate($0) }))
                     Text(L10n.text("output.match.help"))

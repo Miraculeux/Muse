@@ -201,7 +201,15 @@
 "player.idle.help" = "Choose a track from your library";
 "player.previous" = "Previous";
 "player.pause" = "Pause";
+"volume.keys.authorize" = "Authorize keyboard volume controls…";
+"volume.speaker.manage" = "Use Muse volume for exclusive built-in speakers";
+"volume.speaker.help" = "On the next exclusive session, Muse unmutes the built-in speakers and sets their device level to 100%. Start with the Muse volume low. Releasing the output restores the previous device volume and mute state.";
+"volume.speaker.unavailable" = "Cannot read the built-in speaker volume or mute state";
+"volume.keys.help" = "Allow Muse in System Settings → Privacy & Security → Accessibility. While PCM is playing, volume and mute keys control Muse, even in shared mode or in the background. When paused or using passthrough, the keys control macOS.";
+"volume.keys.failed" = "Could not activate keyboard volume controls. Check Muse’s Accessibility permission and reopen Muse.";
+"player.releaseOutput" = "Pause and release audio output";
 "player.play" = "Play";
+"album.play" = "Play album: %1$@";
 "player.next" = "Next";
 "player.progress" = "Playback position";
 "player.volume" = "Volume";
@@ -249,7 +257,7 @@
 "output.unknown" = "Not reported";
 "output.carriers.help" = "These rates indicate supported PCM carriers, not confirmed DoP support.";
 "output.pcm" = "PCM Output";
-"output.exclusive" = "Prefer exclusive USB DAC access";
+"output.exclusive" = "Prefer exclusive access to built-in speakers or USB DAC";
 "output.exclusive.help" = "Applies to FLAC, MP3, and DSD-to-PCM playback. If exclusive access fails, Muse tries shared output. See Signal Path for the active mode.";
 "output.match" = "Match USB DAC sample rate to track";
 "output.match.help" = "Applies to FLAC and MP3. Switching rates may briefly affect other apps using this device.";

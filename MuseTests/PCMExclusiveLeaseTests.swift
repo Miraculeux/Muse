@@ -1,5 +1,6 @@
 import XCTest
 import AVFAudio
+import CoreAudio
 @testable import Muse
 
 final class PCMExclusiveLeaseTests: XCTestCase {
@@ -146,6 +147,8 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             begin: { _ in starts += 1; return NSObject() }, end: { _ in }))
         defer { model.shutdown() }
         guard model.effectiveDevice != nil else { throw XCTSkip("No PCM output available") }
+        let volumeUp = 0x0a00, volumeUpReleased = 0x0b00, mute = 0x070a00
+        XCTAssertFalse(VolumeKey.handle(volumeUp, on: model))
         model.play(songs, at: 0)
         func wait(_ condition: () -> Bool) async throws {
             let limit = ContinuousClock.now.advanced(by: .seconds(4))
@@ -153,6 +156,15 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             XCTAssertTrue(condition())
         }
         try await wait { model.position > 0.03 }
+        XCTAssertTrue(VolumeKey.handle(volumeUp, on: model))
+        XCTAssertTrue(VolumeKey.handle(volumeUpReleased, on: model))
+        XCTAssertEqual(model.volumeDecibels, -60, accuracy: 0.001)
+        XCTAssertTrue(VolumeKey.handle(volumeUp | 1, on: model))
+        XCTAssertEqual(model.volumeDecibels, -59, accuracy: 0.001)
+        XCTAssertFalse(VolumeKey.handle(0x100a00, on: model)) // Play/pause belongs to MPRemoteCommandCenter.
+        XCTAssertTrue(VolumeKey.handle(mute, on: model))
+        XCTAssertTrue(VolumeKey.handle(mute | 1, on: model))
+        XCTAssertEqual(model.volume, 0)
         model.replayGainMode = .album
         model.removeQueued(at: [0])
         try await wait { model.current == songs[2] }
@@ -166,6 +178,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         model.toggle()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(model.playing)
+        XCTAssertFalse(VolumeKey.handle(volumeUp, on: model))
         XCTAssertEqual(model.current, songs[0])
     }
 
@@ -199,6 +212,100 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertTrue(lease.held)
         lease.release(); lease.release()
         XCTAssertEqual(writes, [getpid(), -1])
+    }
+
+    @MainActor func testReleaseAndResumeOnBuiltInSpeakers() async throws {
+        guard ProcessInfo.processInfo.environment["MUSE_TEST_SPEAKER_LEASE"] == "1" else {
+            throw XCTSkip("Set MUSE_TEST_SPEAKER_LEASE=1 to briefly acquire the built-in speakers")
+        }
+        let speaker = try XCTUnwrap(AudioOutputs.list().first { device in
+            HAL.value(device.id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn &&
+                HAL.supportsPreferredPCMAccess(device.id)
+        })
+        let suite = UUID().uuidString
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(0.0, forKey: "volume")
+        prefs.set(true, forKey: "manageSpeakerVolume")
+        if AudioOutputs.defaultUID() != speaker.uid { prefs.set(speaker.uid, forKey: "outputUID") }
+        func speakerVolume() -> Float? {
+            HAL.value(speaker.id, kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, zero: Float(0))
+        }
+        func speakerMute() -> UInt32? {
+            HAL.value(speaker.id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, zero: UInt32(0))
+        }
+        let originalVolume = try XCTUnwrap(speakerVolume()), originalMute = try XCTUnwrap(speakerMute())
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+        let url = dir.appendingPathComponent("silence.wav")
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100))
+            buffer.frameLength = buffer.frameCapacity
+            for _ in 0..<8 { try file.write(from: buffer) }
+        }
+        let song = Song(url: url, title: "Test", artist: "", album: "", albumArtist: "", disc: 1,
+                        number: 1, duration: 8, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        let nextURL = dir.appendingPathComponent("next.wav")
+        try FileManager.default.linkItem(at: url, to: nextURL)
+        let nextSong = Song(url: nextURL, title: "Next", artist: "", album: "", albumArtist: "", disc: 1,
+                            number: 2, duration: 8, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        let model = MuseModel(preferences: prefs, directory: dir)
+        defer { model.shutdown() }
+        func owner() -> pid_t? { HAL.value(speaker.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)) }
+        func expectPlayback(after position: Double) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+            while model.position <= position, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertGreaterThan(model.position, position, model.signalDetail)
+        }
+        let coldStart = ContinuousClock.now
+        model.play([song, nextSong], at: 0)
+        try await expectPlayback(after: 0.1)
+        let latency = coldStart.duration(to: .now)
+        print("Built-in speaker cold start to advancing clock: \(latency)")
+        XCTAssertLessThan(latency, .seconds(2), model.signalDetail)
+        XCTAssertEqual(owner(), getpid(), model.signalDetail)
+        XCTAssertTrue(model.outputIsExclusive)
+        XCTAssertEqual(speakerVolume(), 1)
+        XCTAssertEqual(speakerMute(), 0)
+        XCTAssertEqual(model.volume, 0)
+        model.next()
+        XCTAssertEqual(model.current, nextSong)
+        XCTAssertEqual(owner(), getpid())
+        XCTAssertTrue(model.acceptsVolumeKeys)
+        // Reverse the skip before the first replacement transport has been constructed.
+        model.previous()
+        XCTAssertEqual(model.current, song)
+        XCTAssertEqual(owner(), getpid())
+        try await expectPlayback(after: 0.1)
+        model.next()
+        try await expectPlayback(after: 0.1)
+        XCTAssertEqual(owner(), getpid())
+        model.previous()
+        try await expectPlayback(after: 0.1)
+        XCTAssertEqual(owner(), getpid())
+        for _ in 0..<2 {
+            model.pauseAndReleaseOutput()
+            XCTAssertFalse(model.playing)
+            XCTAssertEqual(owner(), -1)
+            XCTAssertFalse(model.outputIsExclusive)
+            XCTAssertEqual(speakerVolume(), originalVolume)
+            XCTAssertEqual(speakerMute(), originalMute)
+            XCTAssertEqual(model.current, song)
+            XCTAssertEqual(model.upcoming, [nextSong])
+            let paused = model.position
+            model.toggle()
+            XCTAssertEqual(model.position, paused)
+            try await expectPlayback(after: paused)
+            switch model.accessNote {
+            case .format("status.exclusive", _): XCTAssertEqual(owner(), getpid())
+            case .format("status.sharedReason", _), .format("status.exclusiveFailed", _):
+                XCTAssertNotEqual(owner(), getpid())
+            default: XCTFail("Resume did not request exclusive access: \(model.signalDetail)")
+            }
+        }
     }
 
     func testDoesNotStealOrReleaseAnotherLease() throws {

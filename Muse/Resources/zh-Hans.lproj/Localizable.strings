@@ -201,7 +201,15 @@
 "player.idle.help" = "从资料库选择一首曲目";
 "player.previous" = "上一首";
 "player.pause" = "暂停";
+"volume.keys.authorize" = "授权键盘音量键…";
+"volume.speaker.manage" = "内置扬声器独占时由 Muse 控制音量";
+"volume.speaker.help" = "下次取得独占时，Muse 会解除内置扬声器静音并将设备音量设为 100%。请先调低 Muse 自身音量；释放输出时恢复原来的设备音量和静音状态。";
+"volume.speaker.unavailable" = "无法读取内置扬声器的音量或静音状态";
+"volume.keys.help" = "请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Muse。PCM 播放期间，即使使用共享输出或 Muse 在后台，音量键和静音键也会控制 Muse。暂停或直通播放时，按键由 macOS 处理。";
+"volume.keys.failed" = "未能接管键盘音量键。请检查 Muse 的辅助功能权限，然后重新打开 Muse。";
+"player.releaseOutput" = "暂停并释放音频输出";
 "player.play" = "播放";
+"album.play" = "播放专辑：%1$@";
 "player.next" = "下一首";
 "player.progress" = "播放进度";
 "player.volume" = "音量";
@@ -249,7 +257,7 @@
 "output.unknown" = "未报告";
 "output.carriers.help" = "这些采样率仅表示设备可接收相应的 PCM 载波，不代表 DAC 支持 DoP。";
 "output.pcm" = "PCM 输出";
-"output.exclusive" = "优先独占 USB DAC";
+"output.exclusive" = "优先独占内置扬声器或 USB DAC";
 "output.exclusive.help" = "适用于 FLAC、MP3 和 DSD 转 PCM。不能独占时尝试共享播放，实际模式见信号路径。";
 "output.match" = "USB DAC 采样率跟随曲目";
 "output.match.help" = "适用于 FLAC 和 MP3。切换采样率可能短暂影响使用同一设备的其他应用。";

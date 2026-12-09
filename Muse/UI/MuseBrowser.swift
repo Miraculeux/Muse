@@ -179,6 +179,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
     let cover: KeyPath<Item, URL?>
     let title: KeyPath<Item, String>
     let subtitle: (Item) -> String
+    var play: ((Item) -> Void)? = nil
     let open: (Item) -> Void
     @State private var selectedID: Item.ID?
     @FocusState private var focused: Bool
@@ -270,6 +271,34 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityAction { open(item) }
+                    .overlay(alignment: .top) {
+                        if let play {
+                            let label = L10n.text("album.play", "\(name)")
+                            Color.clear.aspectRatio(1, contentMode: .fit).allowsHitTesting(false)
+                                .overlay {
+                                    Button {
+                                        selectedID = item.id
+                                        focused = true
+                                        play(item)
+                                    } label: {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 21, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .offset(x: 1)
+                                            .frame(width: 48, height: 48)
+                                            .background(LinearGradient(colors: [.white.opacity(0.22), .black.opacity(0.45)],
+                                                                       startPoint: .top, endPoint: .bottom), in: Circle())
+                                            .background(.black.opacity(0.68), in: Circle())
+                                            .overlay { Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1) }
+                                            .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(label)
+                                    .help(label)
+                                }
+                        }
+                    }
                     .id(item.id)
                 }
 

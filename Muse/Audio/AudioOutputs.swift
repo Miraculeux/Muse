@@ -54,8 +54,8 @@ enum HAL {
         AudioObjectPropertyAddress(mSelector:selector, mScope:scope, mElement:kAudioObjectPropertyElementMain)
     }
 
-    static func value<T>(_ obj: UInt32, _ selector: UInt32, zero: T) -> T? {
-        var a = address(selector), v = zero, n = UInt32(MemoryLayout<T>.size)
+    static func value<T>(_ obj: UInt32, _ selector: UInt32, scope: UInt32 = kAudioObjectPropertyScopeGlobal, zero: T) -> T? {
+        var a = address(selector, scope), v = zero, n = UInt32(MemoryLayout<T>.size)
         let status = withUnsafeMutableBytes(of:&v) {
             AudioObjectGetPropertyData(obj,&a,0,nil,&n,$0.baseAddress!)
         }
@@ -83,6 +83,18 @@ enum HAL {
     static func uid(_ id: UInt32) -> String? { string(id,kAudioDevicePropertyDeviceUID) }
     static func usb(_ id: UInt32) -> Bool {
         value(id,kAudioDevicePropertyTransportType,zero:UInt32(0)) == kAudioDeviceTransportTypeUSB
+    }
+    static func supportsPreferredPCMAccess(_ id: UInt32) -> Bool {
+        usb(id) || builtInSpeaker(id)
+    }
+    static func builtInSpeaker(_ id: UInt32) -> Bool {
+        guard value(id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn else { return false }
+        if let source = value(id, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput, zero: UInt32(0)) {
+            return source == 0x6973706B // 'ispk': internal speaker, not the headphone jack.
+        }
+        return outputs(id).contains {
+            value($0, kAudioStreamPropertyTerminalType, zero: UInt32(0)) == kAudioStreamTerminalTypeSpeaker
+        }
     }
     static func alive(_ id: UInt32) -> Bool { value(id,kAudioDevicePropertyDeviceIsAlive,zero:UInt32(0)) == 1 }
     static func outputs(_ id: UInt32) -> [UInt32] {
@@ -119,8 +131,8 @@ enum HAL {
         return DoPLayout(bytes:Int(f.mBytesPerFrame)/2,high:flags & kAudioFormatFlagIsAlignedHigh != 0,
                          bigEndian:flags & kAudioFormatFlagIsBigEndian != 0)
     }
-    static func set<T>(_ obj: UInt32, _ selector: UInt32, _ newValue: T) throws {
-        var a = address(selector), v = newValue, writable: DarwinBoolean = false
+    static func set<T>(_ obj: UInt32, _ selector: UInt32, _ newValue: T, scope: UInt32 = kAudioObjectPropertyScopeGlobal) throws {
+        var a = address(selector, scope), v = newValue, writable: DarwinBoolean = false
         guard AudioObjectIsPropertySettable(obj,&a,&writable) == noErr, writable.boolValue else {
             throw DoPError.unsafeRoute(L10n.text("dop.notSettable", "\(selector)"))
         }

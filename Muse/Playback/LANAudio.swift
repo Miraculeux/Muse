@@ -1086,7 +1086,7 @@ final class LANAudio: NSObject, ObservableObject {
                   let f = AVAudioFormat(standardFormatWithSampleRate: rate, channels: UInt32(channels)) else {
                 throw MuseError.message(L10n.text("lan.format"))
             }
-            if !managed { model?.pauseForLAN() }
+            if !managed { model?.pauseAndReleaseOutput() }
             let generation = audioGeneration
             preparation = Task { [weak self] in
                 await ExclusiveAudioControl.drain()
@@ -1186,7 +1186,7 @@ final class LANAudio: NSObject, ObservableObject {
                 guard model.allowNetworkDSDConversion, canConvert == true else { throw error }
                 requestConversion(id, device: device); return
             }
-            if !managed { model.pauseForLAN() }
+            if !managed { model.pauseAndReleaseOutput() }
             networkDSD = source; dop = session; streamID = id
             startNetworkAdaptation(id)
             title = "\(name) · DSD\(rate/44100) → DoP · \(device.name)"; error = nil

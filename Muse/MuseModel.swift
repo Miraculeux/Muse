@@ -84,6 +84,12 @@ final class MuseModel: ObservableObject {
     @Published private(set) var strictFLAC: Bool
     private var integerPCM: ExclusiveIntegerSession?
     var hardwareVolume: Bool { isDoP || integerPCM != nil }
+    var acceptsVolumeKeys: Bool {
+        guard playing, !hardwareVolume else { return false }
+        return current.map(isLocalPCMFile) == true || streamed != nil || remoteLAN?.pcmOutputVolume != nil
+    }
+    func requestVolumeKeys() { mediaKeys?.requestVolumeKeys() }
+    func reportVolumeKeyFailure() { noticeMessage = .key("volume.keys.failed") }
     @Published private var signalMessage = L10n.Message.key("status.idle")
     @Published private var detailMessage = L10n.Message.key("status.noRoute")
     var signal: String { signalMessage.text }
@@ -116,6 +122,9 @@ final class MuseModel: ObservableObject {
     @Published private(set) var matchUSBRate: Bool
     @Published private(set) var preferDSDPCMRate: Bool
     @Published private(set) var preferExclusivePCM: Bool
+    @Published var manageSpeakerVolume: Bool {
+        didSet { preferences.set(manageSpeakerVolume, forKey: "manageSpeakerVolume") }
+    }
     @Published private(set) var headphoneEQ: HeadphoneEQ?
     @Published private(set) var eqPresets = HeadphonePresets()
     @Published private(set) var eqOutputUID: String?
@@ -177,7 +186,7 @@ final class MuseModel: ObservableObject {
     }
     private var pcmLease: PCMExclusiveLease?
     private var exclusiveFile: ExclusiveFilePlayer?
-    private var accessNote = L10n.Message.key("status.shared")
+    private(set) var accessNote = L10n.Message.key("status.shared")
     private var matchingThisRoute = false
     private var rateNote: String?
     private var pcmDevice: MuseDevice?
@@ -249,6 +258,7 @@ final class MuseModel: ObservableObject {
         matchUSBRate = preferences.object(forKey: "matchUSBRate") as? Bool ?? true
         preferDSDPCMRate = preferences.object(forKey: "preferDSDPCMRate") as? Bool ?? true
         preferExclusivePCM = preferences.object(forKey: "preferExclusivePCM") as? Bool ?? true
+        manageSpeakerVolume = preferences.bool(forKey: "manageSpeakerVolume")
         roots = (preferences.stringArray(forKey: "roots") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
         do { eqPresets = try HeadphonePresets.load(from: directory) }
         catch { eqLoadError = error.localizedDescription; noticeMessage = .literal(error.localizedDescription) }
@@ -393,7 +403,7 @@ final class MuseModel: ObservableObject {
     }
 
     var effectiveDevice: MuseDevice? {
-        let uid = selectedUID.isEmpty ? AudioOutputs.defaultUID() : selectedUID
+        let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : selectedUID
         return devices.first { $0.uid == uid }
     }
     func refreshDevices() {
@@ -441,6 +451,10 @@ final class MuseModel: ObservableObject {
         strictFLAC && song.url.pathExtension.lowercased() == "flac"
     }
 
+    private func isLocalPCMFile(_ song: Song) -> Bool {
+        song.url.isFileURL && !song.isDSD && !requiresIntegerOutput(song)
+    }
+
     func setStrictFLAC(_ enabled: Bool) {
         guard strictFLAC != enabled else { return }
         strictFLAC = enabled
@@ -456,16 +470,16 @@ final class MuseModel: ObservableObject {
     func setPreferExclusivePCM(_ enabled: Bool) {
         guard enabled != preferExclusivePCM else { return }
         preferExclusivePCM = enabled; preferences.set(enabled, forKey: "preferExclusivePCM")
-        if playing, !isDoP, let current, let device = effectiveDevice, HAL.usb(device.id) {
+        if playing, !isDoP, let current, let device = effectiveDevice, HAL.supportsPreferredPCMAccess(device.id) {
             begin(current, at: position, pcmOnly: forcePCM)
         }
     }
     private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) {
         if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return }
-        guard preferExclusivePCM, HAL.usb(device.id) else { return }
+        guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else { return }
         if pcmLease?.held == true { accessNote = .key("status.exclusive"); return }
         do {
-            pcmLease = try PCMExclusiveLease(device: device)
+            pcmLease = try PCMExclusiveLease(device: device, manageSpeakerVolume: manageSpeakerVolume)
             accessNote = .key("status.exclusive")
         } catch { accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription)) }
     }
@@ -689,20 +703,23 @@ final class MuseModel: ObservableObject {
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
-        matchingThisRoute = false; pcmDevice = nil; rateNote = nil
+        matchingThisRoute = false; rateNote = nil
+        if !keepPCMLease { pcmDevice = nil }
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
         integerPCM?.stop(); integerPCM = nil
         exclusiveFile?.stop(); exclusiveFile = nil
         sacdAsset = nil
-        if !keepPCMLease { pcmLease?.release(); pcmLease = nil }
-        accessNote = .key("status.shared")
+        if !keepPCMLease { pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared") }
         playing = false; isDoP = false; routeUID = nil
     }
     func connectMediaKeys() {
         if mediaKeys == nil { mediaKeys = MediaKeys(model: self) }
     }
 
-    func pauseForLAN() {
+    var canReleaseOutput: Bool { playing || remoteLAN?.holdingPCM == true }
+    var outputIsExclusive: Bool { hardwareVolume || accessNote == .key("status.exclusive") }
+
+    func pauseAndReleaseOutput() {
         updateClock()
         stopTransport()
         if current != nil { signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
@@ -752,8 +769,8 @@ final class MuseModel: ObservableObject {
         }
         let head = seconds == 0 && headSongID == song.id ? nextHead : nil
         let previousDevice = pcmDevice
-        let samePCMRoute = !song.isDSD && !requiresIntegerOutput(song) && exclusiveFile != nil && preferExclusivePCM && sharedReason == nil
-            && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
+        let samePCMRoute = isLocalPCMFile(song) && preferExclusivePCM && sharedReason == nil
+            && previousDevice != nil && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
         stopTransport(keepPCMLease: samePCMRoute)
         let token = generation
         if current?.id != song.id { playbackClock.duration = song.duration }
@@ -762,7 +779,7 @@ final class MuseModel: ObservableObject {
         refreshDevices()
         guard let device = effectiveDevice else { fail(.key("output.unavailable")); return }
         if samePCMRoute, previousDevice?.id != device.id || previousDevice?.uid != device.uid {
-            pcmLease?.release(); pcmLease = nil
+            pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared")
         }
         routeUID = device.uid
         transportTask = Task { [weak self] in
@@ -812,7 +829,8 @@ final class MuseModel: ObservableObject {
                     }
                     if self.pcmLease != nil || (sharedReason == nil && ExclusiveFilePlayer.isLocalCandidate(url)) {
                         do {
-                            let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song)) { [weak self] promoted in
+                            let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song),
+                                                               directSpeaker: self.pcmLease != nil && !HAL.usb(device.id)) { [weak self] promoted in
                                 guard let self, self.generation == token, self.exclusiveFile != nil else { return }
                                 self.fileFinished(promoted: promoted)
                             }
