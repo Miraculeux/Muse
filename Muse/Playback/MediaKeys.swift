@@ -22,6 +22,15 @@ struct VolumeKeyRouter {
             }
         default: return false
         }
+        if let level = model.headphoneDeviceLevel, key != NX_KEYTYPE_MUTE {
+            let up = key == NX_KEYTYPE_SOUND_UP
+            let step = MuseVolumeScale.jackStep(at: Double(level) * 100, increasing: up)
+            let change = up ? step : -step
+            let percent = MuseVolumeScale.sliderValue(Double(level) * 100 + change, in: 0...100,
+                                                     step: MuseVolumeScale.jackFinePercent)
+            model.setHeadphoneDeviceLevel(Float(percent / 100))
+            return true
+        }
         let floor = MuseVolumeScale.range.lowerBound
         switch key {
         case NX_KEYTYPE_SOUND_UP: model.setVolumeDecibels(model.volume == 0 ? floor : model.volumeDecibels + 1)

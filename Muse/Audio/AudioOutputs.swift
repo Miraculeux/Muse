@@ -85,16 +85,21 @@ enum HAL {
         value(id,kAudioDevicePropertyTransportType,zero:UInt32(0)) == kAudioDeviceTransportTypeUSB
     }
     static func supportsPreferredPCMAccess(_ id: UInt32) -> Bool {
-        usb(id) || builtInSpeaker(id)
+        usb(id) || builtInOutput(id) != nil
     }
-    static func builtInSpeaker(_ id: UInt32) -> Bool {
-        guard value(id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn else { return false }
+    enum BuiltInOutput { case speaker, headphones }
+    static func builtInOutput(_ id: UInt32) -> BuiltInOutput? {
+        guard value(id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn else { return nil }
         if let source = value(id, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput, zero: UInt32(0)) {
-            return source == 0x6973706B // 'ispk': internal speaker, not the headphone jack.
+            switch source {
+            case 0x6973706B: return .speaker // 'ispk'
+            case 0x6864706E: return .headphones // 'hdpn'
+            default: return nil
+            }
         }
-        return outputs(id).contains {
-            value($0, kAudioStreamPropertyTerminalType, zero: UInt32(0)) == kAudioStreamTerminalTypeSpeaker
-        }
+        let terminals = outputs(id).compactMap { value($0, kAudioStreamPropertyTerminalType, zero: UInt32(0)) }
+        if terminals.contains(kAudioStreamTerminalTypeHeadphones) { return .headphones }
+        return terminals.contains(kAudioStreamTerminalTypeSpeaker) ? .speaker : nil
     }
     static func alive(_ id: UInt32) -> Bool { value(id,kAudioDevicePropertyDeviceIsAlive,zero:UInt32(0)) == 1 }
     static func outputs(_ id: UInt32) -> [UInt32] {

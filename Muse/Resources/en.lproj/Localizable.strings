@@ -204,7 +204,10 @@
 "volume.keys.authorize" = "Authorize keyboard volume controls…";
 "volume.speaker.manage" = "Use Muse volume for exclusive built-in speakers";
 "volume.speaker.help" = "On the next exclusive session, Muse unmutes the built-in speakers and sets their device level to 100%. Start with the Muse volume low. Releasing the output restores the previous device volume and mute state.";
-"volume.speaker.unavailable" = "Cannot read the built-in speaker volume or mute state";
+"volume.device.unavailable" = "Cannot access the selected device’s volume or mute state";
+"volume.headphones.manage" = "Manage the headphone jack level during exclusive playback";
+"volume.headphones.help" = "From the next exclusive session, the player slider and volume keys adjust the jack level directly. Muse remembers your setting for this jack and restores the system level and mute state on release.";
+"volume.headphones.level" = "Headphone jack level";
 "volume.keys.help" = "Allow Muse in System Settings → Privacy & Security → Accessibility. While PCM is playing, volume and mute keys control Muse, even in shared mode or in the background. When paused or using passthrough, the keys control macOS.";
 "volume.keys.failed" = "Could not activate keyboard volume controls. Check Muse’s Accessibility permission and reopen Muse.";
 "player.releaseOutput" = "Pause and release audio output";
@@ -257,7 +260,7 @@
 "output.unknown" = "Not reported";
 "output.carriers.help" = "These rates indicate supported PCM carriers, not confirmed DoP support.";
 "output.pcm" = "PCM Output";
-"output.exclusive" = "Prefer exclusive access to built-in speakers or USB DAC";
+"output.exclusive" = "Prefer exclusive access to built-in speakers, headphone jack or USB DAC";
 "output.exclusive.help" = "Applies to FLAC, MP3, and DSD-to-PCM playback. If exclusive access fails, Muse tries shared output. See Signal Path for the active mode.";
 "output.match" = "Match USB DAC sample rate to track";
 "output.match.help" = "Applies to FLAC and MP3. Switching rates may briefly affect other apps using this device.";

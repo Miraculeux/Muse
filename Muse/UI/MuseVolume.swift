@@ -3,6 +3,14 @@ import SwiftUI
 
 enum MuseVolumeScale {
     static let range = -60.0...0.0
+    static let jackStepPercent = 0.1
+    static let jackFinePercent = 0.01
+
+    static func jackStep(at percent: Double, increasing: Bool) -> Double {
+        // HAL levels arrive as Float scalars; compare on the displayed percentage grid.
+        let level = sliderValue(percent, in: 0...100, step: jackFinePercent)
+        return (increasing ? level < 1 : level <= 1) ? jackFinePercent : jackStepPercent
+    }
 
     static func decibels(for gain: Double) -> Double {
         gain > 0 ? 20 * log10(gain) : -.infinity
@@ -22,7 +30,17 @@ enum MuseVolumeScale {
 
 struct MuseVolumeControl: View {
     enum Unit {
-        case decibels, percent
+        case decibels, percent, jackPercent
+
+        func sliderPosition(_ value: Double) -> Double {
+            self == .jackPercent ? 100 * log1p(value / MuseVolumeScale.jackFinePercent)
+                / log1p(100 / MuseVolumeScale.jackFinePercent) : value
+        }
+
+        func level(at position: Double) -> Double {
+            self == .jackPercent ? MuseVolumeScale.jackFinePercent
+                * expm1(position / 100 * log1p(100 / MuseVolumeScale.jackFinePercent)) : position
+        }
 
         func format(_ value: Double) -> String {
             if self == .decibels {
@@ -40,6 +58,7 @@ struct MuseVolumeControl: View {
     let muted: Bool
     var live = false
     var unavailableLabel: String?
+    var detail: String?
     let commit: (Double) -> Void
     @State private var draft: Double?
     @State private var editing = false
@@ -60,8 +79,9 @@ struct MuseVolumeControl: View {
     var body: some View {
         HStack(spacing: 6) {
             // Quantize the binding instead of drawing a native tick for every step.
-            Slider(value: Binding(get: { bounded }, set: {
-                let value = MuseVolumeScale.sliderValue($0, in: range, step: step)
+            Slider(value: Binding(get: { unit.sliderPosition(bounded) }, set: {
+                let value = MuseVolumeScale.sliderValue(unit.level(at: $0), in: range,
+                                                       step: unit == .jackPercent ? fineStep : step)
                 guard value != bounded else { return }
                 draft = value
                 if live || !editing { commit(value) }
@@ -76,13 +96,13 @@ struct MuseVolumeControl: View {
             .accessibilityLabel(L10n.text("player.volume"))
             .accessibilityValue(label)
             .onKeyPress(keys: [.leftArrow, .rightArrow, .downArrow, .upArrow]) { press in
-                adjust(press.key == .leftArrow || press.key == .downArrow ? -step : step)
+                nudge(increasing: press.key == .rightArrow || press.key == .upArrow)
                 return .handled
             }
             .accessibilityAdjustableAction { direction in
                 switch direction {
-                case .increment: adjust(step)
-                case .decrement: adjust(-step)
+                case .increment: nudge(increasing: true)
+                case .decrement: nudge(increasing: false)
                 @unknown default: break
                 }
             }
@@ -99,7 +119,7 @@ struct MuseVolumeControl: View {
                     Text(label).monospacedDigit()
                     adjustments(step)
                     if fineStep < step { adjustments(fineStep) }
-                    Text(L10n.text(unit == .decibels ? "volume.relative" : "upnp.volumeNoDB"))
+                    Text(detail ?? L10n.text(unit == .decibels ? "volume.relative" : "upnp.volumeNoDB"))
                         .font(.caption).foregroundStyle(.secondary)
                 }.padding().frame(width: 260)
             }
@@ -115,8 +135,15 @@ struct MuseVolumeControl: View {
         }
     }
 
+    private func nudge(increasing: Bool) {
+        let amount = unit == .jackPercent ? MuseVolumeScale.jackStep(at: bounded, increasing: increasing) : step
+        adjust(increasing ? amount : -amount)
+    }
+
     private func adjust(_ amount: Double) {
         draft = nil
-        commit(min(range.upperBound, max(range.lowerBound, bounded + amount)))
+        let next = bounded + amount
+        commit(unit == .jackPercent ? MuseVolumeScale.sliderValue(next, in: range, step: fineStep)
+               : min(range.upperBound, max(range.lowerBound, next)))
     }
 }

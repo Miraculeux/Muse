@@ -419,6 +419,17 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(MuseModel(preferences: prefs, activate: false).replayGainMode, .album)
     }
     func testVolumeSliderQuantizationPreservesStepsAndClampsRange() {
+        let jack = MuseVolumeControl.Unit.jackPercent
+        XCTAssertGreaterThan(jack.sliderPosition(0.01), 7)
+        XCTAssertGreaterThan(jack.sliderPosition(0.1), 25)
+        XCTAssertEqual(jack.sliderPosition(1), 50, accuracy: 0.2)
+        XCTAssertEqual(MuseVolumeScale.jackStep(at: 0.1, increasing: false), 0.01)
+        let boundary = Double(Float(0.01)) * 100
+        XCTAssertEqual(MuseVolumeScale.jackStep(at: boundary, increasing: true), 0.1)
+        XCTAssertEqual(MuseVolumeScale.jackStep(at: boundary, increasing: false), 0.01)
+        for percent in [0.0, 0.01, 0.1, 1, 50, 100] {
+            XCTAssertEqual(jack.level(at: jack.sliderPosition(percent)), percent, accuracy: 0.000001)
+        }
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.6, in: -60...0, step: 1), -21)
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.4, in: -60...0, step: 1), -20)
         XCTAssertEqual(MuseVolumeScale.sliderValue(-21.6, in: -60...0, step: 1), -22)

@@ -93,16 +93,25 @@ struct MusePlayer: View {
         HStack(spacing: 16) {
             HStack(spacing: 5) {
                 Button(action: model.toggleMute) {
-                    Image(systemName: model.hardwareVolume ? "lock.fill" : (model.volume == 0 ? "speaker.slash" : "speaker.wave.2"))
+                    Image(systemName: model.hardwareVolume ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
                         .frame(width: 20, height: 22).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
-                    .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text(model.volume == 0 ? "player.unmute" : "player.mute"))
-                MuseVolumeControl(value: model.volumeDecibels, range: MuseVolumeScale.range,
-                                  step: 1, fineStep: 0.1, unit: .decibels, muted: model.volume == 0, live: true,
-                                  unavailableLabel: model.hardwareVolume ? L10n.text("volume.hardware") : nil,
-                                  commit: model.setVolumeDecibels)
-                    .frame(width: 280)
+                    .accessibilityLabel(L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+                    .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+                Group {
+                    if let level = model.headphoneDeviceLevel {
+                        MuseVolumeControl(value: Double(level) * 100, range: 0...100,
+                                          step: MuseVolumeScale.jackStepPercent, fineStep: MuseVolumeScale.jackFinePercent,
+                                          unit: .jackPercent, muted: level == 0, live: true,
+                                          detail: L10n.text("volume.headphones.level"),
+                                          commit: { model.setHeadphoneDeviceLevel(Float($0 / 100)) })
+                    } else {
+                        MuseVolumeControl(value: model.volumeDecibels, range: MuseVolumeScale.range,
+                                          step: 1, fineStep: 0.1, unit: .decibels, muted: model.volume == 0, live: true,
+                                          unavailableLabel: model.hardwareVolume ? L10n.text("volume.hardware") : nil,
+                                          commit: model.setVolumeDecibels)
+                    }
+                }.frame(width: 280)
             }.foregroundStyle(.secondary).disabled(model.hardwareVolume)
                 .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))
             Button(action: showOutput) {
@@ -356,6 +365,9 @@ struct MuseOutputSettings: View {
                     Toggle(L10n.text("volume.speaker.manage"), isOn: $model.manageSpeakerVolume)
                         .disabled(!model.preferExclusivePCM)
                     Text(L10n.text("volume.speaker.help")).font(.caption).foregroundStyle(.secondary)
+                    Toggle(L10n.text("volume.headphones.manage"), isOn: $model.manageHeadphoneVolume)
+                        .disabled(!model.preferExclusivePCM)
+                    Text(L10n.text("volume.headphones.help")).font(.caption).foregroundStyle(.secondary)
                     Button(L10n.text("volume.keys.authorize"), action: model.requestVolumeKeys)
                     Text(L10n.text("volume.keys.help")).font(.caption).foregroundStyle(.secondary)
                     Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate },

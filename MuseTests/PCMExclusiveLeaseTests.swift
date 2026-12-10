@@ -4,6 +4,18 @@ import CoreAudio
 @testable import Muse
 
 final class PCMExclusiveLeaseTests: XCTestCase {
+    func testManagedJackFoldsSoftwareGainIntoDeviceCurve() throws {
+        func combined(_ gain: Double) throws -> Float {
+            try PCMExclusiveLease.combinedLevel(0.25, gain: gain, dbRange: AudioValueRange(mMinimum: -60, mMaximum: 0),
+                                                toScalar: { pow(($0 + 60) / 60, 2) })
+        }
+        XCTAssertEqual(try combined(0.1), 1 / 36, accuracy: 0.00001)
+        XCTAssertEqual(try combined(0.001), 0)
+        XCTAssertEqual(try combined(0), 0)
+        XCTAssertEqual(try combined(1), 0.25)
+        XCTAssertThrowsError(try PCMExclusiveLease.combinedLevel(0.5, gain: 0.1, dbRange: nil, toScalar: { $0 }))
+    }
+
     func testStreamGainRendersBoostPeakCapAndMute() throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
         let tags = ReplayGain(metadata: MediaMetadata(tags: [
@@ -223,10 +235,45 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["MUSE_TEST_SPEAKER_LEASE"] == "1" else {
             throw XCTSkip("Set MUSE_TEST_SPEAKER_LEASE=1 to briefly acquire the built-in speakers")
         }
-        let speaker = try XCTUnwrap(AudioOutputs.list().first { device in
-            HAL.value(device.id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn &&
-                HAL.supportsPreferredPCMAccess(device.id)
-        })
+        try await checkBuiltInLease(.speaker)
+    }
+
+    @MainActor func testReleaseAndResumeOnHeadphoneJack() async throws {
+        guard ProcessInfo.processInfo.environment["MUSE_TEST_HEADPHONE_LEASE"] == "1" else {
+            throw XCTSkip("Set MUSE_TEST_HEADPHONE_LEASE=1 with wired headphones connected")
+        }
+        try await checkBuiltInLease(.headphones)
+    }
+
+    @MainActor func testScrubCannotResumeOnDifferentOutputAfterReleasingJack() throws {
+        let outputs = AudioOutputs.list()
+        guard let jack = outputs.first(where: { HAL.builtInOutput($0.id) == .headphones }),
+              let other = outputs.first(where: { $0.uid != jack.uid }) else {
+            throw XCTSkip("Requires a headphone jack and another visible output")
+        }
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(jack.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false)
+        defer { model.shutdown() }
+        let song = Song(url: URL(fileURLWithPath: "/not-opened.dsf"), title: "", artist: "", album: "", albumArtist: "",
+                        disc: 1, number: 1, duration: 10, rate: 2822400, channels: 2, cover: nil, sacd: nil)
+        // Stay on the main actor: release during preparation, before any audio hardware is opened.
+        model.play([song], at: 0)
+        let scrub = model.beginScrub()
+        model.chooseDevice(other.uid)
+        model.finishScrub(scrub, at: 3)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.current, song)
+        XCTAssertEqual(model.signalDetail, L10n.text("status.chooseOutput"))
+    }
+
+    @MainActor private func checkBuiltInLease(_ kind: HAL.BuiltInOutput) async throws {
+        let device = try XCTUnwrap(AudioOutputs.list().first { HAL.builtInOutput($0.id) == kind })
+        guard HAL.value(device.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)) == -1,
+              HAL.value(device.id, kAudioDevicePropertyDeviceIsRunningSomewhere, zero: UInt32(0)) == 0 else {
+            throw XCTSkip("Output is in use")
+        }
         let suite = UUID().uuidString
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -235,14 +282,15 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         defer { prefs.removePersistentDomain(forName: suite) }
         prefs.set(0.0, forKey: "volume")
         prefs.set(true, forKey: "manageSpeakerVolume")
-        if AudioOutputs.defaultUID() != speaker.uid { prefs.set(speaker.uid, forKey: "outputUID") }
-        func speakerVolume() -> Float? {
-            HAL.value(speaker.id, kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, zero: Float(0))
+        prefs.set(true, forKey: "manageHeadphoneVolume")
+        if AudioOutputs.defaultUID() != device.uid { prefs.set(device.uid, forKey: "outputUID") }
+        func deviceVolume() -> Float? {
+            HAL.value(device.id, kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, zero: Float(0))
         }
-        func speakerMute() -> UInt32? {
-            HAL.value(speaker.id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, zero: UInt32(0))
+        func deviceMute() -> UInt32? {
+            HAL.value(device.id, kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeOutput, zero: UInt32(0))
         }
-        let originalVolume = try XCTUnwrap(speakerVolume()), originalMute = try XCTUnwrap(speakerMute())
+        let originalVolume = try XCTUnwrap(deviceVolume()), originalMute = try XCTUnwrap(deviceMute())
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
         let url = dir.appendingPathComponent("silence.wav")
         do {
@@ -259,7 +307,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
                             number: 2, duration: 8, rate: 44100, channels: 2, cover: nil, sacd: nil)
         let model = MuseModel(preferences: prefs, directory: dir)
         defer { model.shutdown() }
-        func owner() -> pid_t? { HAL.value(speaker.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)) }
+        func owner() -> pid_t? { HAL.value(device.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)) }
         func expectPlayback(after position: Double) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(12))
             while model.position <= position, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
@@ -269,13 +317,29 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         model.play([song, nextSong], at: 0)
         try await expectPlayback(after: 0.1)
         let latency = coldStart.duration(to: .now)
-        print("Built-in speaker cold start to advancing clock: \(latency)")
+        print("Built-in \(kind) cold start to advancing clock: \(latency)")
         XCTAssertLessThan(latency, .seconds(2), model.signalDetail)
         XCTAssertEqual(owner(), getpid(), model.signalDetail)
         XCTAssertTrue(model.outputIsExclusive)
-        XCTAssertEqual(speakerVolume(), 1)
-        XCTAssertEqual(speakerMute(), 0)
         XCTAssertEqual(model.volume, 0)
+        if kind == .headphones {
+            XCTAssertTrue(model.outputMuted)
+            var keys = VolumeKeyRouter()
+            XCTAssertTrue(keys.handle(0x0a00, on: model))
+            XCTAssertTrue(keys.handle(0x0b00, on: model))
+            XCTAssertEqual(try XCTUnwrap(deviceVolume()), 0.0001, accuracy: 0.00001)
+            XCTAssertFalse(model.outputMuted)
+            XCTAssertEqual(model.volume, 0)
+            model.toggleMute()
+            XCTAssertEqual(deviceMute(), 1)
+            model.toggleMute()
+            XCTAssertEqual(model.headphoneDeviceLevel, 0.0001)
+            model.toggleMute()
+        } else {
+            XCTAssertEqual(deviceVolume(), 1)
+            XCTAssertEqual(deviceMute(), 0)
+            XCTAssertNil(model.headphoneDeviceLevel)
+        }
         model.next()
         XCTAssertEqual(model.current, nextSong)
         XCTAssertEqual(owner(), getpid())
@@ -296,14 +360,18 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             XCTAssertFalse(model.playing)
             XCTAssertEqual(owner(), -1)
             XCTAssertFalse(model.outputIsExclusive)
-            XCTAssertEqual(speakerVolume(), originalVolume)
-            XCTAssertEqual(speakerMute(), originalMute)
+            XCTAssertEqual(deviceVolume(), originalVolume)
+            XCTAssertEqual(deviceMute(), originalMute)
             XCTAssertEqual(model.current, song)
             XCTAssertEqual(model.upcoming, [nextSong])
             let paused = model.position
             model.toggle()
             XCTAssertEqual(model.position, paused)
             try await expectPlayback(after: paused)
+            if kind == .headphones {
+                XCTAssertEqual(model.headphoneDeviceLevel, 0)
+                XCTAssertEqual(deviceMute(), 1)
+            }
             switch model.accessNote {
             case .format("status.exclusive", _): XCTAssertEqual(owner(), getpid())
             case .format("status.sharedReason", _), .format("status.exclusiveFailed", _):
@@ -322,6 +390,10 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         let dsd = Song(url: dsf, title: "Converted", artist: "", album: "", albumArtist: "", disc: 1,
                        number: 1, duration: 1.86, rate: 2822400, channels: 2, cover: nil, sacd: nil)
         model.play([dsd], at: 0)
+        if kind == .headphones {
+            XCTAssertEqual(owner(), getpid(), "Keep the PCM lease while opening the DSD decoder")
+            XCTAssertTrue(model.acceptsVolumeKeys)
+        }
         try await expectPlayback(after: 0.1)
         XCTAssertEqual(model.current, dsd)
         XCTAssertEqual(owner(), getpid(), model.signalDetail)
@@ -329,6 +401,24 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         while model.playing, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertNil(model.current, model.signalDetail)
         XCTAssertEqual(owner(), -1)
+        if kind == .headphones {
+            model.play([song], at: 0)
+            try await expectPlayback(after: 0.1)
+            XCTAssertEqual(model.headphoneDeviceLevel, 0)
+            // A rejected edit must end the session and restore the pre-session device state.
+            model.setHeadphoneDeviceLevel(.nan)
+            XCTAssertFalse(model.playing)
+            XCTAssertEqual(owner(), -1)
+            XCTAssertEqual(deviceVolume(), originalVolume)
+            XCTAssertEqual(deviceMute(), originalMute)
+            XCTAssertEqual(prefs.object(forKey: "jackOutputLevel.\(device.uid)") as? Float, 0)
+            prefs.set(Float(2), forKey: "jackOutputLevel.\(device.uid)")
+            model.play([song], at: 0)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while model.playing, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(model.playing, "Do not switch to shared gain when the requested jack level cannot be applied")
+            XCTAssertEqual(owner(), -1)
+        }
     }
 
     func testDoesNotStealOrReleaseAnotherLease() throws {

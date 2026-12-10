@@ -5,7 +5,7 @@ import AVFoundation
 import Accelerate
 import MediaToolbox
 
-func makeSpeakerPCMOutput(device: MuseDevice, engine: AVAudioEngine) throws -> AUAudioUnit {
+func makeBuiltInPCMOutput(device: MuseDevice, engine: AVAudioEngine) throws -> AUAudioUnit {
     let description = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
                                                 componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
     let output = try AUAudioUnit(componentDescription: description)
@@ -279,7 +279,7 @@ struct PCMHead {
 @MainActor
 final class PCMStream {
     let engine = AVAudioEngine()
-    private let speakerOutput: AUAudioUnit?
+    private let builtInOutput: AUAudioUnit?
     let node = AVAudioPlayerNode()
     let outputGain: PCMOutputGain
     private let process = Process()
@@ -302,15 +302,15 @@ final class PCMStream {
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
     init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1, eq: HeadphoneEQ? = nil, head: PCMHead? = nil,
-         directSpeaker: Bool = false, decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
+         directBuiltIn: Bool = false, decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
         guard let executable = decoderURL ?? Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
-        if directSpeaker {
-            speakerOutput = try makeSpeakerPCMOutput(device: device, engine: engine)
+        if directBuiltIn {
+            builtInOutput = try makeBuiltInPCMOutput(device: device, engine: engine)
             sampleRate = engine.manualRenderingFormat.sampleRate
         } else {
-            speakerOutput = nil
+            builtInOutput = nil
             var target = AudioDeviceID(device.id)
             let output = engine.outputNode
             try output.withAudioUnit { unit in
@@ -346,10 +346,10 @@ final class PCMStream {
         }
         do {
             try engine.start()
-            try speakerOutput?.startHardware()
+            try builtInOutput?.startHardware()
             try process.run()
         } catch {
-            speakerOutput?.stopHardware()
+            builtInOutput?.stopHardware()
             engine.stop()
             try? errors.fileHandleForWriting.close()
             throw error
@@ -415,7 +415,7 @@ final class PCMStream {
     private func schedule(_ buffer: AVAudioPCMBuffer, permit: AsyncStream<Void>.Continuation) throws {
         guard active else { return }
         pending += 1
-        node.scheduleBuffer(buffer, completionCallbackType: speakerOutput == nil ? .dataPlayedBack : .dataRendered) { [weak self] _ in
+        node.scheduleBuffer(buffer, completionCallbackType: builtInOutput == nil ? .dataPlayedBack : .dataRendered) { [weak self] _ in
             permit.yield(())
             Task { @MainActor in
                 guard let self, self.active else { return }
@@ -435,7 +435,7 @@ final class PCMStream {
         active = false; onEnd = nil
         reader?.cancel()
         if process.isRunning { process.terminate() }
-        speakerOutput?.stopHardware()
+        builtInOutput?.stopHardware()
         node.stop(); engine.stop()
     }
 }

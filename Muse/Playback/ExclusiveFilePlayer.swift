@@ -103,7 +103,7 @@ struct ExclusiveRenderStart {
 /// Device-bound file playback; the caller owns any exclusive lease.
 @MainActor final class ExclusiveFilePlayer {
     let engine: AVAudioEngine
-    private var speakerOutput: AUAudioUnit?
+    private var builtInOutput: AUAudioUnit?
     let node = AVAudioPlayerNode()
     private let outputGain: PCMOutputGain
     func setEQ(_ value: HeadphoneEQ?) { outputGain.setEQ(value) }
@@ -146,14 +146,14 @@ struct ExclusiveRenderStart {
         return file.length > 0 && (id == kAudioFormatLinearPCM || id == kAudioFormatFLAC)
     }
     convenience init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1,
-                     directSpeaker: Bool = false, ended: @escaping @MainActor (URL?) -> Void) throws {
+                     directBuiltIn: Bool = false, ended: @escaping @MainActor (URL?) -> Void) throws {
         let engine = AVAudioEngine()
-        if directSpeaker {
-            // Hogging the built-in speaker can remove the system default. Drive the graph
+        if directBuiltIn {
+            // Hogging a built-in output can remove the system default. Drive the graph
             // from the selected HAL device instead of AVAudioEngine's default-device aggregate.
-            let output = try makeSpeakerPCMOutput(device: device, engine: engine)
+            let output = try makeBuiltInPCMOutput(device: device, engine: engine)
             try self.init(url: url, engine: engine, start: start, volume: volume, gain: gain, ended: ended)
-            speakerOutput = output
+            builtInOutput = output
             return
         }
         var id = device.id
@@ -176,7 +176,7 @@ struct ExclusiveRenderStart {
         try schedule(frame(at: start))
     }
     func play() throws {
-        do { try engine.start(); try node.playAudio(); try speakerOutput?.startHardware(); renderStart = ExclusiveRenderStart() }
+        do { try engine.start(); try node.playAudio(); try builtInOutput?.startHardware(); renderStart = ExclusiveRenderStart() }
         catch { node.stop(); engine.stop(); throw error }
     }
 
@@ -243,9 +243,9 @@ struct ExclusiveRenderStart {
         renderStart = ExclusiveRenderStart()
     }
     func stop() {
-        speakerOutput?.stopHardware()
-        speakerOutput?.deallocateRenderResources()
-        speakerOutput = nil
+        builtInOutput?.stopHardware()
+        builtInOutput?.deallocateRenderResources()
+        builtInOutput = nil
         scheduleID = UUID(); scheduler.reset(); node.stop(); engine.stop()
     }
 }

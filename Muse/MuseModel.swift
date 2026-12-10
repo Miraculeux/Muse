@@ -86,7 +86,7 @@ final class MuseModel: ObservableObject {
     var hardwareVolume: Bool { isDoP || integerPCM != nil }
     var acceptsVolumeKeys: Bool {
         guard playing, !hardwareVolume else { return false }
-        return current.map(isLocalPCMFile) == true || streamed != nil || remoteLAN?.pcmOutputVolume != nil
+        return current.map(isLocalPCMFile) == true || streamed != nil || pcmLease?.held == true || remoteLAN?.pcmOutputVolume != nil
     }
     func requestVolumeKeys() { mediaKeys?.requestVolumeKeys() }
     func reportVolumeKeyFailure() { noticeMessage = .key("volume.keys.failed") }
@@ -124,6 +124,29 @@ final class MuseModel: ObservableObject {
     @Published private(set) var preferExclusivePCM: Bool
     @Published var manageSpeakerVolume: Bool {
         didSet { preferences.set(manageSpeakerVolume, forKey: "manageSpeakerVolume") }
+    }
+    @Published var manageHeadphoneVolume: Bool {
+        didSet { preferences.set(manageHeadphoneVolume, forKey: "manageHeadphoneVolume") }
+    }
+    var headphoneDeviceLevel: Float? { pcmLease?.headphoneLevel }
+    private var localRenderVolume: Double { headphoneDeviceLevel == nil ? volume : 1 }
+    var outputMuted: Bool { headphoneDeviceLevel.map { $0 == 0 } ?? (volume == 0) }
+    func setHeadphoneDeviceLevel(_ level: Float) {
+        guard let pcmLease, let device = pcmDevice, pcmLease.headphoneLevel != nil else {
+            noticeMessage = .key("volume.device.unavailable"); return
+        }
+        do {
+            let previous = pcmLease.headphoneLevel
+            try pcmLease.setHeadphoneLevel(level)
+            if level == 0, let previous, previous > 0 {
+                preferences.set(previous, forKey: "jackBeforeMute.\(device.uid)")
+            }
+            preferences.set(level, forKey: "jackOutputLevel.\(device.uid)")
+            objectWillChange.send()
+        } catch {
+            // A partial HAL write can change the audible gain. Stop and restore the lease snapshot.
+            fail(.literal(error.localizedDescription))
+        }
     }
     @Published private(set) var headphoneEQ: HeadphoneEQ?
     @Published private(set) var eqPresets = HeadphonePresets()
@@ -164,7 +187,7 @@ final class MuseModel: ObservableObject {
             preferences.set(replayGainMode.rawValue, forKey: "replayGainMode")
             if let current {
                 playingItem?.setGain(gain(for: current))
-                streamed?.outputGain.set(volume: volume, gain: gain(for: current))
+                streamed?.outputGain.set(volume: localRenderVolume, gain: gain(for: current))
                 if exclusiveFile != nil { prepareNext() }
             }
             if let prepared { prepared.item.setGain(gain(for: prepared.song)) }
@@ -190,18 +213,24 @@ final class MuseModel: ObservableObject {
     private var matchingThisRoute = false
     private var rateNote: String?
     private var pcmDevice: MuseDevice?
+    private var expectedJack: MuseDevice?
     private var nextRateRead = Date.distantPast
     @Published var volume: Double {
         didSet {
             if volume == 0, oldValue > 0 { preferences.set(oldValue, forKey: "volumeBeforeMute") }
             preferences.set(volume, forKey: "volume")
-            native?.volume = Float(volume); streamed?.outputGain.set(volume: volume, gain: gain(for: current))
-            exclusiveFile?.setVolume(volume)
+            native?.volume = Float(localRenderVolume); streamed?.outputGain.set(volume: localRenderVolume, gain: gain(for: current))
+            exclusiveFile?.setVolume(localRenderVolume)
             remoteLAN?.setVolume(volume)
         }
     }
     func toggleMute() {
         guard !hardwareVolume else { return }
+        if let level = headphoneDeviceLevel, let device = pcmDevice {
+            let previous = preferences.object(forKey: "jackBeforeMute.\(device.uid)") as? Float
+            setHeadphoneDeviceLevel(level > 0 ? 0 : (previous ?? Float(MuseVolumeScale.jackFinePercent / 100)))
+            return
+        }
         volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
     }
     var volumeDecibels: Double { MuseVolumeScale.decibels(for: volume) }
@@ -259,6 +288,7 @@ final class MuseModel: ObservableObject {
         preferDSDPCMRate = preferences.object(forKey: "preferDSDPCMRate") as? Bool ?? true
         preferExclusivePCM = preferences.object(forKey: "preferExclusivePCM") as? Bool ?? true
         manageSpeakerVolume = preferences.bool(forKey: "manageSpeakerVolume")
+        manageHeadphoneVolume = preferences.bool(forKey: "manageHeadphoneVolume")
         roots = (preferences.stringArray(forKey: "roots") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
         do { eqPresets = try HeadphonePresets.load(from: directory) }
         catch { eqLoadError = error.localizedDescription; noticeMessage = .literal(error.localizedDescription) }
@@ -403,6 +433,10 @@ final class MuseModel: ObservableObject {
     }
 
     var effectiveDevice: MuseDevice? {
+        // While the jack is hogged, macOS can advertise the speakers as its new default.
+        if selectedUID.isEmpty, pcmLease?.isHeadphoneJack == true, let pcmDevice {
+            return devices.first { $0.uid == pcmDevice.uid && $0.id == pcmDevice.id }
+        }
         let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : selectedUID
         return devices.first { $0.uid == uid }
     }
@@ -474,24 +508,42 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: forcePCM)
         }
     }
-    private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) {
+    private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) -> Bool {
         pcmDevice = device
-        if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return }
-        guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else { return }
-        if pcmLease?.held == true { accessNote = .key("status.exclusive"); return }
+        if let expectedJack, !isCurrentJack(expectedJack) { pauseForOutputChange(); return false }
+        if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return true }
+        guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else { return true }
+        if pcmLease?.held == true { accessNote = .key("status.exclusive"); return true }
         do {
-            pcmLease = try PCMExclusiveLease(device: device, manageSpeakerVolume: manageSpeakerVolume)
+            pcmLease = try PCMExclusiveLease(device: device, manageSpeakerVolume: manageSpeakerVolume,
+                                             manageHeadphoneVolume: manageHeadphoneVolume,
+                                             savedHeadphoneLevel: preferences.object(forKey: "jackOutputLevel.\(device.uid)") as? Float,
+                                             legacyHeadphoneLevel: preferences.object(forKey: "headphoneLevel.\(device.uid)") as? Float,
+                                             softwareVolume: volume, requireHeadphoneJack: expectedJack != nil)
             accessNote = .key("status.exclusive")
-        } catch { accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription)) }
+        } catch {
+            if let expectedJack, !isCurrentJack(expectedJack) { pauseForOutputChange(); return false }
+            if manageHeadphoneVolume, expectedJack != nil {
+                fail(.key("exclusive.startFailed", .literal(error.localizedDescription))); return false
+            }
+            accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription))
+        }
+        return true
     }
     private func deviceChanged() {
         refreshDevices()
+        if playing, pcmLease?.headphoneRouteIsValid == false || expectedJack.map({ !isCurrentJack($0) }) == true {
+            pauseForOutputChange(); return
+        }
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
         if effectiveDevice == nil || requiresIntegerOutput(song) || (remoteLAN?.managed == true && song.isDSD) {
             // Do not redirect any frames from the old exclusive stream.
-            stopTransport(); playing = false; isDoP = false
-            signalMessage = .key("status.disconnected"); detailMessage = .key("status.chooseOutput"); noticeMessage = detailMessage
+            pauseForOutputChange()
         } else { begin(song, at: position, pcmOnly: true) }
+    }
+    private func pauseForOutputChange() {
+        stopTransport()
+        signalMessage = .key("status.disconnected"); detailMessage = .key("status.chooseOutput"); noticeMessage = detailMessage
     }
     func play(_ songs: [Song], from song: Song) {
         guard let i = songs.firstIndex(where: { $0.id == song.id }) else { return }
@@ -640,6 +692,7 @@ final class MuseModel: ObservableObject {
         fileprivate let token: UUID
         fileprivate let resume: Bool
         fileprivate let nativeID: UUID?
+        fileprivate var releasedJack: MuseDevice?
     }
     func beginScrub() -> Scrub {
         let resume = playing
@@ -658,8 +711,9 @@ final class MuseModel: ObservableObject {
             return Scrub(token: generation, resume: true, nativeID: id)
         }
         // Invalidate queued end callbacks before the drag, without polling for natural completion.
+        let jack = expectedJack
         if resume { stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
-        return Scrub(token: generation, resume: resume, nativeID: nil)
+        return Scrub(token: generation, resume: resume, nativeID: nil, releasedJack: jack)
     }
     func cancelScrub(_ scrub: Scrub) {
         if scrub.resume { finishScrub(scrub, at: position) }
@@ -667,6 +721,9 @@ final class MuseModel: ObservableObject {
 
     func finishScrub(_ scrub: Scrub, at seconds: Double) {
         guard generation == scrub.token, let current, seconds.isFinite else { return }
+        if pcmLease?.headphoneRouteIsValid == false || scrub.releasedJack.map({ !isCurrentJack($0) }) == true {
+            pauseForOutputChange(); return
+        }
         if let id = scrub.nativeID {
             guard nativeScrubID == id else { return }
             let duration = playbackClock.duration
@@ -711,7 +768,7 @@ final class MuseModel: ObservableObject {
         exclusiveFile?.stop(); exclusiveFile = nil
         sacdAsset = nil
         if !keepPCMLease { pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared") }
-        playing = false; isDoP = false; routeUID = nil
+        playing = false; isDoP = false; routeUID = nil; expectedJack = nil
     }
     func connectMediaKeys() {
         if mediaKeys == nil { mediaKeys = MediaKeys(model: self) }
@@ -759,6 +816,11 @@ final class MuseModel: ObservableObject {
     private func fail(_ message: L10n.Message) {
         stopTransport(); signalMessage = .key("status.failed"); detailMessage = message; noticeMessage = message
     }
+    private func isCurrentJack(_ device: MuseDevice) -> Bool {
+        guard let current = effectiveDevice, current.id == device.id, current.uid == device.uid,
+              HAL.uid(device.id) == device.uid, HAL.alive(device.id) else { return false }
+        return HAL.builtInOutput(device.id) == .headphones
+    }
     func restartRemotePlayback(_ lan: LANAudio, at seconds: Double) {
         guard remoteLAN === lan, lan.managed, playing, let current, !current.url.isFileURL else { return }
         begin(current, at: seconds)
@@ -770,19 +832,32 @@ final class MuseModel: ObservableObject {
         }
         let head = seconds == 0 && headSongID == song.id ? nextHead : nil
         let previousDevice = pcmDevice
-        let samePCMRoute = isLocalPCMFile(song) && preferExclusivePCM && sharedReason == nil
+        let previousJack = expectedJack
+        let continuingOnJack = previousJack != nil && (selectedUID.isEmpty || selectedUID == previousJack?.uid)
+        if continuingOnJack, let sharedReason, headphoneDeviceLevel != nil { fail(sharedReason); return }
+        let lostJack = continuingOnJack && pcmLease?.headphoneRouteIsValid == false
+        // A DSD track decoded to PCM needs the same jack lease as a native PCM track.
+        // Releasing it here can briefly expose the speakers as the system default.
+        let jackDSDToPCM = continuingOnJack && song.url.isFileURL && song.isDSD
+            && (pcmOnly || previousDevice.map(dopLimit(for:)) == 0)
+        let samePCMRoute = (isLocalPCMFile(song) || jackDSDToPCM) && preferExclusivePCM && sharedReason == nil
             && previousDevice != nil && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
         stopTransport(keepPCMLease: samePCMRoute)
         let token = generation
         if current?.id != song.id { playbackClock.duration = song.duration }
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
+        if lostJack { pauseForOutputChange(); return }
         signalMessage = .key("status.preparing"); detailMessage = .key(song.sacd == nil ? "status.opening" : "status.readSACD")
         refreshDevices()
         guard let device = effectiveDevice else { fail(.key("output.unavailable")); return }
+        if continuingOnJack, let previousJack, !isCurrentJack(previousJack) {
+            pauseForOutputChange(); return
+        }
         if samePCMRoute, previousDevice?.id != device.id || previousDevice?.uid != device.uid {
             pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared")
         }
         routeUID = device.uid
+        expectedJack = song.url.isFileURL && HAL.builtInOutput(device.id) == .headphones ? device : nil
         transportTask = Task { [weak self] in
             do {
                 await ExclusiveAudioControl.drain()
@@ -803,6 +878,7 @@ final class MuseModel: ObservableObject {
                 else { url = song.url }
                 try Task.checkCancellation()
                 guard let self, self.generation == token else { return }
+                if self.expectedJack != nil, !self.isCurrentJack(device) { self.pauseForOutputChange(); return }
                 if self.requiresIntegerOutput(song) {
                     do {
                         let session = try await ExclusiveIntegerSession(flac: url, device: device, start: seconds)
@@ -818,7 +894,7 @@ final class MuseModel: ObservableObject {
                     return
                 }
                 if !song.isDSD {
-                    self.configurePCMAccess(device, sharedReason: sharedReason)
+                    guard self.configurePCMAccess(device, sharedReason: sharedReason) else { return }
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
                     if self.matchingThisRoute {
                         self.detailMessage = .key("rate.matching")
@@ -829,8 +905,8 @@ final class MuseModel: ObservableObject {
                     }
                     if self.pcmLease != nil || (sharedReason == nil && ExclusiveFilePlayer.isLocalCandidate(url)) {
                         do {
-                            let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song),
-                                                               directSpeaker: self.pcmLease != nil && !HAL.usb(device.id)) { [weak self] promoted in
+                            let file = try ExclusiveFilePlayer(url: url, device: device, start: seconds, volume: self.localRenderVolume, gain: self.gain(for: song),
+                                                               directBuiltIn: self.pcmLease != nil && HAL.builtInOutput(device.id) != nil) { [weak self] promoted in
                                 guard let self, self.generation == token, self.exclusiveFile != nil else { return }
                                 self.fileFinished(promoted: promoted)
                             }
@@ -876,7 +952,7 @@ final class MuseModel: ObservableObject {
                         reason = .literal(error.localizedDescription)
                     }
                 }
-                self.configurePCMAccess(device, sharedReason: sharedReason)
+                guard self.configurePCMAccess(device, sharedReason: sharedReason) else { return }
                 if self.preferDSDPCMRate, HAL.usb(device.id) {
                     self.detailMessage = .key("rate.choosing")
                     let failures = try await PCMRateMatch.preferDSDConversionRates { rate in
@@ -889,8 +965,8 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.volume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head,
-                                           directSpeaker: self.pcmLease != nil && HAL.builtInSpeaker(device.id)) { [weak self] message in
+                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.localRenderVolume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head,
+                                           directBuiltIn: self.pcmLease != nil && HAL.builtInOutput(device.id) != nil) { [weak self] message in
                     guard let self, self.generation == token else { return }
                     if let message { self.fail(.literal(message)) } else { self.trackFinished() }
                 }
@@ -1030,6 +1106,7 @@ final class MuseModel: ObservableObject {
         } else { trackFinished() }
     }
     private func updateClock() {
+        if playing, pcmLease?.headphoneRouteIsValid == false { pauseForOutputChange(); return }
         guard playing, nativeScrubID == nil else { return }
         if let remoteLAN, remoteLAN.managed { position = remoteLAN.position; return }
         if let integerPCM {
