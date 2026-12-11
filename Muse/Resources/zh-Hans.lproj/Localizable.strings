@@ -206,7 +206,9 @@
 "volume.speaker.help" = "下次取得独占时，Muse 会解除内置扬声器静音并将设备音量设为 100%。请先调低 Muse 自身音量；释放输出时恢复原来的设备音量和静音状态。";
 "volume.device.unavailable" = "无法访问所选输出设备的音量或静音状态";
 "volume.headphones.manage" = "独占时接管耳机孔音量";
-"volume.headphones.help" = "从下次独占起，播放器滑杆和音量键直接调节耳机孔音量。Muse 会为这个耳机孔记住你设定的值，释放时恢复系统原来的音量和静音状态。";
+"volume.headphones.help" = "从下次独占起，滑杆控制耳机孔音量。硬件降到 0.01% 后，继续向左可额外衰减最多 30 dB。Muse 会为这个耳机孔记住设置，释放时恢复系统原来的音量和静音状态。";
+"volume.jack.software" = "软件 dB";
+"volume.jack.hardware" = "硬件 %";
 "volume.headphones.level" = "耳机孔设备音量";
 "volume.keys.help" = "请在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Muse。PCM 播放期间，即使使用共享输出或 Muse 在后台，音量键和静音键也会控制 Muse。暂停或直通播放时，按键由 macOS 处理。";
 "volume.keys.failed" = "未能接管键盘音量键。请检查 Muse 的辅助功能权限，然后重新打开 Muse。";

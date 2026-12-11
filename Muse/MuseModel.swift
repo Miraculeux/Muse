@@ -86,7 +86,7 @@ final class MuseModel: ObservableObject {
     var hardwareVolume: Bool { isDoP || integerPCM != nil }
     var acceptsVolumeKeys: Bool {
         guard playing, !hardwareVolume else { return false }
-        return current.map(isLocalPCMFile) == true || streamed != nil || pcmLease?.held == true || remoteLAN?.pcmOutputVolume != nil
+        return preparingManagedJack || current.map(isLocalPCMFile) == true || streamed != nil || pcmLease?.held == true || remoteLAN?.pcmOutputVolume != nil
     }
     func requestVolumeKeys() { mediaKeys?.requestVolumeKeys() }
     func reportVolumeKeyFailure() { noticeMessage = .key("volume.keys.failed") }
@@ -129,19 +129,40 @@ final class MuseModel: ObservableObject {
         didSet { preferences.set(manageHeadphoneVolume, forKey: "manageHeadphoneVolume") }
     }
     var headphoneDeviceLevel: Float? { pcmLease?.headphoneLevel }
-    private var localRenderVolume: Double { headphoneDeviceLevel == nil ? volume : 1 }
+    private(set) var preparingManagedJack = false
+    var volumeKeyJackUID: String? { preparingManagedJack ? expectedJack?.uid : (jackVolume != nil ? pcmDevice?.uid : nil) }
+    enum JackKey { case up, down, mute }
+    private var pendingJackKeys: [JackKey] = []
+    func handleJackKey(_ key: JackKey) {
+        if preparingManagedJack { pendingJackKeys.append(key); return }
+        guard let jackVolume else { noticeMessage = .key("volume.device.unavailable"); return }
+        switch key {
+        case .up: setJackVolume(jackVolume.nudged(up: true))
+        case .down: setJackVolume(jackVolume.nudged(up: false))
+        case .mute: toggleMute()
+        }
+    }
+    private var jackSoftwareDB: Int?
+    var jackVolume: JackVolume? { headphoneDeviceLevel.map { level in jackSoftwareDB.map(JackVolume.software) ?? .hardware(level) } }
+    private var localRenderVolume: Double { jackVolume?.gain ?? volume }
     var outputMuted: Bool { headphoneDeviceLevel.map { $0 == 0 } ?? (volume == 0) }
-    func setHeadphoneDeviceLevel(_ level: Float) {
-        guard let pcmLease, let device = pcmDevice, pcmLease.headphoneLevel != nil else {
+    func setJackVolume(_ next: JackVolume) {
+        guard let pcmLease, let device = pcmDevice, let previous = jackVolume else {
             noticeMessage = .key("volume.device.unavailable"); return
         }
         do {
-            let previous = pcmLease.headphoneLevel
-            try pcmLease.setHeadphoneLevel(level)
-            if level == 0, let previous, previous > 0 {
-                preferences.set(previous, forKey: "jackBeforeMute.\(device.uid)")
+            guard pcmLease.headphoneRouteIsValid else { throw MuseError.message(L10n.text("volume.device.unavailable")) }
+            if case .software(let db) = next, !(-30 ... -1).contains(db) { throw MuseError.message(L10n.text("volume.invalid")) }
+            guard next != previous else { return }
+            // Attenuate before unmuting or raising hardware; release attenuation only after the hardware write.
+            if next.gain < previous.gain { applyLocalGain(next.gain) }
+            if next.scalar != previous.scalar { try pcmLease.setHeadphoneLevel(next.scalar) }
+            if next.gain > previous.gain { applyLocalGain(next.gain) }
+            if case .software(let db) = next { jackSoftwareDB = db } else { jackSoftwareDB = nil }
+            if next == .hardware(0) {
+                preferences.set(previous.stored, forKey: "jackCombinedBeforeMute.\(device.uid)")
             }
-            preferences.set(level, forKey: "jackOutputLevel.\(device.uid)")
+            preferences.set(next.stored, forKey: "jackCombinedLevel.\(device.uid)")
             objectWillChange.send()
         } catch {
             // A partial HAL write can change the audible gain. Stop and restore the lease snapshot.
@@ -215,20 +236,29 @@ final class MuseModel: ObservableObject {
     private var pcmDevice: MuseDevice?
     private var expectedJack: MuseDevice?
     private var nextRateRead = Date.distantPast
+    private func applyLocalGain(_ value: Double) {
+        native?.volume = Float(value)
+        streamed?.outputGain.set(volume: value, gain: gain(for: current))
+        exclusiveFile?.setVolume(value)
+    }
     @Published var volume: Double {
         didSet {
             if volume == 0, oldValue > 0 { preferences.set(oldValue, forKey: "volumeBeforeMute") }
             preferences.set(volume, forKey: "volume")
-            native?.volume = Float(localRenderVolume); streamed?.outputGain.set(volume: localRenderVolume, gain: gain(for: current))
-            exclusiveFile?.setVolume(localRenderVolume)
+            applyLocalGain(localRenderVolume)
             remoteLAN?.setVolume(volume)
         }
     }
     func toggleMute() {
         guard !hardwareVolume else { return }
-        if let level = headphoneDeviceLevel, let device = pcmDevice {
-            let previous = preferences.object(forKey: "jackBeforeMute.\(device.uid)") as? Float
-            setHeadphoneDeviceLevel(level > 0 ? 0 : (previous ?? Float(MuseVolumeScale.jackFinePercent / 100)))
+        if let level = jackVolume, let device = pcmDevice {
+            if level != .hardware(0) { setJackVolume(.hardware(0)); return }
+            do {
+                let saved = try JackVolume.saved(in: preferences, key: "jackCombinedBeforeMute.\(device.uid)")
+                    ?? JackVolume.saved(in: preferences, key: "jackBeforeMute.\(device.uid)", hardwareOnly: true)
+                guard saved != .hardware(0) else { throw MuseError.message(L10n.text("volume.invalid")) }
+                setJackVolume(saved ?? .software(-30))
+            } catch { fail(.literal(error.localizedDescription)) }
             return
         }
         volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
@@ -512,18 +542,38 @@ final class MuseModel: ObservableObject {
         pcmDevice = device
         if let expectedJack, !isCurrentJack(expectedJack) { pauseForOutputChange(); return false }
         if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return true }
-        guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else { return true }
-        if pcmLease?.held == true { accessNote = .key("status.exclusive"); return true }
+        guard preferExclusivePCM, HAL.supportsPreferredPCMAccess(device.id) else {
+            if preparingManagedJack { pauseForOutputChange(); return false }
+            return true
+        }
+        if let pcmLease {
+            if pcmLease.held { accessNote = .key("status.exclusive"); return true }
+            if pcmLease.isHeadphoneJack { pauseForOutputChange(); return false }
+        }
         do {
+            let managingJack = preparingManagedJack
+            let combined = managingJack ? try JackVolume.saved(in: preferences, key: "jackCombinedLevel.\(device.uid)")
+                ?? JackVolume.saved(in: preferences, key: "jackOutputLevel.\(device.uid)", hardwareOnly: true) : nil
+            let legacy = managingJack && combined == nil
+                ? try JackVolume.saved(in: preferences, key: "headphoneLevel.\(device.uid)", hardwareOnly: true) : nil
             pcmLease = try PCMExclusiveLease(device: device, manageSpeakerVolume: manageSpeakerVolume,
-                                             manageHeadphoneVolume: manageHeadphoneVolume,
-                                             savedHeadphoneLevel: preferences.object(forKey: "jackOutputLevel.\(device.uid)") as? Float,
-                                             legacyHeadphoneLevel: preferences.object(forKey: "headphoneLevel.\(device.uid)") as? Float,
-                                             softwareVolume: volume, requireHeadphoneJack: expectedJack != nil)
+                                             manageHeadphoneVolume: managingJack,
+                                             savedHeadphoneLevel: combined?.scalar, legacyHeadphoneLevel: legacy?.scalar,
+                                             softwareVolume: volume, expectingHeadphoneJack: expectedJack != nil)
+            if case .software(let db) = combined { jackSoftwareDB = db } else { jackSoftwareDB = nil }
             accessNote = .key("status.exclusive")
+            preparingManagedJack = false
+            let keys = pendingJackKeys
+            pendingJackKeys.removeAll()
+            for key in keys {
+                handleJackKey(key)
+                if !playing { return false }
+            }
+        } catch PCMExclusiveLease.RouteError.sourceChanged {
+            pauseForOutputChange(); return false
         } catch {
             if let expectedJack, !isCurrentJack(expectedJack) { pauseForOutputChange(); return false }
-            if manageHeadphoneVolume, expectedJack != nil {
+            if preparingManagedJack {
                 fail(.key("exclusive.startFailed", .literal(error.localizedDescription))); return false
             }
             accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription))
@@ -754,6 +804,7 @@ final class MuseModel: ObservableObject {
     }
 
     private func stopTransport(keepPCMLease: Bool = false) {
+        pendingJackKeys.removeAll(); preparingManagedJack = false
         if remoteLAN?.managed == true { remoteLAN?.stopAudio() }
         cancelHead()
         nativeScrubID = nil
@@ -833,6 +884,7 @@ final class MuseModel: ObservableObject {
         let head = seconds == 0 && headSongID == song.id ? nextHead : nil
         let previousDevice = pcmDevice
         let previousJack = expectedJack
+        let pendingKeys = pendingJackKeys
         let continuingOnJack = previousJack != nil && (selectedUID.isEmpty || selectedUID == previousJack?.uid)
         if continuingOnJack, let sharedReason, headphoneDeviceLevel != nil { fail(sharedReason); return }
         let lostJack = continuingOnJack && pcmLease?.headphoneRouteIsValid == false
@@ -858,6 +910,11 @@ final class MuseModel: ObservableObject {
         }
         routeUID = device.uid
         expectedJack = song.url.isFileURL && HAL.builtInOutput(device.id) == .headphones ? device : nil
+        preparingManagedJack = expectedJack != nil && pcmLease == nil && preferExclusivePCM && manageHeadphoneVolume
+            && sharedReason == nil && !requiresIntegerOutput(song)
+        if preparingManagedJack, previousJack?.uid == expectedJack?.uid, previousJack?.id == expectedJack?.id {
+            pendingJackKeys = pendingKeys
+        }
         transportTask = Task { [weak self] in
             do {
                 await ExclusiveAudioControl.drain()

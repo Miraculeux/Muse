@@ -419,17 +419,10 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(MuseModel(preferences: prefs, activate: false).replayGainMode, .album)
     }
     func testVolumeSliderQuantizationPreservesStepsAndClampsRange() {
-        let jack = MuseVolumeControl.Unit.jackPercent
-        XCTAssertGreaterThan(jack.sliderPosition(0.01), 7)
-        XCTAssertGreaterThan(jack.sliderPosition(0.1), 25)
-        XCTAssertEqual(jack.sliderPosition(1), 50, accuracy: 0.2)
         XCTAssertEqual(MuseVolumeScale.jackStep(at: 0.1, increasing: false), 0.01)
         let boundary = Double(Float(0.01)) * 100
         XCTAssertEqual(MuseVolumeScale.jackStep(at: boundary, increasing: true), 0.1)
         XCTAssertEqual(MuseVolumeScale.jackStep(at: boundary, increasing: false), 0.01)
-        for percent in [0.0, 0.01, 0.1, 1, 50, 100] {
-            XCTAssertEqual(jack.level(at: jack.sliderPosition(percent)), percent, accuracy: 0.000001)
-        }
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.6, in: -60...0, step: 1), -21)
         XCTAssertEqual(MuseVolumeScale.sliderValue(-20.4, in: -60...0, step: 1), -20)
         XCTAssertEqual(MuseVolumeScale.sliderValue(-21.6, in: -60...0, step: 1), -22)
@@ -438,6 +431,40 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(MuseVolumeScale.sliderValue(19.1, in: 0...100, step: 2.5), 20)
         XCTAssertEqual(MuseVolumeScale.sliderValue(4.9, in: -7...5, step: 2.5), 5)
         XCTAssertEqual(MuseVolumeScale.sliderValue(100, in: 0...100, step: 30), 100)
+    }
+
+    func testJackVolumeZonesAndMuteBoundary() throws {
+        var level = JackVolume.hardware(JackVolume.minimum)
+        XCTAssertEqual(level.gain, 1)
+        for db in 1...30 {
+            let quieter = level.nudged(up: false)
+            XCTAssertEqual(quieter.scalar, JackVolume.minimum)
+            XCTAssertEqual(quieter.gain, pow(10, -Double(db) / 20), accuracy: 0.000001)
+            XCTAssertEqual(quieter.nudged(up: true), level)
+            XCTAssertEqual(JackVolume(position: quieter.position), quieter)
+            XCTAssertEqual(try JackVolume(stored: quieter.stored), quieter)
+            level = quieter
+        }
+
+        XCTAssertEqual(level.nudged(up: false), .hardware(0))
+        XCTAssertEqual(JackVolume.hardware(0).nudged(up: true), level)
+        for scalar: Float in [0, 0.0001, 0.001, 0.01, 0.5, 1] {
+            let hardware = JackVolume.hardware(scalar)
+            XCTAssertEqual(JackVolume(position: hardware.position), hardware)
+        }
+    }
+
+    func testSavedJackLevelDistinguishesMissingFromInvalid() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        XCTAssertNil(try JackVolume.saved(in: prefs, key: "level"))
+        for invalid: Any in ["-20", true, 2, -40, -1.5] {
+            prefs.set(invalid, forKey: "level")
+            XCTAssertThrowsError(try JackVolume.saved(in: prefs, key: "level"))
+        }
+        prefs.set(-20, forKey: "level")
+        XCTAssertEqual(try JackVolume.saved(in: prefs, key: "level"), .software(-20))
+        XCTAssertThrowsError(try JackVolume.saved(in: prefs, key: "level", hardwareOnly: true))
     }
 
     @MainActor func testDecibelVolumeStepsAreSymmetricAndPreserveMuteAndPreferences() throws {

@@ -88,6 +88,10 @@ struct MuseEQEditor: View {
         }
     }
 
+    private func setPreamp(_ value: Double) {
+        draft.eq.preamp = MuseVolumeScale.sliderValue(value, in: -30...30, step: 0.1)
+    }
+
     @ViewBuilder private var presetControls: some View {
         Menu(L10n.text("eq.presets")) {
             Button(L10n.text("eq.new")) { replace(HeadphonePreset(name: "", eq: .flat)) }
@@ -112,7 +116,20 @@ struct MuseEQEditor: View {
         EQResponseView(eq: draft.eq)
         HStack {
             Text(L10n.text("eq.preamp"))
-            Slider(value: $draft.eq.preamp, in: -30...30, step: 0.1)
+            Slider(value: Binding(get: { draft.eq.preamp }, set: setPreamp), in: -30...30)
+                .accessibilityLabel(L10n.text("eq.preamp"))
+                .accessibilityValue("\(draft.eq.preamp.formatted()) dB")
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .downArrow, .upArrow]) { press in
+                    setPreamp(draft.eq.preamp + (press.key == .rightArrow || press.key == .upArrow ? 0.1 : -0.1))
+                    return .handled
+                }
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: setPreamp(draft.eq.preamp + 0.1)
+                    case .decrement: setPreamp(draft.eq.preamp - 0.1)
+                    @unknown default: break
+                    }
+                }
             EQNumber(value: $draft.eq.preamp, width: 58)
                 .id(fieldsRevision).accessibilityLabel(L10n.text("eq.preamp"))
             Text("dB")

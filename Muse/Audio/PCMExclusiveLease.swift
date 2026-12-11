@@ -2,6 +2,7 @@ import CoreAudio
 import Foundation
 
 final class PCMExclusiveLease {
+    enum RouteError: Error { case sourceChanged }
     private let owner: () -> pid_t?
     private let setOwner: (pid_t) throws -> Void
     private var restoreVolume: (() throws -> Void)?
@@ -17,15 +18,15 @@ final class PCMExclusiveLease {
 
     convenience init(device: MuseDevice, manageSpeakerVolume: Bool = false, manageHeadphoneVolume: Bool = false,
                      savedHeadphoneLevel: Float? = nil, legacyHeadphoneLevel: Float? = nil,
-                     softwareVolume: Double = 1, requireHeadphoneJack: Bool = false) throws {
+                     softwareVolume: Double = 1, expectingHeadphoneJack: Bool) throws {
         try self.init(owner: {
             guard HAL.uid(device.id) == device.uid, HAL.alive(device.id) else { return nil }
             return HAL.value(device.id, kAudioDevicePropertyHogMode, zero: pid_t(-1))
         }, setOwner: { try HAL.set(device.id, kAudioDevicePropertyHogMode, $0) })
         let output = HAL.builtInOutput(device.id)
-        if requireHeadphoneJack, output != .headphones {
+        if (output == .headphones) != expectingHeadphoneJack {
             release()
-            throw MuseError.message(L10n.text("volume.device.unavailable"))
+            throw RouteError.sourceChanged
         }
         if output == .headphones { headphoneDevice = device }
         guard (manageSpeakerVolume && output == .speaker) || (manageHeadphoneVolume && isHeadphoneJack) else { return }

@@ -206,7 +206,9 @@
 "volume.speaker.help" = "On the next exclusive session, Muse unmutes the built-in speakers and sets their device level to 100%. Start with the Muse volume low. Releasing the output restores the previous device volume and mute state.";
 "volume.device.unavailable" = "Cannot access the selected device’s volume or mute state";
 "volume.headphones.manage" = "Manage the headphone jack level during exclusive playback";
-"volume.headphones.help" = "From the next exclusive session, the player slider and volume keys adjust the jack level directly. Muse remembers your setting for this jack and restores the system level and mute state on release.";
+"volume.headphones.help" = "From the next exclusive session, the slider controls the jack. Below 0.01% hardware volume, the software zone adds up to 30 dB of attenuation. Muse remembers the setting for this jack and restores the system level and mute state on release.";
+"volume.jack.software" = "Software dB";
+"volume.jack.hardware" = "Hardware %";
 "volume.headphones.level" = "Headphone jack level";
 "volume.keys.help" = "Allow Muse in System Settings → Privacy & Security → Accessibility. While PCM is playing, volume and mute keys control Muse, even in shared mode or in the background. When paused or using passthrough, the keys control macOS.";
 "volume.keys.failed" = "Could not activate keyboard volume controls. Check Muse’s Accessibility permission and reopen Muse.";

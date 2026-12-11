@@ -268,6 +268,33 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertEqual(model.signalDetail, L10n.text("status.chooseOutput"))
     }
 
+    @MainActor func testHeldJackKeyCannotChangeSharedVolumeDuringRouteSwitch() throws {
+        let devices = AudioOutputs.list()
+        guard let jack = devices.first(where: { HAL.builtInOutput($0.id) == .headphones }),
+              let speaker = devices.first(where: { HAL.builtInOutput($0.id) == .speaker }) else {
+            throw XCTSkip("Requires a visible jack and speakers")
+        }
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(jack.uid, forKey: "outputUID")
+        prefs.set(true, forKey: "manageHeadphoneVolume")
+        let model = MuseModel(preferences: prefs, activate: false)
+        defer { model.shutdown() }
+        let song = Song(url: URL(fileURLWithPath: "/not-opened.wav"), title: "", artist: "", album: "", albumArtist: "",
+                        disc: 1, number: 1, duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        var keys = VolumeKeyRouter()
+        let original = model.volume
+        model.play([song], at: 0)
+        XCTAssertTrue(keys.handle(0x0a00, on: model))
+        XCTAssertEqual(model.volume, original)
+        model.chooseDevice(speaker.uid)
+        XCTAssertTrue(keys.handle(0x0a01, on: model))
+        XCTAssertEqual(model.volume, original)
+        XCTAssertTrue(keys.handle(0x0b00, on: model))
+        XCTAssertTrue(keys.handle(0x0a00, on: model))
+        XCTAssertGreaterThan(model.volume, original)
+    }
+
     @MainActor private func checkBuiltInLease(_ kind: HAL.BuiltInOutput) async throws {
         let device = try XCTUnwrap(AudioOutputs.list().first { HAL.builtInOutput($0.id) == kind })
         guard HAL.value(device.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)) == -1,
@@ -315,6 +342,12 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         }
         let coldStart = ContinuousClock.now
         model.play([song, nextSong], at: 0)
+        if kind == .headphones {
+            var keys = VolumeKeyRouter()
+            XCTAssertTrue(keys.handle(0x0a00, on: model))
+            XCTAssertTrue(keys.handle(0x0b00, on: model))
+            XCTAssertEqual(model.volume, 0)
+        }
         try await expectPlayback(after: 0.1)
         let latency = coldStart.duration(to: .now)
         print("Built-in \(kind) cold start to advancing clock: \(latency)")
@@ -323,18 +356,15 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertTrue(model.outputIsExclusive)
         XCTAssertEqual(model.volume, 0)
         if kind == .headphones {
-            XCTAssertTrue(model.outputMuted)
-            var keys = VolumeKeyRouter()
-            XCTAssertTrue(keys.handle(0x0a00, on: model))
-            XCTAssertTrue(keys.handle(0x0b00, on: model))
             XCTAssertEqual(try XCTUnwrap(deviceVolume()), 0.0001, accuracy: 0.00001)
             XCTAssertFalse(model.outputMuted)
+            XCTAssertEqual(model.jackVolume, .software(-30))
             XCTAssertEqual(model.volume, 0)
             model.toggleMute()
             XCTAssertEqual(deviceMute(), 1)
             model.toggleMute()
             XCTAssertEqual(model.headphoneDeviceLevel, 0.0001)
-            model.toggleMute()
+            XCTAssertEqual(model.jackVolume, .software(-30))
         } else {
             XCTAssertEqual(deviceVolume(), 1)
             XCTAssertEqual(deviceMute(), 0)
@@ -369,8 +399,8 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             XCTAssertEqual(model.position, paused)
             try await expectPlayback(after: paused)
             if kind == .headphones {
-                XCTAssertEqual(model.headphoneDeviceLevel, 0)
-                XCTAssertEqual(deviceMute(), 1)
+                XCTAssertEqual(model.jackVolume, .software(-30))
+                XCTAssertEqual(deviceMute(), 0)
             }
             switch model.accessNote {
             case .format("status.exclusive", _): XCTAssertEqual(owner(), getpid())
@@ -379,6 +409,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             default: XCTFail("Resume did not request exclusive access: \(model.signalDetail)")
             }
         }
+        if kind == .headphones { model.toggleMute() }
         model.seek(7.5)
         let transition = ContinuousClock.now.advanced(by: .seconds(3))
         while model.current == song, ContinuousClock.now < transition { try await Task.sleep(for: .milliseconds(20)) }
@@ -406,18 +437,25 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             try await expectPlayback(after: 0.1)
             XCTAssertEqual(model.headphoneDeviceLevel, 0)
             // A rejected edit must end the session and restore the pre-session device state.
-            model.setHeadphoneDeviceLevel(.nan)
+            model.setJackVolume(.hardware(.nan))
             XCTAssertFalse(model.playing)
             XCTAssertEqual(owner(), -1)
             XCTAssertEqual(deviceVolume(), originalVolume)
             XCTAssertEqual(deviceMute(), originalMute)
-            XCTAssertEqual(prefs.object(forKey: "jackOutputLevel.\(device.uid)") as? Float, 0)
-            prefs.set(Float(2), forKey: "jackOutputLevel.\(device.uid)")
+            XCTAssertEqual(prefs.object(forKey: "jackCombinedLevel.\(device.uid)") as? Double, 0)
+            prefs.set("invalid", forKey: "jackCombinedLevel.\(device.uid)")
             model.play([song], at: 0)
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
             while model.playing, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             XCTAssertFalse(model.playing, "Do not switch to shared gain when the requested jack level cannot be applied")
             XCTAssertEqual(owner(), -1)
+            XCTAssertThrowsError(try PCMExclusiveLease(device: device, manageHeadphoneVolume: true,
+                                                       expectingHeadphoneJack: false)) { error in
+                XCTAssertTrue(error is PCMExclusiveLease.RouteError)
+            }
+            XCTAssertEqual(owner(), -1)
+            XCTAssertEqual(deviceVolume(), originalVolume)
+            XCTAssertEqual(deviceMute(), originalMute)
         }
     }
 

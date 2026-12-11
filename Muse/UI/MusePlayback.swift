@@ -99,12 +99,8 @@ struct MusePlayer: View {
                     .accessibilityLabel(L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
                     .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
                 Group {
-                    if let level = model.headphoneDeviceLevel {
-                        MuseVolumeControl(value: Double(level) * 100, range: 0...100,
-                                          step: MuseVolumeScale.jackStepPercent, fineStep: MuseVolumeScale.jackFinePercent,
-                                          unit: .jackPercent, muted: level == 0, live: true,
-                                          detail: L10n.text("volume.headphones.level"),
-                                          commit: { model.setHeadphoneDeviceLevel(Float($0 / 100)) })
+                    if let level = model.jackVolume {
+                        JackVolumeControl(value: level, commit: model.setJackVolume)
                     } else {
                         MuseVolumeControl(value: model.volumeDecibels, range: MuseVolumeScale.range,
                                           step: 1, fineStep: 0.1, unit: .decibels, muted: model.volume == 0, live: true,
@@ -112,7 +108,7 @@ struct MusePlayer: View {
                                           commit: model.setVolumeDecibels)
                     }
                 }.frame(width: 280)
-            }.foregroundStyle(.secondary).disabled(model.hardwareVolume)
+            }.foregroundStyle(.secondary).disabled(model.hardwareVolume || model.preparingManagedJack)
                 .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))
             Button(action: showOutput) {
                 VStack(alignment: .leading, spacing: 3) {

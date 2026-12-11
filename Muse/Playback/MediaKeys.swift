@@ -3,32 +3,31 @@ import IOKit.hidsystem
 import MediaPlayer
 
 struct VolumeKeyRouter {
-    private var captured = Set<Int32>()
+    private enum Target: Equatable { case jack(String), software }
+    private var captured: [Int32: Target] = [:]
 
     @MainActor mutating func handle(_ data: Int, on model: MuseModel) -> Bool {
         let key = Int32(truncatingIfNeeded: data >> 16)
         guard key == NX_KEYTYPE_SOUND_UP || key == NX_KEYTYPE_SOUND_DOWN || key == NX_KEYTYPE_MUTE else { return false }
         let repeating = data & 1 != 0
+        let target = model.volumeKeyJackUID.map(Target.jack) ?? .software
         switch (data >> 8) & 0xff {
-        case 0x0b: return captured.remove(key) != nil
+        case 0x0b: return captured.removeValue(forKey: key) != nil
         case 0x0a:
             if repeating {
-                guard captured.contains(key) else { return false }
-                guard model.acceptsVolumeKeys else { return true }
+                guard let original = captured[key] else { return false }
+                guard model.acceptsVolumeKeys, original == target else { return true }
             } else {
-                captured.remove(key)
+                captured.removeValue(forKey: key)
                 guard model.acceptsVolumeKeys else { return false }
-                captured.insert(key)
+                captured[key] = target
             }
         default: return false
         }
-        if let level = model.headphoneDeviceLevel, key != NX_KEYTYPE_MUTE {
-            let up = key == NX_KEYTYPE_SOUND_UP
-            let step = MuseVolumeScale.jackStep(at: Double(level) * 100, increasing: up)
-            let change = up ? step : -step
-            let percent = MuseVolumeScale.sliderValue(Double(level) * 100 + change, in: 0...100,
-                                                     step: MuseVolumeScale.jackFinePercent)
-            model.setHeadphoneDeviceLevel(Float(percent / 100))
+        if case .jack = target {
+            if key != NX_KEYTYPE_MUTE || !repeating {
+                model.handleJackKey(key == NX_KEYTYPE_MUTE ? .mute : (key == NX_KEYTYPE_SOUND_UP ? .up : .down))
+            }
             return true
         }
         let floor = MuseVolumeScale.range.lowerBound
