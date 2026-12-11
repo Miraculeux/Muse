@@ -43,6 +43,7 @@ enum IOStreaming {
     /// Create a sibling temp file, hand it to `build`, then atomically swap
     /// it in for `url`. Cleans up the temp file on failure.
     static func writeAtomically(to url: URL, build: (URL) throws -> Void) throws {
+        let url = url.resolvingSymlinksInPath()
         let tmp = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
@@ -55,9 +56,11 @@ enum IOStreaming {
         }
     }
 
-    /// Fetch a file's size via stat; returns 0 if unavailable.
-    static func fileSize(of url: URL) -> UInt64 {
-        let n = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? nil
-        return n ?? 0
+    static func fileSize(of url: URL) throws -> UInt64 {
+        var attributes = stat()
+        guard stat(url.path, &attributes) == 0 else {
+            throw POSIXError(.init(rawValue: errno) ?? .EIO)
+        }
+        return UInt64(attributes.st_size)
     }
 }

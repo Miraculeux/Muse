@@ -181,7 +181,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertTrue(keys.handle(mute | 1, on: model))
         XCTAssertEqual(model.volume, 0)
         model.replayGainMode = .album
-        model.removeQueued(at: [0])
+        model.removeQueued(at: [model.history.count + 1])
         try await wait { model.current == songs[2] }
         XCTAssertEqual(model.playCounts, [songs[0].id: 1])
         XCTAssertEqual(starts, 1)

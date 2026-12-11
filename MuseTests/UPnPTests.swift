@@ -120,6 +120,11 @@ final class UPnPTests: XCTestCase {
             XCTAssertEqual(response.statusCode, 416); XCTAssertTrue(body.isEmpty)
             XCTAssertEqual(response.value(forHTTPHeaderField: "Content-Range"), "bytes */200000")
         }
+        var caseInsensitiveRange = URLRequest(url: url)
+        caseInsensitiveRange.setValue("Bytes=3-5", forHTTPHeaderField: "Range")
+        let partial = try await UPnPClient.request(caseInsensitiveRange)
+        XCTAssertEqual(partial.1.statusCode, 206)
+        XCTAssertEqual(partial.0, bytes.subdata(in: 3..<6))
         var head = URLRequest(url: url); head.httpMethod = "HEAD"
         let (empty, headers) = try await UPnPClient.request(head)
         XCTAssertTrue(empty.isEmpty); XCTAssertEqual(headers.value(forHTTPHeaderField: "Content-Length"), "200000")
@@ -423,6 +428,21 @@ final class UPnPTests: XCTestCase {
             XCTAssertEqual(controller.error, L10n.text("upnp.disconnected"))
             XCTAssertFalse(controller.busy)
             XCTAssertEqual(leases, 0)
+        }
+    }
+
+    @MainActor func testRejectedURILeavesExistingRendererPlaybackAlone() async throws {
+        let fixture = UPnPTestRenderer()
+        await fixture.rejectTransportURI()
+        let activity = PlaybackActivity(begin: { _ in NSObject() }, end: { _ in })
+        try await withController(fixture, activity: activity) { controller, renderer, tracks in
+            await fixture.reportState("PLAYING", position: 1)
+            controller.play([tracks[0]], on: renderer)
+            try await wait { !controller.busy && controller.error != nil }
+            let stops = await fixture.stopRequests, state = await fixture.state
+            XCTAssertEqual(stops, 0)
+            XCTAssertEqual(state, "PLAYING")
+            XCTAssertFalse(controller.canSeek)
         }
     }
 
@@ -1168,6 +1188,7 @@ private actor UPnPTestRenderer {
     var rejectEvents = false
     var rejectTransportEvents = false
     var rejectPlay = false
+    private var rejectURI = false
     var pulled = Data()
     var subscriptions: [String: (URL, UInt32)] = [:]
     var subscriptionAttempts = 0
@@ -1265,6 +1286,7 @@ private actor UPnPTestRenderer {
     func rejectSubscriptions() { rejectEvents = true }
     func rejectTransportSubscriptions() { rejectTransportEvents = true }
     func rejectPlayback() { rejectPlay = true }
+    func rejectTransportURI() { rejectURI = true }
     func rejectVolumeChanges() { rejectVolume = true }
     func rejectVolumeQueries() { rejectVolumeQuery = true }
     func firstCallback() -> (String, URL)? { subscriptions.first.map { ($0.key, $0.value.0) } }
@@ -1337,6 +1359,7 @@ private actor UPnPTestRenderer {
             switch action.name {
             case "GetProtocolInfo": values = [("Source", ""), ("Sink", "http-get:*:audio/flac:*,http-get:*:*:*")]
             case "SetAVTransportURI":
+                if rejectURI { return .xml(UPnP.fault(UPnP.Fault(code: 714, text: "Unsupported resource")), status: 500) }
                 uri = action.value("CurrentURI"); position = 0; state = "STOPPED"
                 let didl = try UPnPXML.parse(Data(action.value("CurrentURIMetaData").utf8))
                 guard didl.descendants("res").first?.text == uri else { return UPnPResponse(status: 400) }

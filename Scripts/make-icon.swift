@@ -1,5 +1,9 @@
 import AppKit
 
+guard CommandLine.arguments.count == 2, !CommandLine.arguments[1].isEmpty else {
+    FileHandle.standardError.write(Data("Usage: swift Scripts/make-icon.swift <output-directory>\n".utf8))
+    exit(64)
+}
 let target = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
 for base in [16, 32, 128, 256, 512] {

@@ -39,7 +39,7 @@ struct MP4File {
 
     /// Decode metadata entries + cover from `moov/udta/meta/ilst`.
     /// Summary decoding reads title/track atoms only, never the cover payload.
-    func decoded(summaryOnly: Bool = false) -> (entries: [Entry], cover: Cover?) {
+    func decoded(summaryOnly: Bool = false) throws -> (entries: [Entry], cover: Cover?) {
         guard
             let moov = topAtoms.first(where: { $0.type == "moov" }),
             let udta = moov.childContainer(type: "udta"),
@@ -47,6 +47,8 @@ struct MP4File {
             let ilst = meta.childContainer(type: "ilst")
         else { return ([], nil) }
 
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
         var out: [Entry] = []
         var cover: Cover?
 
@@ -62,7 +64,7 @@ struct MP4File {
                     var name: String?
                     for child in tag.children where child.type == "name" {
                         if Task.isCancelled { return ([], nil) }
-                        let payload = child.readPayload(from: url)
+                        let payload = try child.readPayload(from: file)
                         if payload.count >= 4 {
                             name = String(data: payload.dropFirst(4), encoding: .utf8)
                         }
@@ -76,7 +78,7 @@ struct MP4File {
                 var dataBytes: Data?
                 var dataType: UInt32 = 0
                 for c in tag.children {
-                    let payload = c.readPayload(from: url)
+                    let payload = try c.readPayload(from: file)
                     if c.type == "name" && payload.count >= 4 {
                         name = String(data: payload.dropFirst(4), encoding: .utf8)
                     } else if c.type == "data" && payload.count >= 8 {
@@ -84,15 +86,15 @@ struct MP4File {
                         dataBytes = payload.subdata(in: 8..<payload.count)
                     }
                 }
-                if let n = name, let d = dataBytes,
-                   let s = (dataType == 1) ? String(data: d, encoding: .utf8) : nil {
+                if let n = name, let d = dataBytes, dataType == 1 || dataType == 2,
+                   let s = String(data: d, encoding: dataType == 2 ? .utf16BigEndian : .utf8) {
                     out.append(Entry(key: n.uppercased(), value: s))
                 }
                 continue
             }
 
             guard let dataAtom = tag.children.first(where: { $0.type == "data" }) else { continue }
-            let payload = dataAtom.readPayload(from: url)
+            let payload = try dataAtom.readPayload(from: file)
             guard payload.count >= 8 else { continue }
             let typeIndicator = payload.subdata(in: 0..<4).beUInt32 & 0x00FFFFFF
             let value = payload.subdata(in: 8..<payload.count)
@@ -131,7 +133,7 @@ struct MP4File {
                 }
             default:
                 if let key = Self.atomToKey[tag.type],
-                   let s = String(data: value, encoding: .utf8) {
+                   let s = String(data: value, encoding: typeIndicator == 2 ? .utf16BigEndian : .utf8) {
                     out.append(.init(key: key, value: s))
                 }
             }
@@ -551,14 +553,15 @@ fileprivate struct Atom {
     /// Source: nil = comes from the on-disk file (use file handle / range).
     let inMemory: Data?
 
-    func readPayload(from url: URL) -> Data {
+    func readPayload(from file: FileHandle) throws -> Data {
         if let d = inMemory { return d.subdata(in: Int(headerLength)..<d.count) }
-        guard let h = try? FileHandle(forReadingFrom: url) else { return Data() }
-        defer { try? h.close() }
-        do {
-            try h.seek(toOffset: start + headerLength)
-            return try h.read(upToCount: Int(end - start - headerLength)) ?? Data()
-        } catch { return Data() }
+        let length = end - start - headerLength
+        try file.seek(toOffset: start + headerLength)
+        let data = try file.read(upToCount: Int(length)) ?? Data()
+        guard data.count == length else {
+            throw IOStreaming.Error.shortRead(expected: length, actual: UInt64(data.count))
+        }
+        return data
     }
 
     func fullBytes(in container: Data) -> Data {

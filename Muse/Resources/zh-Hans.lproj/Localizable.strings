@@ -252,6 +252,7 @@
 "queue.remove" = "从队列移除";
 "queue.actions" = "曲目操作";
 "queue.changed" = "播放队列已变更，请重新选择曲目。";
+"queue.restoreFailed" = "无法恢复已保存的播放队列：%1$@";
 "common.done" = "完成";
 "output.deviceSection" = "输出设备";
 "output.device" = "设备";
@@ -284,6 +285,7 @@
 "folder.addPrompt" = "加入音乐库";
 "scan.reading" = "正在读取曲库…";
 "scan.cacheError" = "曲库索引无法读取，将重新扫描：%1$@";
+"scan.cacheWriteError" = "无法保存曲库索引：%1$@";
 "scan.progress" = "已扫描 %1$@ 个文件…";
 "status.paused" = "已暂停";
 "scan.issues" = "%1$@ 项扫描提示：%2$@";

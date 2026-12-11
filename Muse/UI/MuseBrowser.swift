@@ -180,6 +180,8 @@ struct MuseCoverWall<Item: Identifiable>: View {
     let title: KeyPath<Item, String>
     let subtitle: (Item) -> String
     var play: ((Item) -> Void)? = nil
+    var reveal: ((Item) -> Void)? = nil
+    var enqueue: ((Item) -> Void)? = nil
     let open: (Item) -> Void
     @State private var selectedID: Item.ID?
     @FocusState private var focused: Bool
@@ -298,6 +300,10 @@ struct MuseCoverWall<Item: Identifiable>: View {
                                     .help(label)
                                 }
                         }
+                    }
+                    .contextMenu {
+                        if let reveal { Button(L10n.text("seeker.open")) { reveal(item) } }
+                        if let enqueue { Button(L10n.text("queue.append")) { enqueue(item) } }
                     }
                     .id(item.id)
                 }

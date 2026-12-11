@@ -225,60 +225,65 @@ private struct MuseTimeline: View {
 
 struct MuseQueue: View {
     @EnvironmentObject var model: MuseModel
+    @State private var selection: Int?
 
     var body: some View {
         let revision = model.queueRevision
-        let upcoming = model.upcoming
-        VStack(alignment: .leading, spacing: 0) {
-            if let current = model.current {
-                HStack(spacing: 12) {
-                    MuseCover(url: current.cover, radius: 5).frame(width: 52)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label(model.playing ? L10n.text("player.now") : L10n.text("tracks.current"), systemImage: "waveform")
-                            .font(.caption).foregroundStyle(Color.accentColor)
-                        MuseQueueTitle(title: current.museTitle).font(.headline)
-                        Text(current.museArtist).foregroundStyle(.secondary).font(.caption).lineLimit(1)
-                    }
-                }.padding(18)
-                Divider()
-            }
-            if upcoming.isEmpty {
-                ContentUnavailableView(L10n.text("queue.empty"), systemImage: "text.line.first.and.arrowtriangle.forward",
-                                       description: Text(L10n.text("queue.empty.help")))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    Section(L10n.text("queue.upcoming", "\(upcoming.count)")) {
-                        ForEach(Array(upcoming.enumerated()), id: \.offset) { i, song in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("\(i + 1)").font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    MuseQueueTitle(title: song.museTitle)
-                                    HStack(spacing: 6) {
-                                        Text(song.museArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        Text(museTime(song.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                                    }
-                                }
-                                Menu {
-                                    Button(L10n.text("queue.up")) { model.moveQueued(from: IndexSet(integer: i), to: i - 1, revision: revision) }
-                                        .disabled(i == 0)
-                                    Button(L10n.text("queue.down")) { model.moveQueued(from: IndexSet(integer: i), to: i + 2, revision: revision) }
-                                        .disabled(i + 1 == upcoming.count)
-                                    Divider()
-                                    if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
-                                    Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: IndexSet(integer: i), revision: revision) }
-                                } label: { Image(systemName: "ellipsis.circle") }
-                                .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))
-                            }.padding(.vertical, 3)
-                        }
-                        .onMove { model.moveQueued(from: $0, to: $1, revision: revision) }
-                        .onDelete { model.removeQueued(at: $0, revision: revision) }
-                    }
-                }.listStyle(.inset)
+        let rows = model.queueRows
+        let currentIndex = model.current == nil ? nil : model.history.count
+        if rows.isEmpty {
+            ContentUnavailableView(L10n.text("queue.empty"), systemImage: "text.line.first.and.arrowtriangle.forward",
+                                   description: Text(L10n.text("queue.empty.help")))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List(selection: $selection) {
+                ForEach(rows.indices, id: \.self) { index in
+                    let song = rows[index]
+                    HStack(spacing: 8) {
+                        row(song, at: index, current: index == currentIndex)
+                        Menu {
+                            Button(L10n.text("queue.up")) { model.moveQueued(from: [index], to: index - 1, revision: revision) }
+                                .disabled(index == 0)
+                            Button(L10n.text("queue.down")) { model.moveQueued(from: [index], to: index + 2, revision: revision) }
+                                .disabled(index + 1 == rows.count)
+                            Divider()
+                            if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
+                            Button(L10n.text("queue.remove"), role: .destructive) { model.removeQueued(at: [index], revision: revision) }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L10n.text("queue.actions"))
+                    }.tag(index)
+                }
+                .onMove { model.moveQueued(from: $0, to: $1, revision: revision) }
+                .onDelete { model.removeQueued(at: $0, revision: revision) }
+            }.listStyle(.inset)
+            .contextMenu(forSelectionType: Int.self) { _ in } primaryAction: { indices in
+                if let index = indices.first { model.playFromQueue(at: index, revision: revision) }
             }
         }
+    }
+
+    private func row(_ song: Song, at index: Int, current: Bool) -> some View {
+        HStack(spacing: 8) {
+            Group {
+                if current {
+                    Image(systemName: "waveform").foregroundStyle(Color.accentColor)
+                        .accessibilityLabel(L10n.text("tracks.current"))
+                } else {
+                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }.frame(width: 26, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 3) {
+                MuseQueueTitle(title: song.museTitle)
+                HStack(spacing: 6) {
+                    Text(song.museArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(museTime(song.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                }
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -394,7 +399,7 @@ struct MuseOutputSettings: View {
                         else if let device = model.effectiveDevice { pendingUID = device.uid; pending = value }
                     })) {
                         Text(L10n.text("dop.unknown")).tag(0)
-                        ForEach([64, 128, 256, 512], id: \.self) { Text("DSD\($0, format: .number.grouping(.never))").tag($0) }
+                        ForEach(MuseModel.dopMultipliers, id: \.self) { Text("DSD\($0, format: .number.grouping(.never))").tag($0) }
                     }.disabled(model.effectiveDevice == nil)
                     Text(L10n.text("dop.caution"))
                         .font(.callout).foregroundStyle(.secondary)

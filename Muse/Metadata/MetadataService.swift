@@ -49,7 +49,7 @@ struct MetadataService {
         case "dff":
             return try readDFF(url, summaryOnly: summaryOnly)
         case let ext where MediaFile.imageExtensions.contains(ext):
-            return readImage(url)
+            return try readImage(url)
         default: return try await readAVAsset(url, summaryOnly: summaryOnly)
         }
     }
@@ -64,8 +64,7 @@ struct MetadataService {
     /// AVAsset metadata and tech info use asynchronous loading APIs.
     func readAll(_ url: URL) async throws -> (MediaMetadata, MediaTechnicalInfo) {
         try Task.checkCancellation()
-        let fileSize = (try? FileManager.default
-            .attributesOfItem(atPath: url.path)[.size] as? Int64) ?? nil
+        let fileSize = try? Int64(IOStreaming.fileSize(of: url))
         let container = url.pathExtension.uppercased()
 
         switch url.pathExtension.lowercased() {
@@ -88,7 +87,7 @@ struct MetadataService {
                         TechnicalInfoService.from(dff: file, fileSize: fileSize)))
 
         case let ext where MediaFile.imageExtensions.contains(ext):
-            let info = (try? ImageFile.read(url)) ?? ImageFile.Info()
+            let info = try ImageFile.read(url)
             return (mediaMetadata(fromImage: info),
                     TechnicalInfoService.finalize(
                         TechnicalInfoService.from(image: info, fileSize: fileSize)))
@@ -220,7 +219,7 @@ struct MetadataService {
 
     private func readMP4(_ url: URL, summaryOnly: Bool) throws -> MediaMetadata {
         let file = try MP4File.read(url)
-        let (entries, cover) = file.decoded(summaryOnly: summaryOnly)
+        let (entries, cover) = try file.decoded(summaryOnly: summaryOnly)
         var md = MediaMetadata(
             vendor: nil,
             tags: entries.map { MediaMetadata.Tag(key: $0.key, value: $0.value) }
@@ -349,9 +348,8 @@ struct MetadataService {
 
     // MARK: - Image (EXIF/TIFF/IPTC/GPS via ImageIO)
 
-    private func readImage(_ url: URL) -> MediaMetadata {
-        let info = (try? ImageFile.read(url)) ?? ImageFile.Info()
-        return mediaMetadata(fromImage: info)
+    private func readImage(_ url: URL) throws -> MediaMetadata {
+        try mediaMetadata(fromImage: ImageFile.read(url))
     }
 
     private func writeImage(_ md: MediaMetadata, to url: URL) throws {

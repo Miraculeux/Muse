@@ -57,7 +57,7 @@ struct UPnPResponse {
             }
         } else if request.headers["if-range"] != nil { return result }
         if request.method == "GET", let range = request.headers["range"] {
-            guard range.hasPrefix("bytes="), !range.contains(",") else { return result }
+            guard range.prefix(6).lowercased() == "bytes=", !range.contains(",") else { return result }
             let parts = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
             guard parts.count == 2, total > 0 else { return unsatisfied(total) }
             let start: UInt64, end: UInt64

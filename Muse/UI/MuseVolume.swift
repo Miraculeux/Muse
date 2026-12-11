@@ -6,6 +6,19 @@ enum MuseVolumeScale {
     static let jackStepPercent = 0.1
     static let jackFinePercent = 0.01
 
+    static func savedNumber(in preferences: UserDefaults, key: String) throws -> Double? {
+        guard let object = preferences.object(forKey: key) else { return nil }
+        guard let number = object as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite else { throw MuseError.message(L10n.text("volume.invalid")) }
+        return number.doubleValue
+    }
+
+    static func savedGain(in preferences: UserDefaults, key: String) throws -> Double? {
+        guard let gain = try savedNumber(in: preferences, key: key) else { return nil }
+        guard (0...1).contains(gain) else { throw MuseError.message(L10n.text("volume.invalid")) }
+        return gain
+    }
+
     static func jackStep(at percent: Double, increasing: Bool) -> Double {
         // HAL levels arrive as Float scalars; compare on the displayed percentage grid.
         let level = sliderValue(percent, in: 0...100, step: jackFinePercent)
@@ -25,6 +38,11 @@ enum MuseVolumeScale {
         if bounded == range.upperBound { return bounded }
         return min(range.upperBound, max(range.lowerBound,
             range.lowerBound + ((bounded - range.lowerBound) / step).rounded() * step))
+    }
+
+    static func adjusted(_ value: Double, by amount: Double, in range: ClosedRange<Double>) -> Double {
+        if value == -.infinity { return amount > 0 ? range.lowerBound : value }
+        return min(range.upperBound, max(range.lowerBound, value + amount))
     }
 }
 
@@ -49,12 +67,11 @@ enum JackVolume: Equatable {
         else { throw MuseError.message(L10n.text("volume.invalid")) }
     }
     static func saved(in preferences: UserDefaults, key: String, hardwareOnly: Bool = false) throws -> Self? {
-        guard let object = preferences.object(forKey: key) else { return nil }
-        guard let number = object as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              !hardwareOnly || number.doubleValue >= 0 else {
+        guard let value = try MuseVolumeScale.savedNumber(in: preferences, key: key) else { return nil }
+        guard !hardwareOnly || value >= 0 else {
             throw MuseError.message(L10n.text("volume.invalid"))
         }
-        return try Self(stored: number.doubleValue)
+        return try Self(stored: value)
     }
     var position: Double {
         switch self {
@@ -243,6 +260,8 @@ struct MuseVolumeControl: View {
 
     private func adjust(_ amount: Double) {
         draft = nil
-        commit(min(range.upperBound, max(range.lowerBound, bounded + amount)))
+        guard let value else { return }
+        let next = MuseVolumeScale.adjusted(value, by: amount, in: range)
+        if next != value { commit(next) }
     }
 }

@@ -107,6 +107,8 @@ struct MuseAlbum: Identifiable, Equatable {
     func songs(in area: String) -> [Song] {
         areas.count == 1 && areas.first == area ? songs : songs.filter { ($0.area ?? "") == area }
     }
+
+    var defaultSongs: [Song] { songs(in: areas.first ?? "") }
 }
 
 struct MuseArtist: Identifiable, Equatable {

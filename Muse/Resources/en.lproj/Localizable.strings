@@ -252,6 +252,7 @@
 "queue.remove" = "Remove from Queue";
 "queue.actions" = "Track actions";
 "queue.changed" = "The playback queue has changed. Select the tracks again.";
+"queue.restoreFailed" = "Could not restore the saved playback queue: %1$@";
 "common.done" = "Done";
 "output.deviceSection" = "Output Device";
 "output.device" = "Device";
@@ -284,6 +285,7 @@
 "folder.addPrompt" = "Add to Library";
 "scan.reading" = "Reading library…";
 "scan.cacheError" = "Could not read the library index. Rescanning: %1$@";
+"scan.cacheWriteError" = "Could not save the library index: %1$@";
 "scan.progress" = "Files scanned: %1$@…";
 "status.paused" = "Paused";
 "scan.issues" = "Scan notices (%1$@): %2$@";

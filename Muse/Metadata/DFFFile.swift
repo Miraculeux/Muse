@@ -92,6 +92,17 @@ struct DFFFile {
             case "DSD ":
                 // Skip the audio payload entirely — only the size matters.
                 dsdDataSize = size
+            case "DST ":
+                // The first child of compressed sound data is the fixed-size FRTE header.
+                tech.codec = "DST"
+                if size >= 18 {
+                    let frameInfo = h.readData(ofLength: 18)
+                    if frameInfo.count == 18, frameInfo.prefix(4) == Data("FRTE".utf8),
+                       beU64(frameInfo, 4) == 6, frameInfo[16] == 0, frameInfo[17] == 75 {
+                        let frames = frameInfo[12..<16].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+                        tech.durationSeconds = Double(frames) / 75
+                    }
+                }
             default:
                 break  // skipped via seek on next iteration
             }
@@ -100,7 +111,7 @@ struct DFFFile {
 
         if let sr = tech.sampleRate, let ch = tech.channels, sr > 0, ch > 0 {
             tech.bitsPerSample = 1
-            tech.bitrate = sr * Double(ch)
+            if tech.codec != "DST" { tech.bitrate = sr * Double(ch) }
             if dsdDataSize > 0 {
                 tech.durationSeconds = Double(dsdDataSize) * 8.0 / (sr * Double(ch))
             }
@@ -179,7 +190,7 @@ struct DFFFile {
         let formType = head.subdata(in: 12..<16)
         guard formType == Data("DSD ".utf8) else { throw DFFError.notDFF }
 
-        let totalFileSize = IOStreaming.fileSize(of: url)
+        let totalFileSize = try src.seekToEnd()
 
         struct ChunkRange { let offset: UInt64; let length: UInt64 }
         var keepRanges: [ChunkRange] = []

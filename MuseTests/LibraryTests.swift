@@ -433,6 +433,11 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(MuseVolumeScale.sliderValue(100, in: 0...100, step: 30), 100)
     }
 
+    func testSoftwareSliderCannotUnmuteByTurningDown() {
+        XCTAssertEqual(MuseVolumeScale.adjusted(-.infinity, by: -1, in: -60...0), -.infinity)
+        XCTAssertEqual(MuseVolumeScale.adjusted(-.infinity, by: 1, in: -60...0), -60)
+    }
+
     func testJackVolumeZonesAndMuteBoundary() throws {
         var level = JackVolume.hardware(JackVolume.minimum)
         XCTAssertEqual(level.gain, 1)
@@ -830,6 +835,34 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Wall.destination(from: 9, key: .upArrow, columns: 3, count: 10), 6)
     }
 
+    @MainActor func testInvalidStoredSoftwareGainRemainsSilent() {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        for value: Any in [true, "1.0", -1.0, 3.0, Double.nan] {
+            prefs.set(value, forKey: "volume")
+            prefs.set(value, forKey: "volumeBeforeMute")
+            let model = MuseModel(preferences: prefs, activate: false)
+            XCTAssertEqual(model.volume, 0)
+            XCTAssertEqual(model.notice, L10n.text("volume.invalid"))
+            model.toggleMute()
+            XCTAssertEqual(model.volume, 0)
+        }
+
+    }
+
+    @MainActor func testMalformedDoPConfirmationDoesNotEnablePassthrough() {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let dac = MuseDevice(id: 0, uid: "test-dac", name: "DAC", detail: "", rates: [176400])
+        let model = MuseModel(preferences: prefs, activate: false)
+        for value: Any in ["512", true, 64.5, 65, Int.max] {
+            prefs.set(value, forKey: "confirmed.test-dac")
+            XCTAssertEqual(model.dopLimit(for: dac), 0)
+        }
+        prefs.set(128, forKey: "confirmed.test-dac")
+        XCTAssertEqual(model.dopLimit(for: dac), 128)
+    }
+
     @MainActor func testMuteRestoresVolumeAcrossRelaunchAndHonorsSliderChanges() {
         let suite = UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
@@ -935,7 +968,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.upcoming, Array(songs.suffix(2)))
         model.next()
         XCTAssertEqual(model.current, songs[2])
-        model.removeQueued(at: [0])
+        model.removeQueued(at: [2])
         model.setPlaybackMode(.repeatAll)
         model.trackFinished()
         XCTAssertEqual(model.current, songs[0])
@@ -983,6 +1016,185 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.upcoming, Array(songs.dropFirst()))
     }
 
+    @MainActor func testReplayFromHistoryPreservesOccurrencesAndFollowingQueue() {
+        let prefs = UserDefaults(suiteName: UUID().uuidString)!
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3)
+        model.play([a, b, a, c], at: 0)
+        for _ in 0..<3 { model.trackFinished() }
+        XCTAssertEqual(model.history, [a, b, a])
+        let revision = model.queueRevision
+        model.playFromQueue(at: 2, revision: revision)
+        XCTAssertEqual(model.current, a)
+        XCTAssertEqual(model.history, [a, b])
+        XCTAssertEqual(model.upcoming, [c])
+        model.playFromQueue(at: 0, revision: revision)
+        XCTAssertEqual(model.history, [a, b])
+        model.trackFinished()
+        model.trackFinished()
+        XCTAssertNil(model.current)
+        XCTAssertEqual(model.history, [a, b, a, c])
+        model.playFromQueue(at: 1, revision: model.queueRevision)
+        XCTAssertEqual(model.current, b)
+        XCTAssertEqual(model.history, [a])
+        XCTAssertEqual(model.upcoming, [a, c])
+        model.trackFinished()
+        XCTAssertEqual(model.current, a)
+    }
+
+    @MainActor func testUnifiedQueueDoubleClickPlaysTheClickedOccurrence() async throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3)
+        model.play([a, b, a, c], at: 0)
+        model.next()
+        let window = NSWindow(contentViewController: NSHostingController(rootView: MuseQueue().environmentObject(model)))
+        window.setContentSize(NSSize(width: 360, height: 340))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(150))
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        let list = try XCTUnwrap(window.contentView.flatMap(table(in:)))
+        XCTAssertEqual(list.numberOfRows, 4)
+        func click(_ index: Int, count: Int) async throws {
+            let rect = list.rect(ofRow: index)
+            let point = list.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            for n in 1...count {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: n, pressure: 1))
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        }
+        try await click(2, count: 1)
+        XCTAssertEqual(model.current, b)
+        try await click(2, count: 2)
+        XCTAssertEqual(model.current, a)
+        XCTAssertEqual(model.history, [a, b])
+        XCTAssertEqual(model.upcoming, [c])
+        let revision = model.queueRevision
+        try await click(2, count: 2)
+        XCTAssertNotEqual(model.queueRevision, revision)
+        XCTAssertEqual(model.upcoming, [c])
+        try await click(0, count: 2)
+        XCTAssertEqual(model.history, [])
+        XCTAssertEqual(model.upcoming, [b, a, c])
+    }
+
+    @MainActor func testShuffleAfterQueueEndRestoresOnlyNewEntriesInOrder() {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3)
+        model.play([a], at: 0)
+        model.trackFinished()
+        model.enqueue([b, a, b], next: false)
+        model.setPlaybackMode(.shuffle)
+        XCTAssertEqual(model.upcoming.count, 2)
+        XCTAssertEqual(Set(model.upcoming), Set([a, b]))
+        model.enqueue([c], next: true)
+        model.setPlaybackMode(.sequential)
+        XCTAssertEqual(model.upcoming, [c, b, a, b])
+        XCTAssertEqual(model.history, [a])
+        model.next()
+        model.next()
+        model.next()
+        XCTAssertEqual(model.current, a)
+        model.setPlaybackMode(.shuffle)
+        model.setPlaybackMode(.sequential)
+        XCTAssertEqual(model.upcoming, [b])
+    }
+
+    @MainActor func testShuffleRespectsDuplicateChosenInMiddleOfPlaylist() {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3), d = song(4)
+        for startShuffled in [false, true] {
+            model.setPlaybackMode(startShuffled ? .shuffle : .sequential)
+            model.play([a, b, a, c], at: 2)
+            model.setPlaybackMode(.shuffle)
+            model.enqueue([d], next: true)
+            model.setPlaybackMode(.sequential)
+            XCTAssertEqual(model.upcoming, [d, c])
+        }
+    }
+
+    @MainActor func testEditingAcrossCurrentRowKeepsOccurrenceAndPausedState() {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3)
+        model.play([a, b, a, c], at: 0)
+        model.playFromQueue(at: 2, revision: model.queueRevision)
+        model.moveQueued(from: [0], to: 3)
+        XCTAssertEqual(model.history, [b])
+        XCTAssertEqual(model.current, a)
+        XCTAssertEqual(model.upcoming, [a, c])
+        model.removeQueued(at: [0])
+        XCTAssertEqual(model.queueRows, [a, a, c])
+        model.removeQueued(at: [0])
+        XCTAssertEqual(model.current, a)
+        XCTAssertEqual(model.upcoming, [c])
+        XCTAssertFalse(model.playing)
+        model.moveQueued(from: [0], to: 2)
+        XCTAssertEqual(model.history, [c])
+        model.setPlaybackMode(.repeatAll)
+        model.removeQueued(at: [1])
+        XCTAssertNil(model.current)
+        XCTAssertEqual(model.queueRows, [c])
+        model.removeQueued(at: [0])
+        XCTAssertTrue(model.queueRows.isEmpty)
+    }
+
+    @MainActor func testShuffleEditsPreserveOrderedPlaylistAndCurrentOccurrence() throws {
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let a = song(1), b = song(2), c = song(3), d = song(4)
+        model.setPlaybackMode(.shuffle)
+        model.play([a, b, a, c], at: 2)
+        model.enqueue([d], next: true)
+        model.removeQueued(at: [1])
+        model.setPlaybackMode(.sequential)
+        XCTAssertEqual(model.current, a)
+        XCTAssertEqual(model.upcoming, [c])
+        model.setPlaybackMode(.repeatAll)
+        model.next()
+        model.next()
+        XCTAssertEqual(model.queueRows, [a, b, a, c])
+
+        model.setPlaybackMode(.shuffle)
+        model.play([a, b, a, c], at: 2)
+        model.enqueue([d], next: true)
+        model.moveQueued(from: [1], to: 0)
+        XCTAssertEqual(model.history, [d])
+        model.setPlaybackMode(.repeatAll)
+        XCTAssertEqual(model.upcoming, [c])
+        model.next()
+        model.next()
+        XCTAssertEqual(model.queueRows, [a, b, d, a, c])
+
+        model.setPlaybackMode(.shuffle)
+        model.play([a, b, c, b, d], at: 0)
+        model.removeQueued(at: [try XCTUnwrap(model.queueRows.firstIndex(of: b))])
+        model.setPlaybackMode(.sequential)
+        XCTAssertEqual(model.upcoming, [c, b, d])
+    }
+
     @MainActor func testQueueSnapshotAndNonInterruptingEdits() {
         let prefs = UserDefaults(suiteName: UUID().uuidString)!
         let model = MuseModel(preferences: prefs, activate: false)
@@ -991,9 +1203,9 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.current, songs[2])
         XCTAssertEqual(model.upcoming, Array(songs.suffix(2)))
         model.enqueue([songs[0]], next: true); model.enqueue([songs[1]], next: false)
-        model.moveQueued(from: [0], to: 4)
+        model.moveQueued(from: [1], to: 5)
         XCTAssertEqual(model.upcoming.map(\.number), [4,5,2,1])
-        model.removeQueued(at: [0,2])
+        model.removeQueued(at: [1,3])
         XCTAssertEqual(model.upcoming.map(\.number), [5,1])
         XCTAssertEqual(model.current, songs[2])
     }
@@ -1124,14 +1336,51 @@ final class LibraryTests: XCTestCase {
             XCTAssertLessThan(latency, .seconds(1.5))
             XCTAssertEqual(playbackActivities, 1)
         }
-        model.removeQueued(at: IndexSet(integer: 0))
+        model.removeQueued(at: [model.history.count + 1])
         model.trackFinished()
         XCTAssertFalse(model.playing)
         XCTAssertEqual(playbackActivities, 0)
-        model.play([first], from: first)
+        model.play([next, first], from: next)
+        model.removeQueued(at: [0])
+        XCTAssertEqual(model.current, first)
+        XCTAssertTrue(model.playing)
         XCTAssertEqual(playbackActivities, 1)
         model.shutdown()
         XCTAssertEqual(playbackActivities, 0)
+    }
+
+    @MainActor func testAlbumCardContextMenuTargetsClickedAlbum() throws {
+        let albums = ["First", "Second"].map { name in
+            MuseAlbum(id: name, songs: [], directoryName: name)
+        }
+        var revealed: String?, queued: String?
+        let wall = MuseCoverWall(items: albums, active: true, cover: \.cover, title: \.directoryName,
+                                 subtitle: { _ in "" }, play: { _ in XCTFail("Unexpected playback") },
+                                 reveal: { revealed = $0.id }, enqueue: { queued = $0.id }) { _ in XCTFail("Unexpected navigation") }
+        let host = NSHostingView(rootView: wall.frame(width: 360, height: 260))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: EmptyView()))
+        window.contentView = host
+        window.setContentSize(NSSize(width: 360, height: 260))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        let point = NSPoint(x: 235, y: 205)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        var view = host.hitTest(host.convert(point, from: nil))
+        var menu: NSMenu?
+        while let current = view, menu == nil {
+            menu = current.menu(for: event)
+            view = current.superview
+        }
+        let actions = try XCTUnwrap(menu)
+        for key in ["seeker.open", "queue.append"] {
+            let index = actions.indexOfItem(withTitle: L10n.text(key))
+            XCTAssertGreaterThanOrEqual(index, 0)
+            if index >= 0 { actions.performActionForItem(at: index) }
+        }
+        XCTAssertEqual(revealed, "Second")
+        XCTAssertEqual(queued, "Second")
     }
 
     func testAlbumWallSortUsesAlbumDirectoryAndAlbumArtist() {
@@ -1481,6 +1730,46 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(restored.visible.keys.sorted(), first.visible.keys.filter { $0.contains("/Music/") })
         XCTAssertEqual(restored.cache.count, 1)
         XCTAssertTrue(restored.problems.isEmpty)
+    }
+
+    @MainActor func testUnreadableQueueIsReportedAndNotOverwrittenOnQuit() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite); try? fm.removeItem(at: folder) }
+        let invalid = Data("invalid queue".utf8)
+        prefs.set(invalid, forKey: "lastQueue")
+        let model = MuseModel(preferences: prefs, directory: folder, activate: false)
+        model.rescan()
+        try await awaitWatcher { model.busy == nil }
+        XCTAssertNotNil(model.notice)
+        model.shutdown()
+        XCTAssertEqual(prefs.data(forKey: "lastQueue"), invalid)
+    }
+
+    @MainActor func testSavedQueueSurvivesLaunchWithDisconnectedMusicFolder() async throws {
+        let fm = FileManager.default, folder = try watcherFixture()
+        let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite); try? fm.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Music"), cache = folder.appendingPathComponent("Cache")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixture = try XCTUnwrap(Bundle(for: LibraryTests.self).url(forResource: "tone", withExtension: "flac"))
+        try fm.copyItem(at: fixture, to: root.appendingPathComponent("tone.flac"))
+        prefs.set([root.path], forKey: "roots")
+        let first = MuseModel(preferences: prefs, directory: cache, activate: false, deviceProvider: { [] })
+        first.rescan()
+        try await awaitWatcher { first.busy == nil }
+        let track = try XCTUnwrap(first.tracks.first)
+        first.play([track, track], at: 0)
+        first.shutdown()
+        try fm.moveItem(at: root, to: folder.appendingPathComponent("Detached"))
+        let restored = MuseModel(preferences: prefs, directory: cache, activate: false)
+        defer { restored.shutdown() }
+        restored.rescan()
+        try await awaitWatcher { restored.busy == nil }
+        XCTAssertTrue(restored.tracks.isEmpty)
+        XCTAssertEqual(restored.current?.id, track.id)
+        XCTAssertEqual(restored.upcoming.map(\.id), [track.id])
+        XCTAssertFalse(restored.playing)
     }
 
     func testScanNoticesKeepDistinctFileTargets() async throws {

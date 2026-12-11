@@ -420,11 +420,15 @@ struct MuseWindow: View {
                         }.padding(.horizontal, 20).padding(.top, 16)
                         MuseCoverWall(items: matches, active: detail == nil && !searching,
                                       cover: \.cover, title: \.title, subtitle: \.artist, play: { album in
-                            let songs = album.songs(in: album.areas.first ?? "")
+                            let songs = album.defaultSongs
                             guard let first = songs.first else { return }
                             if let peer { lan.play(songs, starting: first, from: peer) }
                             else { model.play(songs, from: first) }
-                        }) { album in
+                        }, reveal: peer == nil ? { album in
+                            if let folder = album.songs.first?.albumDirectory { museOpenInSeeker(folder) }
+                        } : nil, enqueue: peer == nil ? { album in
+                            model.enqueue(album.defaultSongs, next: false)
+                        } : nil) { album in
                             wallQuery = query; query = ""; chosenArea = nil; albumID = album.id
                         }
                     }

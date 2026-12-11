@@ -375,7 +375,7 @@ struct ID3v2File {
         // *next* edit will land in the in-place path above.
         let tag = preferredTag
 
-        let totalSize = IOStreaming.fileSize(of: url)
+        let totalSize = try IOStreaming.fileSize(of: url)
         let bodyBytes = totalSize > UInt64(bodyOffset) ? totalSize - UInt64(bodyOffset) : 0
 
         do {

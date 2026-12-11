@@ -553,7 +553,7 @@ final class LANAudioTests: XCTestCase {
         try await until("previous remote track") { a.receivingAudio }
         XCTAssertNil(a.lyrics(for: selected.url, peer: bKey.id))
         XCTAssertEqual(model.upcoming.count, 1)
-        model.removeQueued(at: IndexSet(integer: 0))
+        model.removeQueued(at: [model.history.count + 1])
         prefs.set(true, forKey: "lanForcePCMForFLAC")
         model.seek(5)
         try await until("PCM compatibility path") { a.receivingAudio && model.signal.contains("LAN · PCM ·") }

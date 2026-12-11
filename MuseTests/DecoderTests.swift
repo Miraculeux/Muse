@@ -2,6 +2,74 @@ import XCTest
 @testable import Muse
 
 final class DecoderTests: XCTestCase {
+    func testRetaggingThroughSymlinkKeepsLinkAndCopiesEntireAudioBody() throws {
+        let fm = FileManager.default
+        let cache = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let dir = cache.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: dir) }
+        let track = dir.appendingPathComponent("track.mp3"), alias = dir.appendingPathComponent("alias.mp3")
+        let body = Data(repeating: 0x55, count: 4096)
+        try body.write(to: track)
+        try fm.createSymbolicLink(atPath: alias.path, withDestinationPath: track.lastPathComponent)
+        try ID3v2File.write(url: alias, entries: [("TITLE", "Renamed")], cover: nil)
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: alias.path), "track.mp3")
+        let parsed = try ID3v2File.parse(Data(contentsOf: track), url: track)
+        XCTAssertEqual(parsed.decoded().entries.first?.value, "Renamed")
+        XCTAssertEqual(parsed.body, body)
+    }
+
+    func testMP4ReadsUTF16TitleAndReportsLostPayload() throws {
+        func atom(_ type: String, _ payload: Data) -> Data {
+            withUnsafeBytes(of: UInt32(payload.count + 8).bigEndian) { Data($0) }
+                + type.data(using: .isoLatin1)! + payload
+        }
+        let value = try XCTUnwrap("夜曲".data(using: .utf16BigEndian))
+        let payload = atom("data", Data([0, 0, 0, 2, 0, 0, 0, 0]) + value)
+        let title = atom("©nam", payload)
+        let bytes = atom("moov", atom("udta", atom("meta", Data(count: 4) + atom("ilst", title))))
+        let dir = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        let url = dir.appendingPathComponent("\(UUID()).m4a")
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = try MP4File.read(url)
+        XCTAssertEqual(try file.decoded(summaryOnly: true).entries.first?.value, "夜曲")
+        try Data(bytes.dropLast()).write(to: url)
+        XCTAssertThrowsError(try file.decoded())
+    }
+
+    func testMissingImageDoesNotReadAsEmptyMetadata() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("\(UUID()).png")
+        do { _ = try await MetadataService().readSummary(url); XCTFail("Missing image returned a summary") }
+        catch {}
+        do { _ = try await MetadataService().readAll(url); XCTFail("Missing image returned technical info") }
+        catch {}
+    }
+
+    func testDSTCompressedDFFUsesFrameCountForDuration() async throws {
+        func chunk(_ tag: String, _ payload: Data) -> Data {
+            Data(tag.utf8) + withUnsafeBytes(of: UInt64(payload.count).bigEndian) { Data($0) }
+                + payload + Data(count: payload.count % 2)
+        }
+        let sound = Data("SND ".utf8) + chunk("FS  ", Data([0, 0x2b, 0x11, 0]))
+            + chunk("CHNL", Data([0, 6]) + Data("SLFTSRGTC   LFE LS  RS  ".utf8))
+            + chunk("CMPR", Data("DST ".utf8) + Data([3]) + Data("DST".utf8))
+        let frame = Data([0xfc, 0, 0, 0, 0x20]) + Data(count: 159)
+        let dst = chunk("FRTE", Data([0, 0, 0, 1, 0, 75])) + chunk("DSTF", frame)
+        let file = chunk("FRM8", Data("DSD ".utf8) + chunk("FVER", Data([1, 5, 0, 0]))
+                         + chunk("PROP", sound) + chunk("DST ", dst))
+        let dir = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        let url = dir.appendingPathComponent("\(UUID()).dff")
+        try file.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (_, info) = try await MetadataService().readAll(url)
+        XCTAssertEqual(info.codec, "DST")
+        XCTAssertEqual(info.durationSeconds, 1.0 / 75)
+        XCTAssertEqual(try XCTUnwrap(info.bitrate), Double(file.count) * 8 * 75, accuracy: 0.001)
+    }
+
     func testDeepDSD512SeeksHaveBoundedLatencyAndInputIO() throws {
         let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
         let rate = 44100 * 512, blocks = (rate * 120 + 32767) / 32768
@@ -156,6 +224,21 @@ final class DecoderTests: XCTestCase {
         dsf.append(Data("data".utf8)); le(UInt64(12 + blocks * 8192))
         for i in 0..<blocks { dsf.append(Data(repeating: UInt8(truncatingIfNeeded: i), count: 8192)) }
         try dsf.write(to: url)
+    }
+
+    func testCachedHeadChecksCurrentFileEvenForPrefetchedLibraryURL() throws {
+        let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("track.dsf")
+        try Data([1]).write(to: file)
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let scanned = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys).first)
+        let modified = try XCTUnwrap(scanned.resourceValues(forKeys: Set(keys)).contentModificationDate)
+        let head = PCMHead(url: scanned, rate: 48000, data: Data(), modified: modified, size: 1)
+        XCTAssertTrue(head.matches(scanned, rate: 48000))
+        try Data([2, 3]).write(to: file, options: .atomic)
+        XCTAssertFalse(head.matches(scanned, rate: 48000))
     }
 
     func testPredecodedDSDHeadJoinsLiveTailWithoutDroppingOrRepeatingSamples() async throws {

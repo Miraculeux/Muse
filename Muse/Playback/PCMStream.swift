@@ -218,9 +218,15 @@ struct PCMHead {
     let size: Int
     var asset: SACDAsset?
 
+    private static func attributes(_ url: URL) throws -> URLResourceValues {
+        var source = url
+        source.removeAllCachedResourceValues()
+        return try source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+    }
+
     func matches(_ source: URL, rate outputRate: Int) -> Bool {
         guard source == url, outputRate == rate,
-              let v = try? source.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return false }
+              let v = try? Self.attributes(source) else { return false }
         return v.fileSize == size && v.contentModificationDate == modified
     }
 
@@ -243,7 +249,7 @@ struct PCMHead {
 
     // Called on the lookahead worker. Never open an audio output for speculative decoding.
     static func decode(_ url: URL, rate: Int, executable: URL, asset: SACDAsset? = nil) async throws -> Self {
-        let v = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let v = try attributes(url)
         guard let modified = v.contentModificationDate, let size = v.fileSize, (8000...768000).contains(rate)
         else { throw MuseError.message(L10n.text("pcm.noRate")) }
         let process = Process(), pipe = Pipe()

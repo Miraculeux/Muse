@@ -324,11 +324,11 @@ final class UPnPController: ObservableObject {
         do {
             let (uri, metadata) = try await server.metadata(current, base: baseURL(for: renderer), mime: renderer.mime(for: current))
             try Task.checkCancellation()
-            ownedURI = uri
             _ = try await action("SetAVTransportURI", service: renderer.transport,
                                  arguments: [("CurrentURI", uri.absoluteString), ("CurrentURIMetaData", metadata)])
+            ownedURI = uri
             _ = try await action("Play", service: renderer.transport, arguments: [("Speed", "1")])
-            ownedURI = uri; state = "PLAYING"; position = 0; duration = current.duration
+            state = "PLAYING"; position = 0; duration = current.duration
             observedPlaying = true
             previousPosition = 0; lastPoll = Date(); failures = 0
             startMonitor()

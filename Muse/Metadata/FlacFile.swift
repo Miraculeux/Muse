@@ -297,7 +297,7 @@ struct FlacFile {
 
         // Otherwise rewrite: stream audio frames into a temp file.
         let area = try encodeMetadataArea()
-        let fileSize = IOStreaming.fileSize(of: url)
+        let fileSize = try IOStreaming.fileSize(of: url)
         let audioBytes = fileSize > UInt64(audioOffset) ? fileSize - UInt64(audioOffset) : 0
 
         try IOStreaming.writeAtomically(to: url) { tmpURL in

@@ -69,6 +69,12 @@ final class MuseModel: ObservableObject {
     }
     @Published private(set) var playbackMode: PlaybackMode
     private var playlist: [Song] = []
+    private struct ShuffleAnchor: Codable {
+        let songID: String, historyRow: Int, occurrence: Int
+    }
+    private var shuffleAnchor: ShuffleAnchor?
+    // While stopped at queue end, only entries added after this boundary are pending.
+    private var idlePlaylistStart = 0
     private weak var remoteLAN: LANAudio?
     private(set) var remotePeer: String?
     private let playbackActivity: PlaybackActivity
@@ -261,7 +267,12 @@ final class MuseModel: ObservableObject {
             } catch { fail(.literal(error.localizedDescription)) }
             return
         }
-        volume = volume > 0 ? 0 : (preferences.object(forKey: "volumeBeforeMute") as? Double ?? 0.7)
+        if volume > 0 { volume = 0; return }
+        do {
+            let gain = try MuseVolumeScale.savedGain(in: preferences, key: "volumeBeforeMute") ?? 0.7
+            guard gain > 0 else { throw MuseError.message(L10n.text("volume.invalid")) }
+            volume = gain
+        } catch { noticeMessage = .literal(error.localizedDescription) }
     }
     var volumeDecibels: Double { MuseVolumeScale.decibels(for: volume) }
     func setVolumeDecibels(_ decibels: Double) {
@@ -277,7 +288,9 @@ final class MuseModel: ObservableObject {
     private var directoryWatcher: LibraryDirectoryWatcher?
     private var scanDelay: Task<Void, Never>?
     private var scanDirty = false, scansStopped = false
-    private var history: [Song] = []
+    @Published private(set) var history: [Song] = [] {
+        didSet { queueRevision &+= 1 }
+    }
     private var generation = UUID(), scanID = UUID()
     private var native: AVQueuePlayer?, dop: ExclusiveIntegerSession?, streamed: PCMStream?
     private var prepared: (song: Song, item: PCMPlaybackItem)?
@@ -296,6 +309,8 @@ final class MuseModel: ObservableObject {
     private struct SavedQueue: Codable {
         var current: String?, upcoming: [String], history: [String], seconds: Double
         var playlist: [String]?
+        var idlePlaylistStart: Int?
+        var shuffleAnchor: ShuffleAnchor?
         var peer: String?
         var remoteSongs: [Song]?
     }
@@ -310,7 +325,8 @@ final class MuseModel: ObservableObject {
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
-        volume = preferences.object(forKey: "volume") as? Double ?? 0.7
+        do { volume = try MuseVolumeScale.savedGain(in: preferences, key: "volume") ?? 0.7 }
+        catch { volume = 0; noticeMessage = .literal(error.localizedDescription) }
         replayGainMode = preferences.string(forKey: "replayGainMode").flatMap(ReplayGainMode.init(rawValue:)) ?? .off
         selectedUID = preferences.string(forKey: "outputUID") ?? ""
         strictFLAC = preferences.bool(forKey: "strictFLAC")
@@ -428,10 +444,16 @@ final class MuseModel: ObservableObject {
                                                                                        onCancel: { worker.cancel() })
                 guard let self, self.scanID == id, !Task.isCancelled else { return }
                 self.tracks = songs
-                if self.restoreOnScan, self.current == nil, self.upcoming.isEmpty,
-                   let data = self.preferences.data(forKey: "lastQueue"),
-                   let saved = try? JSONDecoder().decode(SavedQueue.self, from: data) {
+                if self.restoreOnScan, self.current == nil, self.upcoming.isEmpty, self.history.isEmpty,
+                   let data = self.preferences.data(forKey: "lastQueue") {
+                    let saved: SavedQueue
+                    do { saved = try JSONDecoder().decode(SavedQueue.self, from: data) }
+                    catch { throw MuseError.message(L10n.text("queue.restoreFailed", error.localizedDescription)) }
                     var byID = Dictionary(self.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    // Offline roots are hidden from browsing, but their cached songs still belong to the saved queue.
+                    for (path, entry) in result.cache where result.visible[path] == nil {
+                        for song in entry.songs where song.url.isFileURL && byID[song.id] == nil { byID[song.id] = song }
+                    }
                     if let peer = saved.peer, self.preferences.dictionary(forKey: "lanTrustedDevices")?[peer] != nil {
                         self.remotePeer = peer
                         for song in saved.remoteSongs ?? [] where song.url.scheme == "muse-peer" {
@@ -444,6 +466,18 @@ final class MuseModel: ObservableObject {
                     self.history = saved.history.compactMap { byID[$0] }
                     self.playlist = saved.playlist?.compactMap { byID[$0] } ??
                         (self.history + [self.current].compactMap { $0 } + self.upcoming)
+                    if let anchor = saved.shuffleAnchor {
+                        let rows = saved.history + [saved.current].compactMap { $0 } + saved.upcoming
+                        if rows.indices.contains(anchor.historyRow), rows[anchor.historyRow] == anchor.songID {
+                            let row = rows.prefix(anchor.historyRow).filter { byID[$0] != nil }.count
+                            self.shuffleAnchor = ShuffleAnchor(songID: anchor.songID, historyRow: row, occurrence: anchor.occurrence)
+                        }
+                    }
+                    if let start = saved.idlePlaylistStart, let list = saved.playlist {
+                        self.idlePlaylistStart = list.prefix(max(0, start)).filter { byID[$0] != nil }.count
+                    } else if self.current == nil, !self.history.isEmpty {
+                        self.idlePlaylistStart = max(0, self.playlist.count - self.upcoming.count)
+                    }
                     if self.current != nil { self.position = saved.seconds; self.signalMessage = .key("status.paused") }
                 }
                 self.restoreOnScan = false
@@ -454,7 +488,7 @@ final class MuseModel: ObservableObject {
                 } else if !self.scanProblems.isEmpty {
                     self.noticeMessage = nil
                 }
-                if let cacheError { self.noticeMessage = .key("scan.cacheError", .literal(cacheError)) }
+                if let cacheError { self.noticeMessage = .key("scan.cacheWriteError", .literal(cacheError)) }
             } catch {
                 guard self?.scanID == id, !Task.isCancelled else { return }
                 self?.busyMessage = nil; self?.noticeMessage = .literal(error.localizedDescription)
@@ -480,7 +514,16 @@ final class MuseModel: ObservableObject {
         confirmedMultiplier = effectiveDevice.map(dopLimit(for:)) ?? 0
         remoteLAN?.updateCapabilities()
     }
-    func dopLimit(for device: MuseDevice) -> Int { preferences.integer(forKey: "confirmed.\(device.uid)") }
+    static let dopMultipliers = [64, 128, 256, 512]
+    func dopLimit(for device: MuseDevice) -> Int {
+        guard let stored = preferences.object(forKey: "confirmed.\(device.uid)") else { return 0 }
+        guard let number = stored as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let value = Int(exactly: number.doubleValue), value == 0 || Self.dopMultipliers.contains(value) else {
+            NSLog("Muse: ignoring invalid saved DoP confirmation for %@", device.uid)
+            return 0
+        }
+        return value
+    }
     func chooseDevice(_ uid: String) {
         if uid == selectedUID { return }
         selectedUID = uid; preferences.set(uid, forKey: "outputUID")
@@ -489,7 +532,7 @@ final class MuseModel: ObservableObject {
         if playing, let current { begin(current, at: position) }
     }
     func confirmDoP(_ multiplier: Int) {
-        guard [0,64,128,256,512].contains(multiplier), let device = effectiveDevice else { return }
+        guard multiplier == 0 || Self.dopMultipliers.contains(multiplier), let device = effectiveDevice else { return }
         preferences.set(multiplier, forKey: "confirmed.\(device.uid)")
         confirmedMultiplier = multiplier
         remoteLAN?.updateCapabilities(resetSelection: true)
@@ -603,7 +646,9 @@ final class MuseModel: ObservableObject {
         guard songs.indices.contains(i) else { return }
         let song = songs[i]
         history.removeAll(); playlist = songs
+        shuffleAnchor = nil
         if playbackMode == .shuffle {
+            rememberShuffleOccurrence(at: i)
             upcoming = Self.unplayed(songs, excluding: [song]).shuffled()
         } else { upcoming = Array(songs.dropFirst(i + 1)) }
         begin(song)
@@ -625,23 +670,50 @@ final class MuseModel: ObservableObject {
         return candidates.filter { seen.insert($0.id).inserted }
     }
 
+    private func rememberShuffleOccurrence(at index: Int) {
+        let id = playlist[index].id
+        let occurrence = playlist[..<index].lazy.filter { $0.id == id }.count
+        shuffleAnchor = ShuffleAnchor(songID: id, historyRow: history.count, occurrence: occurrence)
+    }
+
+    private var currentPlaylistIndex: Int? {
+        guard let current else { return nil }
+        let matches = playlist.indices.filter { playlist[$0].id == current.id }
+        guard !matches.isEmpty else { return nil }
+        if let anchor = shuffleAnchor, anchor.songID == current.id, anchor.historyRow == history.count,
+           matches.indices.contains(anchor.occurrence) {
+            return matches[anchor.occurrence]
+        }
+        let played = history.lazy.filter { $0.id == current.id }.count
+        return matches[min(played, matches.count - 1)]
+    }
+
     func setPlaybackMode(_ mode: PlaybackMode) {
         guard playbackMode != mode else { return }
         let wasShuffled = playbackMode == .shuffle
         playbackMode = mode
         preferences.set(mode.rawValue, forKey: "playbackMode")
-        if mode == .shuffle {
+        if current == nil {
+            let pending = Array(playlist.dropFirst(idlePlaylistStart))
+            if mode == .shuffle { upcoming = Self.unplayed(pending, excluding: []).shuffled() }
+            else if wasShuffled { upcoming = pending }
+        } else if mode == .shuffle {
+            let index = playlist.count - upcoming.count - 1
+            if playlist.indices.contains(index), playlist[index].id == current?.id {
+                rememberShuffleOccurrence(at: index)
+            }
             upcoming = Self.unplayed(playlist, excluding: history + [current].compactMap { $0 }).shuffled()
         } else if wasShuffled {
-            if let current, let i = playlist.firstIndex(where: { $0.id == current.id }) {
+            if let i = currentPlaylistIndex {
                 upcoming = Array(playlist.dropFirst(i + 1))
             } else { upcoming = playlist }
         }
+        if mode != .shuffle { shuffleAnchor = nil }
         prepareNext()
     }
     func enqueue(_ songs: [Song], next: Bool) {
         let additions = playbackMode == .shuffle
-            ? Self.unplayed(songs, excluding: history + [current].compactMap { $0 } + upcoming) : songs
+            ? Self.unplayed(songs, excluding: (current == nil ? [] : history) + [current].compactMap { $0 } + upcoming) : songs
         if next {
             let index: Int
             let position = playlist.count - upcoming.count - 1
@@ -649,7 +721,7 @@ final class MuseModel: ObservableObject {
                 // Upcoming is the unplayed suffix, even when the current song occurs twice.
                 index = position + 1
             } else {
-                index = current.flatMap { song in playlist.firstIndex { $0.id == song.id } }.map { $0 + 1 } ?? 0
+                index = currentPlaylistIndex.map { $0 + 1 } ?? idlePlaylistStart
             }
             playlist.insert(contentsOf: songs, at: index)
             upcoming.insert(contentsOf: additions, at: 0)
@@ -659,31 +731,103 @@ final class MuseModel: ObservableObject {
         }
         prepareNext()
     }
-    private func editUpcoming(at offsets: IndexSet, destination: Int? = nil, revision: UInt64?,
-                              _ edit: (inout [Song]) -> Void) {
+    var queueRows: [Song] { history + [current].compactMap { $0 } + upcoming }
+
+    // Queue rows are in playback order; the playlist retains the original order and may
+    // include skipped tracks or duplicates hidden by shuffle. Match individual occurrences.
+    private func playlistSlots(for rows: [Song]) -> [Int?] {
+        var slots = Array<Int?>(repeating: nil, count: rows.count)
+        func match(_ visible: Range<Int>, against canonical: Range<Int>, reserving reserved: Int? = nil, shuffled: Bool = false) {
+            var occurrences: [String: [Int]] = [:]
+            if shuffled {
+                // unplayed(_:excluding:) keeps the first occurrence of each unplayed song.
+                for i in canonical.reversed() where i != reserved { occurrences[playlist[i].id, default: []].append(i) }
+                for row in visible where slots[row] == nil { slots[row] = occurrences[rows[row].id]?.popLast() }
+            } else {
+                for i in canonical where i != reserved { occurrences[playlist[i].id, default: []].append(i) }
+                for row in visible.reversed() where slots[row] == nil { slots[row] = occurrences[rows[row].id]?.popLast() }
+            }
+        }
+        if let current {
+            let suffixIndex = playlist.count - upcoming.count - 1
+            let slot = playbackMode != .shuffle && playlist.indices.contains(suffixIndex) && playlist[suffixIndex].id == current.id
+                ? suffixIndex : currentPlaylistIndex
+            slots[history.count] = slot
+            match(rows.indices, against: playlist.indices, reserving: slot, shuffled: playbackMode == .shuffle)
+        } else {
+            match(0..<history.count, against: 0..<idlePlaylistStart)
+            match(history.count..<rows.count, against: idlePlaylistStart..<playlist.count, shuffled: playbackMode == .shuffle)
+        }
+        return slots
+    }
+
+    private func editQueue(at offsets: IndexSet, destination: Int? = nil, revision: UInt64?) {
+        let rows = queueRows
         guard revision == nil || revision == queueRevision,
-              let last = offsets.last, upcoming.indices.contains(last),
-              destination.map({ (0...upcoming.count).contains($0) }) ?? true else {
+              let first = offsets.first, let last = offsets.last, rows.indices.contains(first), rows.indices.contains(last),
+              destination.map({ (0...rows.count).contains($0) }) ?? true else {
             if noticeMessage == nil { noticeMessage = .key("queue.changed") }
             else { NSLog("Muse: %@", L10n.text("queue.changed")) }
             return
         }
-        // Keep played/skipped entries in the loop, and apply explicit queue edits to future rounds.
-        var remaining = upcoming.reduce(into: [String: Int]()) { $0[$1.id, default: 0] += 1 }
-        let prior = playlist.reversed().filter { song in
-            guard remaining[song.id, default: 0] > 0 else { return true }
-            remaining[song.id, default: 0] -= 1
-            return false
-        }.reversed()
-        edit(&upcoming)
-        playlist = Array(prior) + upcoming
+        // Move occurrences, not song IDs: a playlist may contain the same recording twice.
+        var order = Array(rows.indices)
+        if let destination { order.move(fromOffsets: offsets, toOffset: destination) }
+        else { order.remove(atOffsets: offsets) }
+        guard !order.elementsEqual(rows.indices) else { return }
+        restoreOnScan = false
+        let cursor = history.count
+        let removedCurrent = current != nil && destination == nil && offsets.contains(cursor)
+        let newCursor: Int
+        if current == nil { newCursor = destination == nil ? order.prefix { $0 < cursor }.count : cursor }
+        else if let index = order.firstIndex(of: cursor) { newCursor = index }
+        else { newCursor = order.prefix { $0 < cursor }.count }
+
+        let slots = playlistSlots(for: rows)
+        let moved = offsets.compactMap { slots[$0] }
+        let affected = Set(moved)
+        var canonical = playlist.indices.filter { !affected.contains($0) }
+        if let destination, let landing = order.firstIndex(of: first) {
+            let before = order[..<landing].reversed().lazy.compactMap { slots[$0] }.first
+            let after = order.dropFirst(landing + offsets.count).lazy.compactMap { slots[$0] }.first
+            let left = before.flatMap { canonical.firstIndex(of: $0) }.map { $0 + 1 }
+            let right = after.flatMap { canonical.firstIndex(of: $0) }
+            canonical.insert(contentsOf: moved, at: (destination > first ? left ?? right : right ?? left) ?? canonical.count)
+        }
+        if order.isEmpty { canonical.removeAll() }
+        let edited = order.map { rows[$0] }
+        history = Array(edited.prefix(newCursor))
+        shuffleAnchor = nil
+        if current == nil {
+            let pastSlots = Set(order.prefix(newCursor).compactMap { slots[$0] })
+            let visible = Set(slots.compactMap { $0 })
+            let past = Set(canonical.filter { pastSlots.contains($0) || (!visible.contains($0) && $0 < idlePlaylistStart) })
+            playlist = (canonical.filter { past.contains($0) } + canonical.filter { !past.contains($0) }).map { playlist[$0] }
+            idlePlaylistStart = past.count
+            upcoming = Array(edited.dropFirst(newCursor))
+            return
+        }
+        playlist = canonical.map { playlist[$0] }
+        upcoming = Array(edited.dropFirst(newCursor + 1))
+        if playbackMode == .shuffle, newCursor < order.count, let slot = slots[order[newCursor]],
+           let index = canonical.firstIndex(of: slot) { rememberShuffleOccurrence(at: index) }
+        if removedCurrent {
+            guard newCursor < edited.count else { finishQueue(); return }
+            let nextSong = edited[newCursor]
+            if playing { begin(nextSong) }
+            else {
+                stopTransport(); current = nextSong; position = 0; playbackClock.duration = nextSong.duration
+                signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
+            }
+            return
+        }
         prepareNext()
     }
     func removeQueued(at offsets: IndexSet, revision: UInt64? = nil) {
-        editUpcoming(at: offsets, revision: revision) { $0.remove(atOffsets: offsets) }
+        editQueue(at: offsets, revision: revision)
     }
     func moveQueued(from source: IndexSet, to dest: Int, revision: UInt64? = nil) {
-        editUpcoming(at: source, destination: dest, revision: revision) { $0.move(fromOffsets: source, toOffset: dest) }
+        editQueue(at: source, destination: dest, revision: revision)
     }
     private func recordCompletion() {
         guard let current, current.url.isFileURL else { return }
@@ -702,8 +846,22 @@ final class MuseModel: ObservableObject {
             upcoming = playlist
             history = []
         } else if let current { history.append(current) }
-        guard !upcoming.isEmpty else { stopTransport(); playlist = []; history = []; current = nil; position = 0; signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd"); return }
+        guard !upcoming.isEmpty else { finishQueue(); return }
         begin(upcoming.removeFirst())
+    }
+    private func finishQueue() {
+        stopTransport(); idlePlaylistStart = playlist.count; current = nil; position = 0; playbackClock.duration = 0
+        signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd")
+    }
+    func playFromQueue(at index: Int, revision: UInt64) {
+        let rows = queueRows
+        guard queueRevision == revision, rows.indices.contains(index) else {
+            noticeMessage = .key("queue.changed")
+            return
+        }
+        history = Array(rows.prefix(index))
+        upcoming = Array(rows.dropFirst(index + 1))
+        begin(rows[index])
     }
     func previous() {
         if position > 3 { seek(0); return }
@@ -840,9 +998,10 @@ final class MuseModel: ObservableObject {
         directoryWatcher?.stop(); directoryWatcher = nil
         scanDelay?.cancel(); scanDelay = nil; scanDirty = false
         scanTask?.cancel(); scanTask = nil; scanID = UUID()
-        if !restoreOnScan || current != nil || !upcoming.isEmpty {
+        if !restoreOnScan || current != nil || !upcoming.isEmpty || !history.isEmpty {
             var saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
-                                   history: history.map(\.id), seconds: position, playlist: playlist.map(\.id))
+                                   history: history.map(\.id), seconds: position, playlist: playlist.map(\.id),
+                                   idlePlaylistStart: current == nil ? idlePlaylistStart : nil, shuffleAnchor: shuffleAnchor)
             if let peer = remotePeer, remoteLAN?.trusted[peer] != nil {
                 var seen = Set<String>()
                 let songs = (playlist + upcoming + history + [current].compactMap { $0 })
@@ -877,6 +1036,7 @@ final class MuseModel: ObservableObject {
         begin(current, at: seconds)
     }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
+        idlePlaylistStart = 0
         if song.url.isFileURL { networkStatus = "" }
         if current?.url.isFileURL == false, signalMessage == .key("status.failed"), noticeMessage == detailMessage {
             noticeMessage = nil

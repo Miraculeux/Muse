@@ -192,7 +192,8 @@ enum MuseError: LocalizedError {
 
 enum MusicLibrary {
     private static let waveAIFFAndM4A: Set<String> = ["wav", "aiff", "aif", "m4a"]
-    private static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac"])
+    // Recording DFF's bit depth also refreshes old entries without DST frame timing.
+    private static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac", "dff"])
     static let supportedExtensions = waveAIFFAndM4A.union(["flac", "mp3", "dsf", "dff", "iso"])
 
     actor CacheWriter {
