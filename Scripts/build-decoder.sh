@@ -18,10 +18,10 @@ cd "$work/ffmpeg-$version"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 /bin/dash ./configure --disable-everything --disable-autodetect --disable-network \
   --disable-doc --disable-debug --disable-ffplay --disable-ffprobe --enable-ffmpeg \
-  --enable-protocol=file,pipe --enable-demuxer=dsf,iff \
-  --enable-decoder=dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,dst \
+  --enable-protocol=file,pipe --enable-demuxer=dsf,iff,flac --enable-parser=flac \
+  --enable-decoder=dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,dst,flac \
   --enable-filter=abuffer,abuffersink,aresample,aformat,anull,atrim \
-  --enable-encoder=pcm_f32le --enable-muxer=pcm_f32le
+  --enable-encoder=pcm_f32le,pcm_s24le --enable-muxer=pcm_f32le,pcm_s24le
 make -j"$(sysctl -n hw.logicalcpu)" ffmpeg
 install -m 755 ffmpeg "$root/Helpers/muse-decoder"
 cp COPYING.LGPLv2.1 "$root/Licenses/FFmpeg-LGPL-2.1.txt"

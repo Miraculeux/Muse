@@ -242,6 +242,18 @@ final class MuseModel: ObservableObject {
     private var pcmDevice: MuseDevice?
     private var expectedJack: MuseDevice?
     private var nextRateRead = Date.distantPast
+    struct OutputReadback: Equatable {
+        let deviceName: String?
+        let rate: Double?
+    }
+    @Published private(set) var outputReadback = OutputReadback(deviceName: nil, rate: nil)
+
+    private func refreshOutputRate(_ device: MuseDevice?) {
+        let rate = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
+            .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let readback = OutputReadback(deviceName: device?.name, rate: rate)
+        if readback != outputReadback { outputReadback = readback }
+    }
     private func applyLocalGain(_ value: Double) {
         native?.volume = Float(value)
         streamed?.outputGain.set(volume: value, gain: gain(for: current))
@@ -506,7 +518,9 @@ final class MuseModel: ObservableObject {
     }
     func refreshDevices() {
         devices = deviceProvider()
-        let uid = effectiveDevice?.uid
+        let device = effectiveDevice
+        refreshOutputRate(device)
+        let uid = device?.uid
         if uid != eqOutputUID {
             eqOutputUID = uid
             restoreHeadphoneEQ()
@@ -1323,6 +1337,11 @@ final class MuseModel: ObservableObject {
         } else { trackFinished() }
     }
     private func updateClock() {
+        let readRate = Date() >= nextRateRead
+        if readRate {
+            nextRateRead = Date().addingTimeInterval(1)
+            refreshOutputRate(effectiveDevice)
+        }
         if playing, pcmLease?.headphoneRouteIsValid == false { pauseForOutputChange(); return }
         guard playing, nativeScrubID == nil else { return }
         if let remoteLAN, remoteLAN.managed { position = remoteLAN.position; return }
@@ -1336,8 +1355,7 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return
         }
-        if exclusiveFile != nil || native != nil, let current, Date() >= nextRateRead {
-            nextRateRead = Date().addingTimeInterval(1)
+        if exclusiveFile != nil || native != nil, let current, readRate {
             let detail = pcmDetail(current, pcmDevice)
             if detail != detailMessage { detailMessage = detail }
         }

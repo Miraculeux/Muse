@@ -81,6 +81,37 @@ final class ExclusiveIntegerSession: @unchecked Sendable {
     static func pcmError(_ error: Error) -> String { ExclusiveIntegerDriver.pcmError(error) }
 }
 
+enum IntegerStreamFormat {
+    static func identical(_ a: AudioStreamBasicDescription?, _ b: AudioStreamBasicDescription) -> Bool {
+        guard let a else { return false }
+        return a.mSampleRate == b.mSampleRate && a.mFormatID == b.mFormatID && a.mFormatFlags == b.mFormatFlags &&
+            a.mBytesPerPacket == b.mBytesPerPacket && a.mFramesPerPacket == b.mFramesPerPacket &&
+            a.mBytesPerFrame == b.mBytesPerFrame && a.mChannelsPerFrame == b.mChannelsPerFrame && a.mBitsPerChannel == b.mBitsPerChannel
+    }
+
+    static func compatible(_ v: AudioStreamBasicDescription, _ p: AudioStreamBasicDescription) -> Bool {
+        var client = v
+        let flag = kAudioFormatFlagIsNonMixable
+        client.mFormatFlags = v.mFormatFlags & ~flag | p.mFormatFlags & flag
+        return identical(client,p)
+    }
+
+    static func select(physical: AudioStreamBasicDescription, virtual: AudioStreamBasicDescription,
+                       candidates: [AudioStreamBasicDescription], virtuals: [AudioStreamBasicDescription]) -> AudioStreamBasicDescription? {
+        if compatible(virtual, physical), candidates.contains(where: { identical($0, physical) }) { return physical }
+        let exact = candidates.filter { p in virtuals.contains { identical($0, p) } }
+        let compatiblePairs = candidates.filter { p in compatible(virtual,p) || virtuals.contains { compatible($0,p) } }
+        // Some drivers advertise the integer virtual stream only after the physical switch.
+        let choices = !exact.isEmpty ? exact : (!compatiblePairs.isEmpty ? compatiblePairs : candidates)
+        return choices.first { identical($0, physical) } ?? choices.first { $0.mFormatFlags & kAudioFormatFlagIsNonMixable != 0 } ?? choices.first
+    }
+
+    static func describe(_ f: AudioStreamBasicDescription?) -> String {
+        guard let f else { return "—" }
+        return "\(f.mSampleRate) Hz, id 0x\(String(f.mFormatID, radix: 16)), \(f.mChannelsPerFrame) ch, \(f.mBitsPerChannel) bit, \(f.mBytesPerFrame) B/frame, \(f.mBytesPerPacket) B/\(f.mFramesPerPacket) frames/packet, flags 0x\(String(f.mFormatFlags, radix: 16))"
+    }
+}
+
 // Mutable device state belongs to the control queue; only status/interrupt cross threads.
 private final class ExclusiveIntegerDriver {
     private static let notifications = DispatchQueue(label:"Muse.DoP.route-events",qos:.userInteractive)
@@ -123,7 +154,6 @@ private final class ExclusiveIntegerDriver {
     private var nextCheck: UInt64 = 0
     private var lastProgress: Int64 = -1
     private var lastProgressTime: UInt64 = 0
-    private var changeDeadline: UInt64 = 0
     private var restoring = false
 
     init(url: URL, device: MuseDevice, confirmedMultiplier: Int, start: Double) throws {
@@ -175,46 +205,44 @@ private final class ExclusiveIntegerDriver {
         HAL.value(stream,property,zero:AudioStreamBasicDescription())
     }
     private func nominal() -> Double? { HAL.value(id,kAudioDevicePropertyNominalSampleRate,zero:0.0) }
-    private func identical(_ a: AudioStreamBasicDescription?, _ b: AudioStreamBasicDescription) -> Bool {
-        guard let a else { return false }
-        return a.mSampleRate == b.mSampleRate && a.mFormatID == b.mFormatID && a.mFormatFlags == b.mFormatFlags &&
-            a.mBytesPerPacket == b.mBytesPerPacket && a.mFramesPerPacket == b.mFramesPerPacket &&
-            a.mBytesPerFrame == b.mBytesPerFrame && a.mChannelsPerFrame == b.mChannelsPerFrame && a.mBitsPerChannel == b.mBitsPerChannel
+    private func checkRoute() throws {
+        if !restoring { try checkInterrupted() }
+        guard owns, HAL.outputs(id) == [stream] else { throw DoPError.unsafeRoute(L10n.text("dop.lostDevice")) }
     }
-    private func waitFor(_ condition: () -> Bool) throws {
-        while DispatchTime.now().uptimeNanoseconds < changeDeadline {
-            if !restoring { try checkInterrupted() }
-            guard owns, HAL.outputs(id) == [stream] else { throw DoPError.unsafeRoute(L10n.text("dop.lostDevice")) }
+    private func waitFor(_ condition: () -> Bool, failure: @autoclosure () -> String) throws {
+        let deadline = DispatchTime.now() + .seconds(1)
+        repeat {
+            try checkRoute()
             if condition() { return }
+            if DispatchTime.now() >= deadline { break }
             Thread.sleep(forTimeInterval:0.01)
-        }
-        throw DoPError.unsafeRoute(L10n.text("dop.noAck"))
+        } while true
+        let detail = failure()
+        NSLog("Muse: %@", detail)
+        throw DoPError.unsafeRoute(detail)
     }
     private func setFormat(_ property: UInt32, _ target: AudioStreamBasicDescription) throws {
-        try waitFor { true }
-        if !identical(format(property),target) {
+        try checkRoute()
+        if !IntegerStreamFormat.identical(format(property),target) {
             try HAL.set(stream,property,target)
-            try waitFor { identical(format(property),target) }
+            let key = property == kAudioStreamPropertyPhysicalFormat ? "dop.physicalFormat" : "dop.virtualFormat"
+            try waitFor({ IntegerStreamFormat.identical(format(property),target) }, failure: L10n.text("dop.noAck",
+                L10n.text(key), IntegerStreamFormat.describe(target), IntegerStreamFormat.describe(format(property))))
         }
     }
     private func setRate(_ target: Double) throws {
-        try waitFor { true }
+        try checkRoute()
         if nominal() != target {
             try HAL.set(id,kAudioDevicePropertyNominalSampleRate,target)
-            try waitFor { nominal() == target }
+            try waitFor({ nominal() == target }, failure: L10n.text("dop.noAck", L10n.text("tracks.sampleRate"),
+                "\(target) Hz", nominal().map { "\($0) Hz" } ?? "—"))
         }
     }
     private func verified(_ r: DoPBuffer) -> Bool {
         guard owns, HAL.outputs(id) == [stream], nominal() == rate,
               let p = format(kAudioStreamPropertyPhysicalFormat), let v = format(kAudioStreamPropertyVirtualFormat)
         else { return false }
-        return p.mSampleRate == rate && HAL.layout(p) == r.layout && compatible(v,p)
-    }
-    private func compatible(_ v: AudioStreamBasicDescription, _ p: AudioStreamBasicDescription) -> Bool {
-        var client = v
-        let flag = kAudioFormatFlagIsNonMixable
-        client.mFormatFlags = v.mFormatFlags & ~flag | p.mFormatFlags & flag
-        return identical(client,p)
+        return p.mSampleRate == rate && HAL.layout(p) == r.layout && IntegerStreamFormat.compatible(v,p)
     }
 
     func start() throws {
@@ -245,22 +273,17 @@ private final class ExclusiveIntegerDriver {
         oldRate = previousRate; oldPhysical = physical; oldVirtual = virtual
         let candidates = HAL.formats(stream,kAudioStreamPropertyAvailablePhysicalFormats).compactMap { HAL.candidate($0,rate:rate) }
         let virtuals = HAL.formats(stream,kAudioStreamPropertyAvailableVirtualFormats).compactMap { HAL.candidate($0,rate:rate) }
-        let matching = candidates.filter { p in compatible(virtual,p) || virtuals.contains { compatible($0,p) } }
-        // Some drivers expose the matching virtual format only after switching physical format.
-        // Pick a single advertised candidate, never start IO to test alternative configurations.
-        let choices = matching.isEmpty ? candidates : matching
-        guard let target = choices.first(where:{ identical(physical,$0) }) ??
-                choices.first(where:{ $0.mFormatFlags & kAudioFormatFlagIsNonMixable != 0 }) ?? choices.first,
+        guard let target = IntegerStreamFormat.select(physical: physical, virtual: virtual, candidates: candidates, virtuals: virtuals),
               let layout = HAL.layout(target) else { throw DoPError.unsafeRoute(L10n.text("dop.noInt")) }
         configured = true
-        changeDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
         try setRate(rate)
         try setFormat(kAudioStreamPropertyPhysicalFormat,target)
-        if let f = format(kAudioStreamPropertyVirtualFormat), compatible(f,target) {
+        if let f = format(kAudioStreamPropertyVirtualFormat), IntegerStreamFormat.compatible(f,target) {
             // Already byte-identical; don't negotiate a converter.
         } else {
             let virtuals = HAL.formats(stream,kAudioStreamPropertyAvailableVirtualFormats).compactMap { HAL.candidate($0,rate:rate) }
-            guard let v = virtuals.first(where:{ compatible($0,target) }) else {
+            guard let v = virtuals.first(where:{ IntegerStreamFormat.identical($0,target) }) ??
+                    virtuals.first(where:{ IntegerStreamFormat.compatible($0,target) }) else {
                 throw DoPError.unsafeRoute(L10n.text("dop.conversion"))
             }
             try setFormat(kAudioStreamPropertyVirtualFormat,v)
@@ -359,7 +382,6 @@ private final class ExclusiveIntegerDriver {
         listeners.removeAll()
         if hogged && owns {
             if configured && HAL.outputs(id) == [stream] {
-                changeDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
                 if let oldRate { try? setRate(oldRate) }
                 if let oldPhysical { try? setFormat(kAudioStreamPropertyPhysicalFormat,oldPhysical) }
                 if let oldVirtual { try? setFormat(kAudioStreamPropertyVirtualFormat,oldVirtual) }

@@ -303,7 +303,7 @@ final class PCMStream {
         return startTime + max(0, Double(pt.sampleTime) / pt.sampleRate)
     }
 
-    static var decoder: URL? {
+    nonisolated static var decoder: URL? {
         Bundle.main.url(forAuxiliaryExecutable: "muse-decoder")
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }

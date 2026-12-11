@@ -1,5 +1,6 @@
 import XCTest
 import CoreAudio
+import CryptoKit
 @testable import Muse
 
 final class DoPTests: XCTestCase {
@@ -181,6 +182,49 @@ final class DoPTests: XCTestCase {
         }
     }
 
+    func testFLACShortNativeReadRecoversFinalBlockButRejectsTruncation() throws {
+        let fixture = try XCTUnwrap(Data(base64Encoded: "ZkxhQ4AAACIQABAAAAAQAAASC7gDcAAAEhObHtWXbJ3BtPPJ1q0NQR/+//jKHAArAYkaKwDcupnqqv/4ehwBAhLHAYkaKwDcuplW/Q=="))
+        // Two constant channels, 4096 + 531 frames. A trailing non-audio byte
+        // makes AVAudioFile omit the final block on affected macOS versions.
+        try withFile(fixture + Data([0x42])) { url in
+            let source = try IntegerPCMSource(url: url)
+            // Replace the library entry while this session retains the old recording.
+            try Data(fixture.prefix(58)).write(to: url, options: .atomic)
+            let layout = DoPLayout(bytes: 4, high: true, bigEndian: false)
+            let sample = Data([0,0x56,0x34,0x12,0,0x99,0xba,0xdc])
+            var actual = Data()
+            while actual.count < 4627 * 8 {
+                let part = try source.packet(frame: UInt64(actual.count/8), origin: 0, limit: 4500, layout: layout)
+                guard !part.isEmpty else { return XCTFail("Missing FLAC tail") }
+                actual += part
+            }
+            XCTAssertEqual(actual, (0..<4627).reduce(into: Data()) { data, _ in data += sample })
+            XCTAssertEqual(try source.packet(frame: 4626, origin: 4626, limit: 10, layout: le24),
+                           Data([0x56,0x34,0x12,0x99,0xba,0xdc]))
+        }
+        try withFile(Data(fixture.prefix(58))) { url in
+            XCTAssertThrowsError(try IntegerPCMSource(url: url).packet(frame: 4096, origin: 4096, limit: 531, layout: le24))
+        }
+    }
+
+    func testStrict24BitFLACMatchesStreamInfoDigest() throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSE_TEST_24BIT_FLAC"] else {
+            throw XCTSkip("Set MUSE_TEST_24BIT_FLAC to a stereo 24-bit FLAC with a STREAMINFO MD5.")
+        }
+        let url = URL(fileURLWithPath: path)
+        let file = try FlacFile.read(url, summaryOnly: true)
+        let source = try IntegerPCMSource(url: url)
+        var digest = Insecure.MD5(), frame: UInt64 = 0
+        while frame < source.frames {
+            let packet = try source.packet(frame: frame, origin: 0, limit: 8192, layout: le24)
+            guard !packet.isEmpty else { return XCTFail("Missing audio at \(frame)") }
+            digest.update(data: packet)
+            frame += UInt64(packet.count / 6)
+        }
+        XCTAssertEqual(frame, source.frames)
+        XCTAssertEqual(Data(digest.finalize()), file.blocks.first?.data.suffix(16))
+    }
+
     func testSlowIntegerReadDoesNotBlockConsumptionOrStop() throws {
         final class SlowSource: IntegerStreamSource {
             let carrier = 44100.0
@@ -238,6 +282,26 @@ final class DoPTests: XCTestCase {
             try withFile(dff(rate:44100*mult)) { url in XCTAssertEqual(try DSDSource(url:url).carrier,Double(mult*44100)/16) }
         }
     }
+    func testIntegerNegotiationPrefersSharedExactFormatWithoutReconfiguringWorkingPairs() {
+        var physical = AudioStreamBasicDescription()
+        physical.mFormatID = kAudioFormatLinearPCM
+        physical.mSampleRate = 48000
+        physical.mChannelsPerFrame = 2
+        physical.mBitsPerChannel = 32
+        physical.mBytesPerFrame = 8; physical.mBytesPerPacket = 8; physical.mFramesPerPacket = 1
+        physical.mFormatFlags = kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger
+        var exclusive = physical
+        exclusive.mFormatFlags |= kAudioFormatFlagIsNonMixable
+        var float = physical
+        float.mFormatFlags = kAudioFormatFlagIsPacked | kAudioFormatFlagIsFloat
+        func select(_ virtual: AudioStreamBasicDescription) -> UInt32? {
+            IntegerStreamFormat.select(physical: physical, virtual: virtual, candidates: [physical, exclusive],
+                                       virtuals: [exclusive])?.mFormatFlags
+        }
+        XCTAssertEqual(select(float), exclusive.mFormatFlags)
+        XCTAssertEqual(select(exclusive), physical.mFormatFlags)
+    }
+
     func testInt32Eligibility() {
         let flags = kAudioFormatFlagIsPacked | kAudioFormatFlagIsSignedInteger
         var f = AudioStreamBasicDescription(mSampleRate:176400,mFormatID:kAudioFormatLinearPCM,mFormatFlags:flags,

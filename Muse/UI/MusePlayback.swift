@@ -114,7 +114,13 @@ struct MusePlayer: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(model.signal.isEmpty ? L10n.text("signal.none") : model.signal, systemImage: "waveform.path.ecg")
                         .font(.caption.bold()).foregroundStyle(Color.accentColor)
-                    Text(model.effectiveDevice?.name ?? L10n.text("output.none")).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(model.outputReadback.deviceName ?? L10n.text("output.none"))
+                        if let rate = model.outputReadback.rate {
+                            Text("· " + (rate / 1000).formatted(.number.precision(.fractionLength(0...3))) + " kHz")
+                                .fixedSize()
+                        }
+                    }.font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1).frame(minWidth: 86, idealWidth: 150, maxWidth: 190, alignment: .leading)
             }.buttonStyle(.plain).help(L10n.text("output.show"))
         }

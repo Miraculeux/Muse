@@ -234,6 +234,7 @@
 "integer.setting" = "Require bit-perfect USB output for FLAC";
 "integer.help" = "Turn down the DAC or amplifier first. Bypasses software volume for all FLAC files. Stops if exact USB output is unavailable; does not fall back.";
 "integer.source" = "Exact output requires a stereo FLAC with at most 24 valid bits.";
+"integer.decoderMissing" = "The bundled lossless FLAC decoder is missing.";
 "integer.precision" = "Decoded samples cannot be sent without losing valid bits.";
 "integer.usb" = "Select a USB DAC for bit-perfect FLAC output.";
 "integer.signal" = "FLAC · Bit-perfect PCM";
@@ -364,7 +365,9 @@
 "dop.notSettable" = "HAL property %1$@ is not settable";
 "dop.setError" = "setting HAL property %1$@: %2$@";
 "dop.lostDevice" = "device or exclusive access lost";
-"dop.noAck" = "HAL did not confirm the requested configuration";
+"dop.noAck" = "HAL did not confirm %1$@: requested %2$@, read back %3$@";
+"dop.physicalFormat" = "physical stream format";
+"dop.virtualFormat" = "virtual stream format";
 "dop.reused" = "session already used";
 "dop.unplug" = "selected USB output disconnected";
 "dop.busy" = "ambiguous stream or exclusive access unavailable";
