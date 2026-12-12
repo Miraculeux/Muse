@@ -37,8 +37,12 @@ struct DoPLayout: Equatable {
     }
 }
 
+protocol RawDSDSource: IntegerStreamSource {
+    func rawFrames(frame: UInt64, limit: Int) throws -> Data
+}
+
 /// Random access to bounded blocks. Only the producer thread touches the file after setup.
-final class DSDSource {
+final class DSDSource: RawDSDSource {
     private let file: FileHandle
     private let length: UInt64
     private(set) var sampleRate = 0
@@ -209,6 +213,81 @@ final class DSDSource {
     }
 }
 
+/// Built before starting I/O; the audio worker sees one immutable carrier-frame timeline.
+final class DSDAlbumSource: RawDSDSource {
+    static let maximumSuccessors = 63
+    private struct Segment {
+        let source: DSDSource
+        let origin: UInt64
+        let end: UInt64
+    }
+    private var segments: [Segment]
+    let carrier: Double
+    private(set) var frames: UInt64
+    private(set) var trackFrames: [UInt64]
+    var duration: Double { Double(frames) / carrier }
+
+    init(first: DSDSource, start: UInt64) {
+        precondition(start <= first.frames)
+        carrier = first.carrier
+        frames = first.frames - start
+        segments = [Segment(source: first, origin: start, end: frames)]
+        trackFrames = [frames]
+    }
+
+    static func prepare(first: DSDSource, start: UInt64, successors: [Song]) async throws -> DSDAlbumSource {
+        let album = DSDAlbumSource(first: first, start: start)
+        for song in successors.prefix(maximumSuccessors) {
+            try Task.checkCancellation()
+            guard song.url.isFileURL, song.isDSD, song.sacd == nil || song.sacd?.area == "stereo",
+                  album.frames > 0, album.segments.last?.source.samples.isMultiple(of: 16) == true else { break }
+            do {
+                let asset: SACDAsset?
+                if let track = song.sacd { asset = try await SACD.materialize(track, from: song.url) }
+                else { asset = nil }
+                let next = try await ExclusiveAudioControl.prepare { try DSDSource(url: asset?.url ?? song.url) }
+                guard album.append(next) else { break }
+            } catch {
+                try Task.checkCancellation()
+                // A later track may require PCM. Let its normal playback path handle it.
+                NSLog("Muse: DoP continuation unavailable: %@", error.localizedDescription)
+                break
+            }
+        }
+        return album
+    }
+
+    func append(_ source: DSDSource) -> Bool {
+        // A partial carrier word is padded only at stream EOF, never at an album boundary.
+        guard frames > 0, segments.last?.source.samples.isMultiple(of: 16) == true,
+              source.carrier == carrier, source.frames <= UInt64(Int64.max) - frames else { return false }
+        frames += source.frames
+        trackFrames.append(source.frames)
+        segments.append(Segment(source: source, origin: 0, end: frames))
+        return true
+    }
+
+    func seekFrame(_ seconds: Double) throws -> UInt64 {
+        guard seconds.isFinite else { throw DoPError.malformed(L10n.text("dsd.seek")) }
+        return seconds >= duration ? frames : UInt64(max(0, seconds) * carrier)
+    }
+
+    func rawFrames(frame: UInt64, limit: Int) throws -> Data {
+        guard frame < frames, limit > 0 else { return Data() }
+        var lo = 0, hi = segments.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if frame < segments[mid].end { hi = mid } else { lo = mid + 1 }
+        }
+        let part = segments[lo], start = lo == 0 ? 0 : segments[lo-1].end
+        return try part.source.rawFrames(frame: part.origin + (frame - start), limit: limit)
+    }
+
+    func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data {
+        DSDSource.pack(try rawFrames(frame: frame, limit: limit), frame: frame-origin, layout: layout)
+    }
+}
+
 /// After the device is primed, only this worker reads the local file. A slow read never
 /// holds the FIFO lock or blocks the output pump and its route checks.
 final class LocalAudioReadAhead: @unchecked Sendable {
@@ -228,7 +307,7 @@ final class LocalAudioReadAhead: @unchecked Sendable {
     init(source: any IntegerStreamSource, from start: UInt64, origin: UInt64, layout: DoPLayout) {
         nextFrame = start
         self.layout = layout
-        let dsd = source as? DSDSource
+        let dsd = source as? any RawDSDSource
         rawDSD = dsd != nil
         bytesPerFrame = dsd == nil ? 2 * layout.bytes : 4
         let capacity = Int(source.carrier) * PCMHead.seconds

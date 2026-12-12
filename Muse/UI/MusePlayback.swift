@@ -1,5 +1,27 @@
 import SwiftUI
 
+struct MuseFormatBadge: View {
+    let song: Song
+
+    var body: some View {
+        if let format = song.sourceFormat, format == .hiRes || format == .mqa {
+            Image(format == .hiRes ? .hiResBadge : .mqaBadge)
+                .renderingMode(.original)
+                .resizable().scaledToFit()
+                .frame(width: format == .hiRes ? 18 : 48, height: 18)
+                .fixedSize()
+                .accessibilityLabel(Text(verbatim: format.rawValue))
+                .help(format.rawValue)
+        } else if let label = song.formatBadge {
+            Text(verbatim: label)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.secondary) }
+                .fixedSize()
+        }
+    }
+}
+
 struct MusePlayer: View {
     @EnvironmentObject var model: MuseModel
     @Binding var queueOpen: Bool
@@ -42,7 +64,10 @@ struct MusePlayer: View {
                 }.buttonStyle(.plain).disabled(!canOpenAlbum)
                     .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
+                        if let song = model.current { MuseFormatBadge(song: song) }
+                    }
                     Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -279,7 +304,7 @@ struct MuseQueue: View {
                 }
             }.frame(width: 26, alignment: .trailing)
             VStack(alignment: .leading, spacing: 3) {
-                MuseQueueTitle(title: song.museTitle)
+                MuseQueueTitle(song: song)
                 HStack(spacing: 6) {
                     Text(song.museArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 0)
@@ -294,13 +319,15 @@ struct MuseQueue: View {
 }
 
 struct MuseQueueTitle: View {
-    let title: String
+    let song: Song
     var body: some View {
-        Text(title)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(title)
+        HStack(spacing: 5) {
+            Text(song.museTitle)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(song.museTitle)
+            MuseFormatBadge(song: song)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

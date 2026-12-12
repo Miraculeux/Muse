@@ -184,6 +184,7 @@
 "album.multi" = "多声道";
 "album.other" = "其他音轨";
 "search.empty" = "没有匹配的曲目";
+"library.format.empty" = "资料库中没有 %@ 专辑";
 "search.empty.help" = "试试其他曲名、艺术家或专辑名称。";
 "library.unknownArtist" = "未知艺术家";
 "library.variousArtists" = "多位艺术家";

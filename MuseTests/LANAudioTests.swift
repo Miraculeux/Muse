@@ -6,6 +6,40 @@ import XCTest
 @testable import Muse
 
 final class LANAudioTests: XCTestCase {
+    private func dsf(frames: Int, byte: UInt8) -> Data {
+        let payload = ((frames + 2047) / 2048) * 8192
+        var fixture = Data("DSD ".utf8)
+        func le<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { fixture.append(contentsOf: $0) }
+        }
+        le(UInt64(28)); le(UInt64(payload + 92)); le(UInt64(0)); fixture.append(Data("fmt ".utf8)); le(UInt64(52))
+        for value: UInt32 in [1,0,2,2,2822400,8] { le(value) }
+        le(UInt64(frames * 16)); le(UInt32(4096)); le(UInt32(0)); fixture.append(Data("data".utf8))
+        le(UInt64(payload + 12)); fixture.append(Data(repeating: byte, count: payload))
+        return fixture
+    }
+
+    func testContinuousDSDPacketsCrossTrackAfterSeek() async throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".lan-dsd-\(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = dir.appendingPathComponent("first.dsf"), second = dir.appendingPathComponent("second.dsf")
+        try dsf(frames: 4, byte: 0x11).write(to: first); try dsf(frames: 8192, byte: 0x22).write(to: second)
+        let reader = try LANDSDReader(first, start: 1.5 / 176400)
+        try await reader.prepare([Song(url: second, title: "", artist: "", album: "", albumArtist: "",
+                                       disc: 0, number: 2, duration: 0, rate: 2822400, channels: 2, cover: nil, sacd: nil)])
+        XCTAssertEqual(reader.album.trackFrames, [3, 8192])
+        let receiver = try NetworkDSDSource(rate: reader.source.sampleRate, frames: reader.album.frames)
+        guard case let .dsd(_, frame, data) = try reader.next() else { return XCTFail("Missing full packet") }
+        try receiver.append(data, at: frame)
+        XCTAssertEqual(data, Data(repeating: 0x11, count: 12) + Data(repeating: 0x22, count: (8192-3)*4))
+        guard case let .dsd(_, tail, bytes) = try reader.next() else { return XCTFail("Missing final packet") }
+        try receiver.append(bytes, at: tail)
+        XCTAssertEqual(bytes, Data(repeating: 0x22, count: 12))
+        XCTAssertTrue(receiver.complete)
+        guard case .end(reader.id) = try reader.next() else { return XCTFail("Missing EOF") }
+    }
+
     @MainActor func testNetworkDiscoveryRequiresVersionedValidIdentity() throws {
         let identity = LANPairing(key: .init()).id
         let endpoint = NWEndpoint.service(name: "test", type: LANDiscovery.service, domain: "local.", interface: nil)
@@ -451,14 +485,8 @@ final class LANAudioTests: XCTestCase {
         try MetadataService().write(MediaMetadata(tags: [.init(key: "REPLAYGAIN_TRACK_GAIN", value: "-6.0206 dB"),
                                                         .init(key: "REPLAYGAIN_ALBUM_GAIN", value: "+6.0206 dB")]), to: url)
         let dsfURL = dir.appendingPathComponent("SilentDSD.dsf")
-        var fixture = Data("DSD ".utf8)
-        func le<T: FixedWidthInteger>(_ value: T) {
-            withUnsafeBytes(of: value.littleEndian) { fixture.append(contentsOf: $0) }
-        }
-        le(UInt64(28)); le(UInt64(8284)); le(UInt64(0)); fixture.append(Data("fmt ".utf8)); le(UInt64(52))
-        for value: UInt32 in [1,0,2,2,2822400,8] { le(value) }
-        le(UInt64(32768)); le(UInt32(4096)); le(UInt32(0)); fixture.append(Data("data".utf8))
-        le(UInt64(8204)); fixture.append(Data(repeating: 0x69, count: 8192)); try fixture.write(to: dsfURL)
+        var fixture = dsf(frames: 2048, byte: 0x69)
+        try fixture.write(to: dsfURL)
         let prefs = try XCTUnwrap(UserDefaults(suiteName: key))
         defer { prefs.removePersistentDomain(forName: key) }
         prefs.set([dir.path], forKey: "roots")

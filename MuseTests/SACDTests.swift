@@ -125,6 +125,12 @@ final class SACDTests: XCTestCase {
         XCTAssertEqual(tracks[0].album, "Fixture Album")
         XCTAssertEqual(tracks[0].duration, 1/75.0)
         let stereo = try await service.materialize(tracks[1], from: url)
+        let first = try await service.materialize(tracks[0], from: url)
+        let album = try DSDAlbumSource(first: DSDSource(url: first.url), start: 0)
+        let boundary = album.frames
+        XCTAssertTrue(try album.append(DSDSource(url: stereo.url)))
+        XCTAssertEqual(try album.rawFrames(frame: boundary-1, limit: 1), Data(repeating: 0x22, count: 4))
+        XCTAssertEqual(try album.rawFrames(frame: boundary, limit: 1), Data(repeating: 0x44, count: 4))
         let surround = try await service.materialize(tracks[2], from: url)
         let a = try Data(contentsOf: stereo.url), b = try Data(contentsOf: surround.url)
         XCTAssertEqual(a[52], 2)

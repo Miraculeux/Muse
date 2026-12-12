@@ -184,6 +184,7 @@
 "album.multi" = "Multichannel";
 "album.other" = "Other Tracks";
 "search.empty" = "No matching tracks";
+"library.format.empty" = "No %@ albums in your library";
 "search.empty.help" = "Try another track, artist, or album name.";
 "library.unknownArtist" = "Unknown Artist";
 "library.variousArtists" = "Various Artists";

@@ -51,7 +51,11 @@ final class ExclusiveIntegerSession: @unchecked Sendable {
     }
 
     init(networkDSD: NetworkDSDSource, device: MuseDevice, confirmedMultiplier: Int) throws {
-        driver = try ExclusiveIntegerDriver(networkDSD: networkDSD, device: device, confirmedMultiplier: confirmedMultiplier)
+        driver = try ExclusiveIntegerDriver(dsd: networkDSD, device: device, confirmedMultiplier: confirmedMultiplier)
+    }
+
+    init(album: DSDAlbumSource, device: MuseDevice, confirmedMultiplier: Int) throws {
+        driver = try ExclusiveIntegerDriver(dsd: album, device: device, confirmedMultiplier: confirmedMultiplier)
     }
 
     func start() async throws {
@@ -172,8 +176,8 @@ private final class ExclusiveIntegerDriver {
         confirmed = nil
     }
 
-    init(networkDSD: NetworkDSDSource, device: MuseDevice, confirmedMultiplier: Int) throws {
-        source = networkDSD
+    init(dsd: any IntegerStreamSource, device: MuseDevice, confirmedMultiplier: Int) throws {
+        source = dsd
         origin = 0
         self.device = device
         confirmed = confirmedMultiplier

@@ -56,6 +56,19 @@ struct MediaMetadata: Equatable {
     }
 
     var title: String? { first("TITLE") }
+    var hasMQATag: Bool {
+        tags.contains { tag in
+            switch tag.key.uppercased() {
+            case "MQA":
+                return ["1", "YES", "TRUE", "MQA", "MQA STUDIO"].contains(tag.value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+            case "ENCODER", "MQAENCODER":
+                let value = tag.value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let name = value.prefix(while: \.isLetter)
+                return name == "MQAENCODE" || name == "MQAENCODER" || value == "MQA"
+            default: return false
+            }
+        }
+    }
     var artist: String? { first("ARTIST") }
     var album: String? { first("ALBUM") }
     var trackNumber: String? { first("TRACKNUMBER") }

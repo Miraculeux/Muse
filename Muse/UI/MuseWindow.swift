@@ -1,7 +1,18 @@
 import SwiftUI
 
-private enum MusePage: Hashable {
+enum MusePage: Hashable {
     case albums, artists, playlists, tracks(MuseTrackScope), remoteAlbums(String), remoteArtists(String)
+    case formatAlbums(MuseSourceFormat)
+
+    var format: MuseSourceFormat? {
+        if case .formatAlbums(let format) = self { return format }
+        return nil
+    }
+
+    func destination(forLocalAlbum album: MuseAlbum) -> Self {
+        if let format, album.sourceFormats.contains(format) { return self }
+        return .albums
+    }
 
     var peer: String? {
         switch self { case .remoteAlbums(let id), .remoteArtists(let id): return id; default: return nil }
@@ -12,6 +23,7 @@ private enum MusePage: Hashable {
         case .albums, .remoteAlbums: return L10n.text("browser.albums")
         case .artists, .remoteArtists: return L10n.text("browser.artists")
         case .tracks(let scope): return scope.title
+        case .formatAlbums(let format): return format.rawValue
         case .playlists: return L10n.text("lists.title")
         }
     }
@@ -66,6 +78,7 @@ struct MuseWindow: View {
     }
     private struct AlbumQueryKey: Equatable {
         let index: UUID
+        let format: MuseSourceFormat?
         let query: String
         let artist: String?
         let participation: Bool
@@ -80,7 +93,7 @@ struct MuseWindow: View {
     private var activeArtists: [MuseArtist] { page?.peer.map { lan.index($0)?.artists ?? [] } ?? artists }
     private var albumQueryKey: AlbumQueryKey {
         let detail = albumID.map { id in activeAlbums.contains { $0.id == id } } ?? false
-        return AlbumQueryKey(index: activeSearch.id, query: detail ? wallQuery : query,
+        return AlbumQueryKey(index: activeSearch.id, format: page?.format, query: detail ? wallQuery : query,
                              artist: wallArtist, participation: includeParticipation, sort: albumSort)
     }
 
@@ -165,10 +178,11 @@ struct MuseWindow: View {
                 chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
                 return
             }
-            guard albums.contains(where: { $0.id == song.albumID }) else { return }
-            if page != .albums { wallQuery = "" }
+            guard let album = albums.first(where: { $0.id == song.albumID }) else { return }
+            let destination = page?.destination(forLocalAlbum: album) ?? .albums
+            if page != destination { wallQuery = ""; wallArtist = nil }
             else if albumID == nil { wallQuery = query }
-            page = .albums
+            page = destination
             query = ""
             chosenArea = song.area
             albumID = song.albumID
@@ -227,7 +241,9 @@ struct MuseWindow: View {
                 let index = try await MuseLibraryIndex.build(tracks: tracks, roots: roots, sort: sort)
                 try Task.checkCancellation()
                 albums = index.albums; artists = index.artists; folders = index.folders; searchIndex = index.search
-                if page?.peer == nil, let albumID, !albums.contains(where: { $0.id == albumID }) { leaveAlbum() }
+                if page?.peer == nil, let albumID, !albums.contains(where: { album in
+                    album.id == albumID && (page?.format.map { album.sourceFormats.contains($0) } ?? true)
+                }) { leaveAlbum() }
             } catch is CancellationError {
                 // A newer library snapshot superseded this one.
             } catch {
@@ -235,12 +251,12 @@ struct MuseWindow: View {
             }
         }
         .task(id: albumQueryKey) {
-            guard page == nil || page == .albums || page?.peer.map({ page == .remoteAlbums($0) }) == true else { return }
+            guard page == nil || page == .albums || page?.format != nil || page?.peer.map({ page == .remoteAlbums($0) }) == true else { return }
             let key = albumQueryKey
-            guard !key.query.isEmpty || key.artist != nil else { return }
+            guard !key.query.isEmpty || key.artist != nil || key.format != nil else { return }
             do {
                 let result = try await activeSearch.albums(activeAlbums, artists: activeArtists, query: key.query,
-                                                          artist: key.artist, includeParticipation: key.participation)
+                                                          artist: key.artist, includeParticipation: key.participation, format: key.format)
                 try Task.checkCancellation()
                 filteredAlbums = result; filteredKey = key; filterRevision &+= 1
             } catch is CancellationError {
@@ -280,6 +296,9 @@ struct MuseWindow: View {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MuseSidebarItem.page(.albums))
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MuseSidebarItem.page(.artists))
                     Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MuseSidebarItem.page(.tracks(.all)))
+                    ForEach(MuseSourceFormat.allCases, id: \.self) { format in
+                        Label(format.rawValue, systemImage: "opticaldisc").tag(MuseSidebarItem.page(.formatAlbums(format)))
+                    }
                     Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MuseSidebarItem.page(.tracks(.recent)))
                     Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MuseSidebarItem.page(.tracks(.frequent)))
                     Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MuseSidebarItem.page(.playlists))
@@ -371,7 +390,7 @@ struct MuseWindow: View {
         let albums = activeAlbums
         let artists = activeArtists
         if peer != nil && albums.isEmpty { MuseNoResults() }
-        else if model.tracks.isEmpty && (page == .albums || page == .artists || page == nil) {
+        else if model.tracks.isEmpty && (page == .albums || page == .artists || page?.format != nil || page == nil) {
             ContentUnavailableView {
                 Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
@@ -390,10 +409,10 @@ struct MuseWindow: View {
                     wallArtist = artist.name; includeParticipation = true
                 }
             }
-        } else if page == .albums || page == nil || peer != nil {
+        } else if page == .albums || page?.format != nil || page == nil || peer != nil {
             let detail = albumID.flatMap { id in albums.first { $0.id == id } }
             let filter = detail == nil ? query : wallQuery
-            let filtering = !filter.isEmpty || wallArtist != nil
+            let filtering = !filter.isEmpty || wallArtist != nil || page?.format != nil
             let matches = filtering ? filteredAlbums : albums
             let pending = filtering && filteredKey != albumQueryKey
             ZStack {
@@ -406,7 +425,12 @@ struct MuseWindow: View {
                             Spacer()
                         }.padding(.horizontal, 20).padding(.top, 12)
                     }
-                    if matches.isEmpty { MuseNoResults() }
+                    if pending {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if matches.isEmpty, let format = page?.format, filter.isEmpty, wallArtist == nil {
+                        ContentUnavailableView(L10n.text("library.format.empty", format.rawValue), systemImage: "opticaldisc")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if matches.isEmpty { MuseNoResults() }
                     else {
                         HStack(alignment: .firstTextBaseline) {
                             Text(L10n.text("browser.albums")).font(.largeTitle.bold())
@@ -434,11 +458,6 @@ struct MuseWindow: View {
                     }
                 }
                 .opacity(detail == nil ? 1 : 0)
-                .overlay {
-                    if pending && detail == nil {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(.regularMaterial)
-                    }
-                }
                 .disabled(detail != nil || pending)
                 .allowsHitTesting(detail == nil)
                 .accessibilityHidden(detail != nil)

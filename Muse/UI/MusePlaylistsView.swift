@@ -73,6 +73,7 @@ struct MusePlaylistsView: View {
                             Button { play(from: offset) } label: { Image(systemName: "play.fill") }
                                 .accessibilityLabel(L10n.text("tracks.playFrom"))
                             Text(song.museTitle)
+                            MuseFormatBadge(song: song)
                             Text(song.museArtist).foregroundStyle(.secondary)
                         } else {
                             Label(L10n.text("lists.unavailable", id), systemImage: "exclamationmark.triangle")

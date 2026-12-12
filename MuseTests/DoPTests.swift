@@ -80,11 +80,17 @@ final class DoPTests: XCTestCase {
     @MainActor func testPairedTCPDeliversNativeDSD128ThroughPartialTail() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["MUSE_LAN_INTEGRATION"] == "1")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dff")
-        let payload = Data(repeating: 0x69, count: 8192*4) + Data([0x12,0x56,0x34,0x78])
-        try dff(rate: 44100*128, payload: payload).write(to: url)
+        try dff(rate: 44100*128, payload: Data(repeating: 0x69, count: 8191*4)).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
+        let nextURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dff")
+        try dff(rate: 44100*128, payload: Data([1,2,3,4,0x12,0x56,0x34,0x78])).write(to: nextURL)
+        defer { try? FileManager.default.removeItem(at: nextURL) }
         let reader = try LANDSDReader(url)
-        let source = try NetworkDSDSource(rate: reader.source.sampleRate, frames: reader.source.frames)
+        let nextTrack = Song(url: nextURL, title: "II", artist: "", album: "", albumArtist: "", disc: 1, number: 2,
+                             duration: 0, rate: 44100*128, channels: 2, cover: nil, sacd: nil)
+        try await reader.prepare([nextTrack])
+        XCTAssertEqual(reader.album.trackFrames, [8191, 2])
+        let source = try NetworkDSDSource(rate: reader.source.sampleRate, frames: reader.album.frames)
         let a = LANPairing(key: .init()), b = LANPairing(key: .init())
         let x = Data(repeating: 1, count: 32), y = Data(repeating: 2, count: 32)
         let end = expectation(description: "Authenticated DSD EOF")
@@ -119,8 +125,42 @@ final class DoPTests: XCTestCase {
         XCTAssertTrue(source.complete)
         let full = try source.packet(frame: 0, origin: 0, limit: 8192, layout: le24)
         let tail = try source.packet(frame: 8192, origin: 0, limit: 1, layout: le24)
-        XCTAssertEqual(full, try reader.source.packet(frame: 0, origin: 0, limit: 8192, layout: le24))
+        let expected = try reader.source.packet(frame: 0, origin: 0, limit: 8191, layout: le24)
+        XCTAssertEqual(full, expected + Data([3,1,250,4,2,250]))
         XCTAssertEqual(tail, Data([0x34,0x12,5,0x78,0x56,5]))
+    }
+
+    func testAlbumDoPRendersAcrossOddBoundaryInOneCallbackWithoutSilenceOrPhaseReset() throws {
+        try withFile(dff()) { firstURL in
+            try withFile(dff(payload: Data([1,2,3,4,5,6,7,8]))) { nextURL in
+                let album = try DSDAlbumSource(first: DSDSource(url: firstURL), start: 1)
+                XCTAssertTrue(try album.append(DSDSource(url: nextURL)))
+                XCTAssertEqual(album.trackFrames, [1,2])
+                try withFile(dff(rate: 5644800)) { url in XCTAssertFalse(try album.append(DSDSource(url: url))) }
+                let fifo = LocalAudioReadAhead(source: album, from: 0, origin: 0, layout: le24)
+                defer { fifo.stop() }
+                let deadline = Date().addingTimeInterval(2)
+                while fifo.buffered < 3 && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+                XCTAssertEqual(fifo.buffered, 3)
+                let ring = DoPBuffer(layout: le24, total: album.frames, capacity: 3)
+                while ring.produced < 3 {
+                    let packet = try fifo.packet(frame: UInt64(ring.produced), origin: 0, limit: 3, layout: le24)
+                    guard !packet.isEmpty else { return XCTFail("Missing album frames") }
+                    ring.append(packet)
+                }
+                var output = [UInt8](repeating: 0, count: 18)
+                output.withUnsafeMutableBytes { raw in
+                    var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 18, mData: raw.baseAddress))
+                    ring.render(&list)
+                }
+                XCTAssertEqual(output, [0xbb,0xaa,5,0xdd,0xcc,5,3,1,250,4,2,250,7,5,5,8,6,5])
+                XCTAssertEqual(ring.fault, 0)
+            }
+        }
+        try withFile(dff(payload: Data([1,2]))) { url in
+            let partial = try DSDSource(url: url)
+            XCTAssertFalse(DSDAlbumSource(first: partial, start: 0).append(partial))
+        }
     }
 
     func testLocalReadAheadBoundsRefillsAndPreservesDoPPhaseAfterSeek() throws {

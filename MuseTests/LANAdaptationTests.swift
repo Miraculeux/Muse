@@ -5,6 +5,47 @@ import AVFoundation
 final class LANAdaptationTests: XCTestCase {
     private let full = LANCapabilities.mac(dopRates: [2822400, 5644800], adaptive: true, allowDSDConversion: true)
 
+    func testContinuousDSDRequiresMutualSupportAndBoundedRawRequest() throws {
+        let encoder = PropertyListEncoder(), decoder = PropertyListDecoder()
+        var old = full
+        old.continuousDSD = nil
+        let legacy = try decoder.decode(LANCapabilities.self, from: encoder.encode(old))
+        var request = LANStreamRequest(profile: .init(encoding: .dsd, rate: 2822400, channels: 2),
+                                       capabilities: full, bufferSeconds: 5)
+        try request.validateSuccessors(server: legacy)
+        let ids = (0..<63).map { _ in UUID() }
+        request.dsdSuccessors = ids
+        let bytes = try encoder.encode(LANMessage.requestStream(UUID(), track: UUID(), seconds: 1, settings: request))
+        guard case let .requestStream(_, _, _, decoded) = try decoder.decode(LANMessage.self, from: bytes)
+        else { return XCTFail("Missing negotiated request") }
+        XCTAssertEqual(decoded.dsdSuccessors, ids)
+        try decoded.validateSuccessors(server: full)
+        XCTAssertThrowsError(try decoded.validateSuccessors(server: legacy))
+        request.dsdSuccessors?.append(UUID())
+        XCTAssertThrowsError(try request.validateSuccessors(server: full))
+        request.dsdSuccessors = [UUID()]
+        request.profile = .init(encoding: .pcm, rate: 88200, channels: 2)
+        XCTAssertThrowsError(try request.validateSuccessors(server: full))
+    }
+
+    func testContinuousDSDHeaderIsOptionalAndMustMatchRequestedPrefixAndFrameTotal() throws {
+        enum Legacy: Codable { case playbackDSD(UUID, String, Int, UInt64, maxCredits: Int?, endpoint: LANAudioTCPEndpoint?) }
+        let encoder = PropertyListEncoder(), decoder = PropertyListDecoder(), id = UUID()
+        let old = try encoder.encode(Legacy.playbackDSD(id, "old", 2822400, 3, maxCredits: nil, endpoint: nil))
+        guard case .playbackDSD(_, _, _, _, _, _, nil) = try decoder.decode(LANMessage.self, from: old)
+        else { return XCTFail("Legacy headers have no continuation") }
+        let ids = [UUID(), UUID(), UUID()]
+        let parts = [LANDSDPart(id: ids[0], frames: 3), LANDSDPart(id: ids[1], frames: 2)]
+        let wire = try encoder.encode(LANMessage.playbackDSD(id, "", 2822400, 5, parts: parts))
+        guard case let .playbackDSD(_, _, _, total, _, _, decoded?) = try decoder.decode(LANMessage.self, from: wire)
+        else { return XCTFail("Missing DSD parts") }
+        try LANDSDPart.validate(decoded, requested: ids, total: total)
+        XCTAssertThrowsError(try LANDSDPart.validate(decoded.reversed(), requested: ids, total: total))
+        XCTAssertThrowsError(try LANDSDPart.validate(decoded, requested: ids, total: 6))
+        XCTAssertThrowsError(try LANDSDPart.validate([parts[0], .init(id: ids[1], frames: 0)], requested: ids, total: 3))
+        XCTAssertThrowsError(try LANDSDPart.validate([parts[0], .init(id: ids[1], frames: .max)], requested: ids, total: 2))
+    }
+
     func testNegotiationRespectsDSDPermissionAndChannelCount() throws {
         let strict = LANCapabilities.mac(dopRates: [], adaptive: true, allowDSDConversion: false)
         XCTAssertThrowsError(try strict.profiles(rate: 5644800, channels: 2, dsd: true, flac: false, peer: full))

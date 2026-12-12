@@ -80,9 +80,11 @@ struct MuseAlbum: Identifiable, Equatable {
     let cover: URL?
     let directoryName: String
     let areas: [String]
+    let sourceFormats: Set<MuseSourceFormat>
 
     init(id: String, songs: [Song], directoryName: String? = nil) {
         self.id = id
+        sourceFormats = Set(songs.compactMap(\.sourceFormat))
         self.directoryName = directoryName ?? songs.first?.albumDirectory.lastPathComponent ?? ""
         let credits = songs.map { ($0.albumArtist.isEmpty ? $0.artist : $0.albumArtist).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         multipleArtists = Set(credits.map { $0.lowercased() }).count > 1
@@ -250,7 +252,7 @@ struct MuseSearchIndex {
     }
 
     func albums(_ albums: [MuseAlbum], artists: [MuseArtist], query: String,
-                artist: String?, includeParticipation: Bool) async throws -> [MuseAlbum] {
+                artist: String?, includeParticipation: Bool, format: MuseSourceFormat? = nil) async throws -> [MuseAlbum] {
         try await MuseLibraryWork.run {
             let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
             var matching = Set<String>()
@@ -263,6 +265,7 @@ struct MuseSearchIndex {
             let participation = artist.flatMap { name in artists.first { $0.id == name.lowercased() }?.albumIDs } ?? []
             return try albums.filter { album in
                 try Task.checkCancellation()
+                if let format, !album.sourceFormats.contains(format) { return false }
                 let credited = artist.map { includeParticipation ? participation.contains(album.id) : album.matchesArtist($0) } ?? true
                 return credited && (tokens.isEmpty || matching.contains(album.id))
             }

@@ -146,6 +146,10 @@ final class LibraryDirectoryWatcher {
     deinit { tasks.forEach { $0.cancel() } }
 }
 
+enum MuseSourceFormat: String, CaseIterable {
+    case hiRes = "Hi-Res", dsd = "DSD", mqa = "MQA"
+}
+
 struct Song: Identifiable, Hashable, Codable {
     let url: URL
     let title, artist, album, albumArtist: String
@@ -158,7 +162,29 @@ struct Song: Identifiable, Hashable, Codable {
     var flacBits: Int?
     var replayGain: ReplayGain?
     var addedAt: Date?
+    var taggedMQA: Bool?
     var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
+
+    static func dsdLabel(rate: Double) -> String {
+        for multiple in [64, 128, 256, 512, 1024] where rate == Double(44100 * multiple) || rate == Double(48000 * multiple) {
+            return "DSD\(multiple)"
+        }
+        return "DSD"
+    }
+
+    var sourceFormat: MuseSourceFormat? {
+        if isDSD { return .dsd }
+        let ext = url.pathExtension.lowercased()
+        if ext == "flac", taggedMQA == true { return .mqa }
+        guard MusicLibrary.depthIndexedExtensions.contains(ext),
+              bitDepth >= 24, rate.isFinite, rate >= 88200 else { return nil }
+        return .hiRes
+    }
+
+    var formatBadge: String? {
+        let format = sourceFormat
+        return format == .dsd ? Self.dsdLabel(rate: rate) : format?.rawValue
+    }
 
     var area: String? { sacd?.area }
     var id: String {
@@ -193,7 +219,7 @@ enum MuseError: LocalizedError {
 enum MusicLibrary {
     private static let waveAIFFAndM4A: Set<String> = ["wav", "aiff", "aif", "m4a"]
     // Recording DFF's bit depth also refreshes old entries without DST frame timing.
-    private static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac", "dff"])
+    fileprivate static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac", "dff"])
     static let supportedExtensions = waveAIFFAndM4A.union(["flac", "mp3", "dsf", "dff", "iso"])
 
     actor CacheWriter {
@@ -319,6 +345,7 @@ enum MusicLibrary {
                     let entry: Entry
                     if var cached = old[file.path], cached.modified == date, cached.bytes == size,
                        ext == "iso" || cached.songs.allSatisfy({ $0.replayGain != nil }),
+                       ext != "flac" || cached.songs.allSatisfy({ $0.taggedMQA != nil }),
                        !depthIndexedExtensions.contains(ext) || cached.songs.allSatisfy({ $0.flacBits != nil }) {
                         cached.rootPaths = [root.path]
                         entry = cached
@@ -385,7 +412,7 @@ enum MusicLibrary {
                      duration: info.durationSeconds ?? 0, rate: info.sampleRate ?? 0,
                      channels: info.channels ?? 0, cover: cover, sacd: nil,
                      flacBits: depthIndexedExtensions.contains(ext) ? info.bitsPerSample ?? 0 : nil,
-                     replayGain: ReplayGain(metadata: md))]
+                     replayGain: ReplayGain(metadata: md), taggedMQA: ext == "flac" ? md.hasMQATag : nil)]
     }
 
     private static func thumbnail(_ data: Data, directory: URL) throws -> URL? {

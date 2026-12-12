@@ -43,6 +43,7 @@ struct LANCapabilities: Codable, Equatable {
     let maximumBufferSeconds: Int
     var pcmTCP: Bool?
     var lrc: Bool?
+    var continuousDSD: Bool?
 
     static func mac(dopRates: [Int], adaptive: Bool, allowDSDConversion: Bool) -> Self {
         let pcm = LANFormatCapability(encoding: .pcm, minimumRate: 8000, maximumRate: 384000,
@@ -61,7 +62,7 @@ struct LANCapabilities: Codable, Equatable {
         return Self(version: 1, receive: common + (dopRates.isEmpty ? [] : [dsd(dopRates)]),
                     send: common + [dsd([2822400, 5644800, 11289600, 22579200])],
                     adaptive: adaptive, allowDSDConversion: allowDSDConversion,
-                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true, lrc: true)
+                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true, lrc: true, continuousDSD: true)
     }
 
     func validate() throws {
@@ -115,6 +116,34 @@ struct LANStreamRequest: Codable {
     var directTCP = true
     var windowed = true
     var pcmTCP: Bool?
+    var dsdSuccessors: [UUID]?
+
+    func validateSuccessors(server: LANCapabilities) throws {
+        guard let dsdSuccessors else { return }
+        guard profile.encoding == .dsd, capabilities.continuousDSD == true, server.continuousDSD == true,
+              (1...LANDSDPart.maximumSuccessors).contains(dsdSuccessors.count) else {
+            throw MuseError.message(L10n.text("lan.format"))
+        }
+    }
+}
+
+struct LANDSDPart: Codable, Equatable {
+    static let maximumSuccessors = DSDAlbumSource.maximumSuccessors
+    let id: UUID
+    let frames: UInt64
+
+    static func validate(_ parts: [Self], requested: [UUID], total: UInt64) throws {
+        guard (2...(maximumSuccessors + 1)).contains(parts.count), parts.count <= requested.count,
+              total <= UInt64(Int64.max) else { throw MuseError.message(L10n.text("lan.format")) }
+        var remaining = total
+        for (part, id) in zip(parts, requested) {
+            guard part.id == id, part.frames > 0, part.frames <= remaining else {
+                throw MuseError.message(L10n.text("lan.format"))
+            }
+            remaining -= part.frames
+        }
+        guard remaining == 0 else { throw MuseError.message(L10n.text("lan.format")) }
+    }
 }
 
 struct LANNetworkSample {
@@ -167,7 +196,7 @@ struct LANNetworkMeter {
 
 struct LANAdaptivePlayback {
     enum Action: Equatable { case buffer(Int), profile(LANStreamProfile), insufficient }
-    let songID: String
+    var songID: String
     var choices: [LANStreamProfile]
     private(set) var profile: LANStreamProfile
     private(set) var bufferSeconds = 5

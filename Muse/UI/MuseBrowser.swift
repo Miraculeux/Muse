@@ -57,6 +57,7 @@ struct MuseTrackTable: View {
                                 .accessibilityLabel(L10n.text("tracks.current"))
                         }
                         Text(song.museTitle).lineLimit(1)
+                        MuseFormatBadge(song: song)
                         if let count = displayedCounts?[song.id] {
                             Text(L10n.text("library.playCount", "\(count)")).font(.caption).foregroundStyle(.secondary)
                         }

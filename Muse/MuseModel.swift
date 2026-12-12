@@ -89,7 +89,16 @@ final class MuseModel: ObservableObject {
     @Published private(set) var isDoP = false
     @Published private(set) var strictFLAC: Bool
     private var integerPCM: ExclusiveIntegerSession?
-    var hardwareVolume: Bool { isDoP || integerPCM != nil }
+    private struct DoPBoundary {
+        let song: Song
+        let time: Double
+        let duration: Double
+    }
+    private var dopBoundaries: ArraySlice<DoPBoundary> = []
+    private var dopTrackStart = 0.0
+    private var localDoPOffset = 0.0
+    @Published private var preparingHardwareVolume = false
+    var hardwareVolume: Bool { preparingHardwareVolume || isDoP || integerPCM != nil }
     var acceptsVolumeKeys: Bool {
         guard playing, !hardwareVolume else { return false }
         return preparingManagedJack || current.map(isLocalPCMFile) == true || streamed != nil || pcmLease?.held == true || remoteLAN?.pcmOutputVolume != nil
@@ -107,7 +116,9 @@ final class MuseModel: ObservableObject {
         didSet {
             preferences.set(allowNetworkDSDConversion, forKey: "allowNetworkDSDConversion")
             remoteLAN?.updateCapabilities(resetSelection: true)
-            if playing, let current, !current.url.isFileURL, current.isDSD { begin(current, at: remoteLAN?.position ?? position) }
+            if playing, current?.url.isFileURL == false, current?.isDSD == true, let remoteLAN {
+                restartRemotePlayback(remoteLAN, at: remoteLAN.position)
+            }
             else if !playing, current?.isDSD == true, remoteLAN?.holdingPCM == true {
                 position = remoteLAN?.position ?? position; stopTransport()
             }
@@ -117,7 +128,9 @@ final class MuseModel: ObservableObject {
         didSet {
             preferences.set(adaptiveNetworkPlayback, forKey: "adaptiveNetworkPlayback")
             remoteLAN?.updateCapabilities(resetSelection: true)
-            if playing, let current, !current.url.isFileURL { begin(current, at: remoteLAN?.position ?? position) }
+            if playing, current?.url.isFileURL == false, let remoteLAN {
+                restartRemotePlayback(remoteLAN, at: remoteLAN.position)
+            }
             else if !playing, remoteLAN?.holdingPCM == true {
                 position = remoteLAN?.position ?? position; stopTransport()
             }
@@ -540,6 +553,7 @@ final class MuseModel: ObservableObject {
     }
     func chooseDevice(_ uid: String) {
         if uid == selectedUID { return }
+        syncPendingDoPBoundary()
         selectedUID = uid; preferences.set(uid, forKey: "outputUID")
         refreshDevices()
         remoteLAN?.updateCapabilities(resetSelection: true)
@@ -547,6 +561,7 @@ final class MuseModel: ObservableObject {
     }
     func confirmDoP(_ multiplier: Int) {
         guard multiplier == 0 || Self.dopMultipliers.contains(multiplier), let device = effectiveDevice else { return }
+        syncPendingDoPBoundary()
         preferences.set(multiplier, forKey: "confirmed.\(device.uid)")
         confirmedMultiplier = multiplier
         remoteLAN?.updateCapabilities(resetSelection: true)
@@ -596,6 +611,7 @@ final class MuseModel: ObservableObject {
         }
     }
     private func configurePCMAccess(_ device: MuseDevice, sharedReason: L10n.Message?) -> Bool {
+        preparingHardwareVolume = false
         pcmDevice = device
         if let expectedJack, !isCurrentJack(expectedJack) { pauseForOutputChange(); return false }
         if let sharedReason { accessNote = .key("status.sharedReason", sharedReason); return true }
@@ -638,6 +654,7 @@ final class MuseModel: ObservableObject {
         return true
     }
     private func deviceChanged() {
+        syncPendingDoPBoundary()
         refreshDevices()
         if playing, pcmLease?.headphoneRouteIsValid == false || expectedJack.map({ !isCurrentJack($0) }) == true {
             pauseForOutputChange(); return
@@ -673,8 +690,11 @@ final class MuseModel: ObservableObject {
     }
     func attachRemoteTransport(_ lan: LANAudio) { remoteLAN = lan }
 
+    func remotePreparing(dop: Bool) { preparingHardwareVolume = dop }
+
     func remoteReady(_ path: String, dop: Bool) {
         isDoP = dop
+        preparingHardwareVolume = false
         signalMessage = .literal(path)
         detailMessage = .literal([remotePeer.map { remoteLAN?.name($0) ?? $0 }, effectiveDevice?.name].compactMap { $0 }.joined(separator: " → "))
     }
@@ -704,6 +724,7 @@ final class MuseModel: ObservableObject {
 
     func setPlaybackMode(_ mode: PlaybackMode) {
         guard playbackMode != mode else { return }
+        syncPendingDoPBoundary()
         let wasShuffled = playbackMode == .shuffle
         playbackMode = mode
         preferences.set(mode.rawValue, forKey: "playbackMode")
@@ -726,6 +747,7 @@ final class MuseModel: ObservableObject {
         prepareNext()
     }
     func enqueue(_ songs: [Song], next: Bool) {
+        syncPendingDoPBoundary()
         let additions = playbackMode == .shuffle
             ? Self.unplayed(songs, excluding: (current == nil ? [] : history) + [current].compactMap { $0 } + upcoming) : songs
         if next {
@@ -776,6 +798,7 @@ final class MuseModel: ObservableObject {
     }
 
     private func editQueue(at offsets: IndexSet, destination: Int? = nil, revision: UInt64?) {
+        syncPendingDoPBoundary()
         let rows = queueRows
         guard revision == nil || revision == queueRevision,
               let first = offsets.first, let last = offsets.last, rows.indices.contains(first), rows.indices.contains(last),
@@ -851,11 +874,13 @@ final class MuseModel: ObservableObject {
     }
 
     func trackFinished() {
+        syncPendingDoPBoundary()
         recordCompletion()
         if playbackMode == .repeatOne, let current { begin(current); return }
         next()
     }
     func next() {
+        syncPendingDoPBoundary()
         if upcoming.isEmpty, playbackMode == .repeatAll, !playlist.isEmpty {
             upcoming = playlist
             history = []
@@ -868,6 +893,7 @@ final class MuseModel: ObservableObject {
         signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd")
     }
     func playFromQueue(at index: Int, revision: UInt64) {
+        syncPendingDoPBoundary()
         let rows = queueRows
         guard queueRevision == revision, rows.indices.contains(index) else {
             noticeMessage = .key("queue.changed")
@@ -878,6 +904,7 @@ final class MuseModel: ObservableObject {
         begin(rows[index])
     }
     func previous() {
+        syncPendingDoPBoundary()
         if position > 3 { seek(0); return }
         guard let previous = history.popLast() else { seek(0); return }
         if let current { upcoming.insert(current, at: 0) }
@@ -897,6 +924,7 @@ final class MuseModel: ObservableObject {
         else if !upcoming.isEmpty { next() }
     }
     func seek(_ seconds: Double) {
+        syncPendingDoPBoundary()
         guard let current, seconds.isFinite else { return }
         let duration = playbackClock.duration
         let t = max(0, duration > 0 ? min(seconds, duration) : seconds)
@@ -917,6 +945,7 @@ final class MuseModel: ObservableObject {
         fileprivate var releasedJack: MuseDevice?
     }
     func beginScrub() -> Scrub {
+        syncPendingDoPBoundary()
         let resume = playing
         if resume, let exclusiveFile {
             let id = UUID()
@@ -975,7 +1004,9 @@ final class MuseModel: ObservableObject {
         }
     }
 
-    private func stopTransport(keepPCMLease: Bool = false) {
+    private func stopTransport(keepPCMLease: Bool = false, keepVolumeLock: Bool = false) {
+        dopBoundaries = []; dopTrackStart = 0; localDoPOffset = 0
+        preparingHardwareVolume = keepVolumeLock
         pendingJackKeys.removeAll(); preparingManagedJack = false
         if remoteLAN?.managed == true { remoteLAN?.stopAudio() }
         cancelHead()
@@ -998,7 +1029,7 @@ final class MuseModel: ObservableObject {
     }
 
     var canReleaseOutput: Bool { playing || remoteLAN?.holdingPCM == true }
-    var outputIsExclusive: Bool { hardwareVolume || accessNote == .key("status.exclusive") }
+    var outputIsExclusive: Bool { isDoP || integerPCM != nil || accessNote == .key("status.exclusive") }
 
     func pauseAndReleaseOutput() {
         updateClock()
@@ -1007,6 +1038,8 @@ final class MuseModel: ObservableObject {
     }
 
     func shutdown() {
+        if let remoteLAN, remoteLAN.managed { syncDoPPosition(remoteLAN.position) }
+        else if let dop { syncDoPPosition(localDoPOffset + dop.position) }
         mediaKeys?.stop(); mediaKeys = nil
         scansStopped = true
         directoryWatcher?.stop(); directoryWatcher = nil
@@ -1021,7 +1054,6 @@ final class MuseModel: ObservableObject {
                 let songs = (playlist + upcoming + history + [current].compactMap { $0 })
                     .filter { $0.url.scheme == "muse-peer" && seen.insert($0.id).inserted }
                 if !songs.isEmpty { saved.peer = peer; saved.remoteSongs = songs }
-                if remoteLAN?.managed == true, let remoteLAN { saved.seconds = remoteLAN.position }
             }
             do { preferences.set(try JSONEncoder().encode(saved), forKey: "lastQueue") }
             catch { NSLog("Muse: could not save playback queue: %@", error.localizedDescription) }
@@ -1046,8 +1078,56 @@ final class MuseModel: ObservableObject {
         return HAL.builtInOutput(device.id) == .headphones
     }
     func restartRemotePlayback(_ lan: LANAudio, at seconds: Double) {
-        guard remoteLAN === lan, lan.managed, playing, let current, !current.url.isFileURL else { return }
-        begin(current, at: seconds)
+        guard remoteLAN === lan, lan.managed, playing, current?.url.isFileURL == false else { return }
+        syncDoPPosition(seconds)
+        if let current { begin(current, at: position) }
+    }
+
+    func dopSuccessors(after song: Song) -> [Song] {
+        guard current == song, song.isDSD, playbackMode != .repeatOne else { return [] }
+        return Array(upcoming.prefix(DSDAlbumSource.maximumSuccessors).prefix { next in
+            next.isDSD && next.url.isFileURL == song.url.isFileURL && next.url.host == song.url.host &&
+            (next.rate == 0 || song.rate == 0 || next.rate == song.rate) &&
+            (next.channels == 0 || next.channels == 2) && (next.sacd == nil || next.sacd?.area == "stereo")
+        })
+    }
+
+    @discardableResult
+    func acceptDoPContinuation(_ successors: [Song], frameCounts: [UInt64], carrier: Double, start: Double) -> Bool {
+        guard carrier.isFinite, carrier > 0, start.isFinite, start >= 0,
+              frameCounts.count == successors.count + 1, frameCounts.allSatisfy({ $0 > 0 && $0 <= UInt64(Int64.max) }),
+              let current, dopSuccessors(after: current).starts(with: successors) else { return false }
+        var frames = frameCounts[0]
+        var boundaries = [DoPBoundary]()
+        for (song, count) in zip(successors, frameCounts.dropFirst()) {
+            boundaries.append(DoPBoundary(song: song, time: start + Double(frames) / carrier,
+                                          duration: Double(count) / carrier))
+            let (total, overflow) = frames.addingReportingOverflow(count)
+            guard !overflow, total <= UInt64(Int64.max) else { return false }
+            frames = total
+        }
+        playbackClock.duration = start + Double(frameCounts[0]) / carrier
+        dopTrackStart = 0; dopBoundaries = boundaries[...]
+        return true
+    }
+
+    func syncDoPPosition(_ streamSeconds: Double) {
+        while let next = dopBoundaries.first, streamSeconds >= next.time, upcoming.first == next.song {
+            recordCompletion()
+            if let current { history.append(current) }
+            current = upcoming.removeFirst()
+            if !next.song.url.isFileURL { remoteLAN?.requestTrackLyrics(next.song, peer: remotePeer, refresh: false) }
+            dopTrackStart = next.time
+            playbackClock.duration = next.duration
+            dopBoundaries.removeFirst()
+        }
+        position = max(0, streamSeconds - dopTrackStart)
+    }
+
+    private func syncPendingDoPBoundary() {
+        guard !dopBoundaries.isEmpty else { return }
+        if let dop { syncDoPPosition(localDoPOffset + dop.position) }
+        else if let remoteLAN, remoteLAN.managed { syncDoPPosition(remoteLAN.position) }
     }
     private func begin(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false, sharedReason: L10n.Message? = nil) {
         idlePlaylistStart = 0
@@ -1068,7 +1148,8 @@ final class MuseModel: ObservableObject {
             && (pcmOnly || previousDevice.map(dopLimit(for:)) == 0)
         let samePCMRoute = (isLocalPCMFile(song) || jackDSDToPCM) && preferExclusivePCM && sharedReason == nil
             && previousDevice != nil && previousDevice?.uid == effectiveDevice?.uid && pcmLease?.held == true
-        stopTransport(keepPCMLease: samePCMRoute)
+        // Keep the previous lock until the next route's volume policy is known.
+        stopTransport(keepPCMLease: samePCMRoute, keepVolumeLock: hardwareVolume)
         let token = generation
         if current?.id != song.id { playbackClock.duration = song.duration }
         forcePCM = pcmOnly; position = seconds; current = song; playing = true
@@ -1083,6 +1164,11 @@ final class MuseModel: ObservableObject {
             pcmLease?.release(); pcmLease = nil; accessNote = .key("status.shared")
         }
         routeUID = device.uid
+        if song.url.isFileURL {
+            preparingHardwareVolume = requiresIntegerOutput(song) || (song.isDSD && !pcmOnly && confirmedMultiplier > 0)
+        } else if !song.isDSD {
+            preparingHardwareVolume = false
+        }
         expectedJack = song.url.isFileURL && HAL.builtInOutput(device.id) == .headphones ? device : nil
         preparingManagedJack = expectedJack != nil && pcmLease == nil && preferExclusivePCM && manageHeadphoneVolume
             && sharedReason == nil && !requiresIntegerOutput(song)
@@ -1116,6 +1202,7 @@ final class MuseModel: ObservableObject {
                         try await session.start()
                         guard !Task.isCancelled, self.generation == token else { session.stop(); return }
                         self.integerPCM = session
+                        self.preparingHardwareVolume = false
                         self.signalMessage = .key("integer.signal")
                         self.detailMessage = .key("integer.path", .literal(device.name), .literal("\(session.sampleRate / 1000)"))
                     } catch {
@@ -1167,19 +1254,35 @@ final class MuseModel: ObservableObject {
                     self.detailMessage = self.pcmDetail(song, device)
                     self.prepareNext(); player.play(); return
                 }
-                let label = song.rate > 0 ? "DSD\(Int((song.rate / 44100).rounded()))" : "DSD"
+                let label = Song.dsdLabel(rate: song.rate)
                 var reason = L10n.Message.key("dop.pcmReason")
                 if pcmOnly { reason = .key("dop.routeChanged") }
                 else if self.confirmedMultiplier > 0 {
                     do {
-                        let session = try await ExclusiveIntegerSession(url: url, device: device, confirmedMultiplier: self.confirmedMultiplier, start: seconds)
+                        let confirmed = self.confirmedMultiplier
+                        let candidates = self.dopSuccessors(after: song)
+                        let first = try await ExclusiveAudioControl.prepare { try DSDSource(url: url) }
+                        try AudioOutputs.authorize(device, rate: first.carrier, confirmed: confirmed)
+                        let origin = try first.seekFrame(seconds)
+                        let album = try await DSDAlbumSource.prepare(first: first, start: origin, successors: candidates)
+                        try Task.checkCancellation()
+                        guard self.generation == token else { return }
+                        let tail = Array(candidates.prefix(album.trackFrames.count - 1))
+                        let session = try ExclusiveIntegerSession(album: album, device: device, confirmedMultiplier: confirmed)
+                        self.localDoPOffset = Double(origin) / first.carrier
+                        if !tail.isEmpty, !self.acceptDoPContinuation(tail, frameCounts: album.trackFrames,
+                                                                        carrier: first.carrier, start: self.localDoPOffset) {
+                            self.begin(song, at: seconds); return
+                        }
                         try await session.start()
                         guard !Task.isCancelled, self.generation == token else { session.stop(); return }
                         self.dop = session; self.isDoP = true; self.signalMessage = .literal("\(label) · DoP")
+                        self.preparingHardwareVolume = false
                         self.detailMessage = .key("signal.dop", .literal(label), .literal("\(song.rate / 16000)"), .literal(device.name))
                         return
                     } catch {
                         guard !Task.isCancelled, self.generation == token else { return }
+                        self.dopBoundaries = []; self.localDoPOffset = 0
                         reason = .literal(error.localizedDescription)
                     }
                 }
@@ -1272,6 +1375,11 @@ final class MuseModel: ObservableObject {
     }
 
     private func prepareNext(resumeFile: Bool = false) {
+        if !dopBoundaries.isEmpty, let current, !dopSuccessors(after: current).starts(with: dopBoundaries.map(\.song)) {
+            let elapsed = dop.map { localDoPOffset + $0.position } ?? (remoteLAN?.managed == true ? remoteLAN?.position : nil)
+            begin(current, at: elapsed.map { min(playbackClock.duration, max(0, $0 - dopTrackStart)) } ?? position)
+            return
+        }
         preparePCMHead()
         if let file = exclusiveFile, nativeScrubID == nil {
             func candidate(_ index: Int) -> Song? {
@@ -1344,7 +1452,7 @@ final class MuseModel: ObservableObject {
         }
         if playing, pcmLease?.headphoneRouteIsValid == false { pauseForOutputChange(); return }
         guard playing, nativeScrubID == nil else { return }
-        if let remoteLAN, remoteLAN.managed { position = remoteLAN.position; return }
+        if let remoteLAN, remoteLAN.managed { syncDoPPosition(remoteLAN.position); return }
         if let integerPCM {
             position = integerPCM.position
             if let failure = integerPCM.failure { fail(.key("integer.failed", .literal(failure))) }
@@ -1372,13 +1480,14 @@ final class MuseModel: ObservableObject {
             return
         }
         if let dop {
+            syncDoPPosition(localDoPOffset + dop.position)
             if let failure = dop.failure {
-                let seconds = dop.position
+                let seconds = position
                 if let song = current, effectiveDevice != nil {
                     noticeMessage = .key("dop.interrupted", .literal(failure))
                     begin(song, at: seconds, pcmOnly: true)
                 } else { fail(.literal(failure)) }
-            } else if dop.finished { trackFinished() } else { position = dop.position }
+            } else if dop.finished { trackFinished() }
         } else if let streamed { position = streamed.position }
         else if let native {
             if let item = playingItem, item.status == .failed {

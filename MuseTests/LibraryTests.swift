@@ -292,7 +292,9 @@ final class LibraryTests: XCTestCase {
     @MainActor func testQueueTitleFitsFullTextAtNarrowInspectorWidth() {
         let title = "The 4 Seasons: Violin Concerto in F Minor, Op. 8 No. 4, RV 297: II. Largo"
         let size = CGSize(width: 145, height: 1000)
-        let actual = NSHostingController(rootView: MuseQueueTitle(title: title).lineLimit(1)).sizeThatFits(in: size)
+        let track = Song(url: URL(fileURLWithPath: "/test/track.flac"), title: title, artist: "", album: "",
+                         albumArtist: "", disc: 1, number: 1, duration: 1, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        let actual = NSHostingController(rootView: MuseQueueTitle(song: track).lineLimit(1)).sizeThatFits(in: size)
         let full = NSHostingController(rootView: Text(title)).sizeThatFits(in: size)
         let single = NSHostingController(rootView: Text(title).lineLimit(1)).sizeThatFits(in: size)
         XCTAssertGreaterThan(full.height, single.height)
@@ -886,6 +888,92 @@ final class LibraryTests: XCTestCase {
              duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
     }
 
+    @MainActor func testImageBadgesDrawBesideShortQueueTitle() throws {
+        var track = Song(url: URL(fileURLWithPath: "/test/track.flac"), title: "美杜莎", artist: "", album: "",
+                         albumArtist: "", disc: 1, number: 1, duration: 1, rate: 192000, channels: 2,
+                         cover: nil, sacd: nil, flacBits: 24)
+        for mqa in [false, true] {
+            track.taggedMQA = mqa
+            let row = MuseQueueTitle(song: track).frame(width: 320).environment(\.colorScheme, .light)
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = 1
+            let pixels = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            var ink = 0
+            for y in 0..<pixels.pixelsHigh {
+                for x in 0..<120 {
+                    guard let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.8 else { continue }
+                    if mqa ? min(c.redComponent, c.greenComponent, c.blueComponent) > 0.85 :
+                        c.redComponent > 0.55 && c.greenComponent > 0.3 && c.blueComponent < 0.2 { ink += 1 }
+                }
+            }
+            XCTAssertGreaterThan(ink, 20, mqa ? "MQA" : "Hi-Res")
+        }
+    }
+
+    func testSourceFormatBadgesRespectResolutionAndExplicitTags() {
+        func badge(_ ext: String, _ rate: Double, _ bits: Int?, mqa: Bool? = nil) -> String? {
+            Song(url: URL(fileURLWithPath: "/test/MQA.\(ext)"), title: "Hi-Res", artist: "", album: "", albumArtist: "",
+                 disc: 0, number: 0, duration: 1, rate: rate, channels: 2, cover: nil, sacd: nil,
+                 flacBits: bits, taggedMQA: mqa).formatBadge
+        }
+        XCTAssertNil(badge("flac", 48000, 24))
+        XCTAssertNil(badge("flac", 96000, 16))
+        XCTAssertNil(badge("m4a", 96000, nil))
+        XCTAssertNil(badge("mp3", 96000, 24, mqa: true))
+        XCTAssertNil(badge("flac", .infinity, 24))
+        XCTAssertEqual(badge("flac", 88200, 24), "Hi-Res")
+        XCTAssertEqual(badge("flac", 96000, 24, mqa: true), "MQA")
+        XCTAssertEqual(badge("iso", 2822400, nil), "DSD64")
+        XCTAssertEqual(badge("dsf", 5644800, nil), "DSD128")
+        XCTAssertEqual(badge("dff", 6144000, nil), "DSD128")
+        XCTAssertEqual(badge("dff", 0, nil), "DSD")
+        var metadata = MediaMetadata()
+        metadata.tags = [.init(key: "TITLE", value: "MQA"), .init(key: "MQA", value: "no"), .init(key: "ENCODER", value: "MQA decoder"),
+                         .init(key: "ENCODER", value: "MQAEncodeSimulator")]
+        XCTAssertFalse(metadata.hasMQATag)
+        metadata.tags.append(.init(key: "encoder", value: " MQAEncode v1.0"))
+        XCTAssertTrue(metadata.hasMQATag)
+    }
+
+    func testFormatWallsShowWholeMatchingAlbumsAndRespectSearch() async throws {
+        func track(_ name: String, _ album: String, _ ext: String, mqa: Bool = false) -> Song {
+            Song(url: URL(fileURLWithPath: "/test/\(album)/\(name).\(ext)"), title: name, artist: "", album: album,
+                 albumArtist: "", disc: 1, number: 0, duration: 1, rate: 96000, channels: 2, cover: nil, sacd: nil,
+                 flacBits: name == "CD" ? 16 : 24, taggedMQA: mqa)
+        }
+        let mixed = [track("CD", "Mixed", "flac"), track("High", "Mixed", "flac"), track("Master", "Mixed", "flac", mqa: true)]
+        let dsd = track("Concert", "Live", "dsf")
+        let albums = [MuseAlbum(id: dsd.albumID, songs: [dsd]), MuseAlbum(id: mixed[0].albumID, songs: mixed)]
+        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forLocalAlbum: albums[1]), .formatAlbums(.hiRes))
+        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forLocalAlbum: albums[0]), .albums)
+        let index = MuseSearchIndex(tracks: mixed + [dsd])
+        for (format, query, expected) in [(MuseSourceFormat.hiRes, "CD", [albums[1]]), (.mqa, "", [albums[1]]),
+                                           (.dsd, "", [albums[0]]), (.dsd, "Mixed", [])] {
+            let result = try await index.albums(albums, artists: [], query: query, artist: nil, includeParticipation: false, format: format)
+            XCTAssertEqual(result, expected)
+        }
+    }
+
+    func testMQABadgeMigratesFLACCacheAndReachesPeerCatalog() async throws {
+        let directory = try metadataDirectory(), root = directory.appendingPathComponent("Music")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("01.flac")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/tone.flac")
+        try FileManager.default.copyItem(at: fixture, to: url)
+        try MetadataService().write(MediaMetadata(tags: [.init(key: "MQAENCODER", value: "MQAEncode v1.1")]), to: url)
+        let first = try await MusicLibrary.scan(roots: [root], old: [:], directory: directory) { _ in }
+        let entry = try XCTUnwrap(first.cache.values.first)
+        var old = try XCTUnwrap(entry.songs.first)
+        old.taggedMQA = nil
+        let legacy = first.cache.mapValues { MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [old], rootPaths: $0.rootPaths) }
+        let migrated = try await MusicLibrary.scan(roots: [root], old: legacy, directory: directory) { _ in }
+        let track = try XCTUnwrap(migrated.visible.values.first?.songs.first)
+        XCTAssertEqual(track.formatBadge, "MQA")
+        let data = try PropertyListEncoder().encode(LANAudio.makeCatalog([track]).0)
+        let catalog = try PropertyListDecoder().decode([LANTrack].self, from: data)
+        XCTAssertEqual(RemoteLibrary.Index(catalog, peer: "test").albums.first?.songs.first?.formatBadge, "MQA")
+    }
+
     func testPlaybackActivityBalancesLifetimesWithoutKeepingDisplayAwake() {
         var starts = 0, ends = 0
         var activity: PlaybackActivity? = PlaybackActivity(begin: { options in
@@ -1241,6 +1329,91 @@ final class LibraryTests: XCTestCase {
         model.next()
         model.finishScrub(stale, at: 8)
         XCTAssertEqual(model.current, songs[1]); XCTAssertEqual(model.position, 0)
+    }
+
+    @MainActor func testDoPContinuationTracksAudibleBoundariesAndDuplicateOccurrences() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let device = MuseDevice(id: 0, uid: "album-test", name: "test", detail: "", rates: [])
+        prefs.set(device.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [device] })
+        defer { model.shutdown() }
+        func dsd(_ i: Int) -> Song {
+            Song(url: URL(fileURLWithPath: "/test/\(i).dsf"), title: "\(i)", artist: "", album: "", albumArtist: "",
+                 disc: 1, number: i, duration: 10, rate: 2822400, channels: 2, cover: nil, sacd: nil)
+        }
+        let first = dsd(1), second = dsd(2), pcm = song(3)
+        model.play([first, second, second, pcm], at: 0)
+        let tail = model.dopSuccessors(after: first)
+        XCTAssertEqual(tail, [second, second])
+        XCTAssertFalse(model.acceptDoPContinuation([first], frameCounts: [5,10], carrier: 10, start: 2))
+        XCTAssertTrue(model.acceptDoPContinuation(tail, frameCounts: [5,10,20], carrier: 10, start: 2))
+        model.syncDoPPosition(2.4)
+        XCTAssertEqual(model.current, first)
+        model.syncDoPPosition(2.5)
+        XCTAssertEqual(model.current, second)
+        XCTAssertEqual(model.position, 0)
+        XCTAssertEqual(model.playbackClock.duration, 1)
+        model.syncDoPPosition(3.75)
+        XCTAssertEqual(model.history, [first, second])
+        XCTAssertEqual(model.upcoming, [pcm])
+        XCTAssertEqual(model.playCounts[first.id], 1)
+        XCTAssertEqual(model.playCounts[second.id], 1)
+        XCTAssertEqual(model.position, 0.25)
+        model.trackFinished()
+        XCTAssertEqual(model.current, pcm)
+        XCTAssertEqual(model.playCounts[second.id], 2)
+    }
+
+    @MainActor func testRemoteDoPVolumeLocksBeforeOwnershipAndUnlocksOnPCM() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        model.remotePreparing(dop: true)
+        XCTAssertTrue(model.hardwareVolume)
+        XCTAssertFalse(model.outputIsExclusive)
+        model.remoteReady("DoP", dop: true)
+        XCTAssertTrue(model.hardwareVolume)
+        XCTAssertTrue(model.outputIsExclusive)
+        model.remoteReady("PCM", dop: false)
+        XCTAssertFalse(model.hardwareVolume)
+        XCTAssertFalse(model.outputIsExclusive)
+    }
+
+    @MainActor func testStrictFLACVolumeStaysLockedDuringTrackChanges() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let device = MuseDevice(id: 0, uid: "test-dac", name: "Test DAC", detail: "", rates: [])
+        prefs.set(device.uid, forKey: "outputUID")
+        prefs.set(true, forKey: "strictFLAC")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [device] })
+        defer { model.shutdown() }
+        let tracks = [song(1), song(2)]
+        model.play(tracks, at: 0)
+        XCTAssertTrue(model.hardwareVolume)
+        var observedUnlock = false
+        let changes = model.objectWillChange.sink {
+            if !model.hardwareVolume { observedUnlock = true }
+        }
+        model.next()
+        changes.cancel()
+        XCTAssertFalse(observedUnlock)
+        XCTAssertEqual(model.current, tracks[1])
+        XCTAssertTrue(model.hardwareVolume)
+        XCTAssertFalse(model.outputIsExclusive)
+        let volume = model.volume
+        model.toggleMute()
+        model.setVolumeDecibels(-30)
+        XCTAssertEqual(model.volume, volume)
+        model.pauseAndReleaseOutput()
+        XCTAssertFalse(model.hardwareVolume)
+        model.setStrictFLAC(false)
+        model.play(tracks, at: 0)
+        XCTAssertFalse(model.hardwareVolume)
     }
 
     @MainActor func testScrubbingUnknownDurationResumesBeforeTransportRuns() throws {

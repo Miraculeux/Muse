@@ -8,8 +8,6 @@ protocol IntegerStreamSource {
     func packet(frame: UInt64, origin: UInt64, limit: Int, layout: DoPLayout) throws -> Data
 }
 
-extension DSDSource: IntegerStreamSource {}
-
 final class IntegerPCMSource: IntegerStreamSource {
     private let input: FileHandle
     private let file: AVAudioFile
