@@ -56,6 +56,11 @@ struct MediaMetadata: Equatable {
     }
 
     var title: String? { first("TITLE") }
+    var originalSampleRate: Int? {
+        guard let raw = first("ORIGINALSAMPLERATE"),
+              let hz = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), hz > 0 else { return nil }
+        return hz
+    }
     var hasMQATag: Bool {
         tags.contains { tag in
             switch tag.key.uppercased() {

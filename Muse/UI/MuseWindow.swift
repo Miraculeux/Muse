@@ -33,13 +33,8 @@ private enum MuseSidebarItem: Hashable {
     case page(MusePage), device(String)
 }
 
-enum MuseSettingsPanel: String, Identifiable {
-    case output, eq, network
-    var id: Self { self }
-}
-
 struct MuseWindow: View {
-    @Binding var settingsPanel: MuseSettingsPanel?
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var model: MuseModel
     @EnvironmentObject private var playlists: MusePlaylists
     @State private var page: MusePage? = .albums
@@ -51,10 +46,7 @@ struct MuseWindow: View {
     @State private var wallArtist: String?
     @State private var includeParticipation = false
     @State private var artists: [MuseArtist] = []
-    private enum NetworkPanelRequest { case invitation, upnp }
-    @State private var pendingNetworkPanel: NetworkPanelRequest?
     @EnvironmentObject private var lan: LANAudio
-    @EnvironmentObject private var upnp: UPnPModel
     @State private var renameID: String?
     @State private var alias = ""
     @State private var expandedLibraries: Set<String> = []
@@ -172,7 +164,7 @@ struct MuseWindow: View {
     @ViewBuilder private var playerBar: some View {
         if lan.receivingAudio && !lan.managed {
             HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
-        } else { MusePlayer(queueOpen: $queueOpen, showOutput: { settingsPanel = .output }, openAlbum: { song in
+        } else { MusePlayer(queueOpen: $queueOpen, showOutput: { openWindow(id: "audio-output") }, openAlbum: { song in
             if !song.url.isFileURL, let peer = model.remotePeer {
                 page = .remoteAlbums(peer); query = ""; wallQuery = ""; wallArtist = nil
                 chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
@@ -194,22 +186,6 @@ struct MuseWindow: View {
         .alert(L10n.text("lists.title"), isPresented: Binding(get: { playlists.error != nil }, set: { if !$0 { playlists.error = nil } })) {
             Button(L10n.text("common.done")) { playlists.error = nil }
         } message: { Text(playlists.error ?? "") }
-        .sheet(item: $settingsPanel, onDismiss: {
-            if let request = pendingNetworkPanel {
-                pendingNetworkPanel = nil
-                if request == .upnp || lan.pending != nil { settingsPanel = .network }
-            }
-        }) { panel in
-            switch panel {
-            case .output: MuseOutputSettings()
-            case .eq: MuseEQEditor(initial: model.eqPresets.active(on: model.eqOutputUID), outputUID: model.eqOutputUID)
-            case .network: MuseLANWindow(lan: lan)
-            }
-        }
-        .onChange(of: model.busy == nil) { _, finished in if finished { lan.refreshLibrary() } }
-        .onChange(of: model.playing) { _, playing in if playing && lan.receivingAudio && !lan.managed { lan.stopAudio() } }
-        .onChange(of: lan.pending) { _, pending in if pending != nil { requestNetworkPanel(.invitation) } }
-        .onChange(of: upnp.panelRequest) { _, _ in requestNetworkPanel(.upnp) }
         .onChange(of: lan.role) { _, role in
             if role == .server && page?.peer != nil { page = .albums; leaveAlbum() }
         }
@@ -271,11 +247,6 @@ struct MuseWindow: View {
             }
         }
         .onChange(of: model.notice) { _, _ in hiddenNotice = nil }
-    }
-
-    private func requestNetworkPanel(_ request: NetworkPanelRequest) {
-        if settingsPanel == nil { settingsPanel = .network }
-        else if settingsPanel != .network && pendingNetworkPanel != .upnp { pendingNetworkPanel = request }
     }
 
     private var sidebar: some View {
@@ -373,12 +344,15 @@ struct MuseWindow: View {
             }
             Button { model.rescan() } label: { Label(L10n.text("library.rescan"), systemImage: "arrow.clockwise") }
                 .disabled(model.busy != nil || model.roots.isEmpty).help(L10n.text("library.rescan.help"))
-            Button { settingsPanel = .output } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
+            Button { openWindow(id: "audio-output") } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
                 .help(L10n.text("output.settings.help"))
-            Button { settingsPanel = .eq } label: {
+            Button { openWindow(id: "playback-preferences") } label: {
+                Label(L10n.text("output.preferences"), systemImage: "gearshape")
+            }.help(L10n.text("output.preferences"))
+            Button { openWindow(id: "headphone-eq") } label: {
                 Label(L10n.text("eq.title"), systemImage: "slider.vertical.3")
             }.help(L10n.text("eq.edit"))
-            Button { settingsPanel = .network } label: { Label(L10n.text("lan.title"), systemImage: "network") }
+            Button { openWindow(id: "network-pairing") } label: { Label(L10n.text("lan.title"), systemImage: "network") }
                 .help(L10n.text("lan.title"))
             Toggle(isOn: $queueOpen) { Label(L10n.text("queue.title"), systemImage: "sidebar.right") }
                 .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))

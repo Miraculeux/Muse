@@ -185,6 +185,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
     var enqueue: ((Item) -> Void)? = nil
     let open: (Item) -> Void
     @State private var selectedID: Item.ID?
+    @State private var hoveredID: Item.ID?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -274,8 +275,17 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityAction { open(item) }
-                    .overlay(alignment: .top) {
+                    .accessibilityActions {
                         if let play {
+                            Button(L10n.text("album.play", "\(name)")) {
+                                selectedID = item.id
+                                focused = true
+                                play(item)
+                            }
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if let play, hoveredID == item.id {
                             let label = L10n.text("album.play", "\(name)")
                             Color.clear.aspectRatio(1, contentMode: .fit).allowsHitTesting(false)
                                 .overlay {
@@ -297,10 +307,14 @@ struct MuseCoverWall<Item: Identifiable>: View {
                                             .contentShape(Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(label)
+                                    .accessibilityHidden(true)
                                     .help(label)
                                 }
                         }
+                    }
+                    .onHover { inside in
+                        if inside { hoveredID = item.id }
+                        else if hoveredID == item.id { hoveredID = nil }
                     }
                     .contextMenu {
                         if let reveal { Button(L10n.text("seeker.open")) { reveal(item) } }

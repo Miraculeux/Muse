@@ -163,6 +163,8 @@ struct Song: Identifiable, Hashable, Codable {
     var replayGain: ReplayGain?
     var addedAt: Date?
     var taggedMQA: Bool?
+    // For MQA tracks, nil means not indexed yet; zero means no usable tag.
+    var mqaOriginalRate: Int?
     var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
 
     static func dsdLabel(rate: Double) -> String {
@@ -345,7 +347,7 @@ enum MusicLibrary {
                     let entry: Entry
                     if var cached = old[file.path], cached.modified == date, cached.bytes == size,
                        ext == "iso" || cached.songs.allSatisfy({ $0.replayGain != nil }),
-                       ext != "flac" || cached.songs.allSatisfy({ $0.taggedMQA != nil }),
+                       ext != "flac" || cached.songs.allSatisfy({ $0.taggedMQA == false || ($0.taggedMQA == true && $0.mqaOriginalRate != nil) }),
                        !depthIndexedExtensions.contains(ext) || cached.songs.allSatisfy({ $0.flacBits != nil }) {
                         cached.rootPaths = [root.path]
                         entry = cached
@@ -405,6 +407,7 @@ enum MusicLibrary {
         }
         let cover = try md.coverArt.flatMap { try thumbnail($0, directory: directory) } ?? sidecar
         func number(_ string: String?) -> Int { Int(string?.split(separator: "/").first?.trimmingCharacters(in: .whitespaces) ?? "") ?? 0 }
+        let taggedMQA = ext == "flac" ? md.hasMQATag : nil
         return [Song(url: url, title: md.title ?? url.deletingPathExtension().lastPathComponent,
                      artist: md.artist ?? "", album: md.album ?? parent.lastPathComponent,
                      albumArtist: md.first("ALBUMARTIST") ?? md.artist ?? "",
@@ -412,7 +415,8 @@ enum MusicLibrary {
                      duration: info.durationSeconds ?? 0, rate: info.sampleRate ?? 0,
                      channels: info.channels ?? 0, cover: cover, sacd: nil,
                      flacBits: depthIndexedExtensions.contains(ext) ? info.bitsPerSample ?? 0 : nil,
-                     replayGain: ReplayGain(metadata: md), taggedMQA: ext == "flac" ? md.hasMQATag : nil)]
+                     replayGain: ReplayGain(metadata: md), taggedMQA: taggedMQA,
+                     mqaOriginalRate: taggedMQA == true ? md.originalSampleRate ?? 0 : nil)]
     }
 
     private static func thumbnail(_ data: Data, directory: URL) throws -> URL? {

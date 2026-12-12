@@ -4,13 +4,11 @@ import UniformTypeIdentifiers
 struct MuseEQCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var model: MuseModel
-    let settingsPanel: MuseSettingsPanel?
-    let edit: () -> Void
+    let editorOpen: Bool
 
     var body: some Commands {
         CommandMenu("EQ") {
-            Button(L10n.text("eq.edit")) { openWindow(id: "library"); edit() }
-                .disabled(settingsPanel != nil)
+            Button(L10n.text("eq.edit")) { openWindow(id: "headphone-eq") }
             Divider()
             Picker(L10n.text("eq.presets"), selection: Binding(get: { model.eqPresets.active(on: model.eqOutputUID)?.id }, set: { id in
                 guard let uid = model.eqOutputUID else { return }
@@ -19,7 +17,7 @@ struct MuseEQCommands: Commands {
             })) {
                 Text(L10n.text("replayGain.off")).tag(nil as UUID?)
                 ForEach(model.eqPresets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
-            }.pickerStyle(.inline).disabled(model.eqOutputUID == nil || settingsPanel == .eq)
+            }.pickerStyle(.inline).disabled(model.eqOutputUID == nil || editorOpen)
         }
     }
 }
@@ -45,30 +43,27 @@ struct MuseEQEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label(L10n.text("eq.title"), systemImage: "slider.vertical.3").font(.title2.bold())
-                Spacer()
-                Button(L10n.text("common.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("eq.save")) {
-                    do {
-                        try model.saveEQPreset(draft, forEditedOutput: originalOutput)
-                        dismiss()
-                    } catch { self.error = error.localizedDescription }
-                }.disabled(!draftIsValid)
-            }.padding(20)
             if let message = error ?? model.eqLoadError {
                 Text(message).foregroundStyle(.red).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.bottom, 10)
             }
-            Divider()
             Form {
                 Section(L10n.text("eq.presets")) { presetControls }
                 Section(L10n.text("eq.filter")) { filterControls }
                 Section(L10n.text("eq.preview")) { previewControls }
             }.formStyle(.grouped)
         }
-        .frame(width: 620, height: 600)
+        .frame(minWidth: 620, minHeight: 420)
+        .toolbar {
+            Button(L10n.text("common.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(L10n.text("eq.save")) {
+                do {
+                    try model.saveEQPreset(draft, forEditedOutput: originalOutput)
+                    dismiss()
+                } catch { self.error = error.localizedDescription }
+            }.disabled(!draftIsValid || importing != nil)
+        }
         .disabled(importing != nil)
         .onPreferenceChange(InvalidEQNumber.self) { invalidNumber = $0 }
         .overlay { if importing != nil { ProgressView() } }

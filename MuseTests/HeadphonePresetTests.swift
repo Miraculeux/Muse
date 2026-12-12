@@ -4,77 +4,46 @@ import SwiftUI
 @testable import Muse
 
 final class HeadphonePresetTests: XCTestCase {
-    @MainActor func testNetworkRequestWaitsForEQDismissal() async throws {
-        final class Panels: ObservableObject { @Published var current: MuseSettingsPanel? }
-        struct Host: View {
-            @ObservedObject var panels: Panels
-            var body: some View { MuseWindow(settingsPanel: $panels.current) }
-        }
-        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: dir) }
-        let panels = Panels(), upnp = UPnPModel()
-        let root = Host(panels: panels)
-            .environmentObject(MuseModel(preferences: defaults, directory: dir, activate: false, deviceProvider: { [] }))
-            .environmentObject(LANAudio(preferences: defaults)).environmentObject(upnp)
-            .environmentObject(MusePlaylists(directory: dir)).environmentObject(RAATMonitor())
-        let window = NSWindow(contentViewController: NSHostingController(rootView: root))
-        window.makeKeyAndOrderFront(nil)
-        defer { window.orderOut(nil) }
-        func wait(_ condition: () -> Bool) async throws {
-            let limit = ContinuousClock.now.advanced(by: .seconds(3))
-            while !condition(), ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(25)) }
-            XCTAssertTrue(condition())
-        }
-        panels.current = .eq
-        try await wait { window.attachedSheet != nil }
-        let eq = try XCTUnwrap(window.attachedSheet)
-        let service = UPnPRenderer.Service(type: "", control: dir, event: dir, actions: [])
-        upnp.cast([], on: UPnPRenderer(id: suite, name: "Test", host: "", transport: service, rendering: nil, sink: []))
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(panels.current, .eq)
-        XCTAssertTrue(window.attachedSheet === eq)
-        panels.current = nil
-        try await wait { panels.current == .network && window.attachedSheet != nil && window.attachedSheet !== eq }
-        panels.current = nil
-        try await wait { window.attachedSheet == nil }
-    }
-
-    @MainActor func testEQMenuOpensEditorAsLibrarySheet() async throws {
+    @MainActor func testEQAndNetworkOpenAsIndependentWindows() async throws {
         let menu = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "EQ")?.submenu)
         menu.update()
         let edit = menu.indexOfItem(withTitle: L10n.text("eq.edit"))
         XCTAssertGreaterThanOrEqual(edit, 0)
         guard edit >= 0 else { return }
         menu.performActionForItem(at: edit)
-        func librarySheet() -> NSWindow? {
-            NSApp.windows.first { $0.identifier?.rawValue == "library" }?.attachedSheet
-        }
-        func waitForSheet(_ presented: Bool) async throws {
+        func visibleWindow(_ id: String) async throws -> NSWindow {
             let limit = ContinuousClock.now.advanced(by: .seconds(3))
-            while (librarySheet() != nil) != presented, ContinuousClock.now < limit {
+            func find() -> NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == id && $0.isVisible } }
+            while find() == nil, ContinuousClock.now < limit {
                 try await Task.sleep(for: .milliseconds(25))
             }
-            XCTAssertEqual(librarySheet() != nil, presented)
+            return try XCTUnwrap(find())
         }
-        try await waitForSheet(true)
-        let sheet = try XCTUnwrap(librarySheet())
-        menu.performActionForItem(at: edit)
-        await Task.yield()
-        XCTAssertTrue(librarySheet() === sheet)
-        func cancel(_ window: NSWindow) throws {
-            let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
-            window.sendEvent(escape)
-        }
-        try cancel(sheet)
-        try await waitForSheet(false)
-        menu.update()
-        menu.performActionForItem(at: edit)
-        try await waitForSheet(true)
-        try cancel(XCTUnwrap(librarySheet()))
-        try await waitForSheet(false)
+        let eq = try await visibleWindow("headphone-eq")
+        defer { eq.performClose(nil) }
+        XCTAssertNil(eq.sheetParent)
+        let windows = try XCTUnwrap(NSApp.windowsMenu)
+        windows.update()
+        let pairing = windows.indexOfItem(withTitle: L10n.text("lan.title"))
+        guard pairing >= 0 else { return XCTFail("Missing network window command") }
+        windows.performActionForItem(at: pairing)
+        let network = try await visibleWindow("network-pairing")
+        defer { network.performClose(nil) }
+        XCTAssertNil(network.sheetParent)
+        XCTAssertTrue(eq.isVisible)
+        network.makeKeyAndOrderFront(nil)
+        func frontPanel() -> NSWindow? { NSApp.orderedWindows.first { $0 === network || $0 === eq } }
+        XCTAssertTrue(frontPanel() === network)
+        let currentMenu = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "EQ")?.submenu)
+        currentMenu.update()
+        let reopen = currentMenu.indexOfItem(withTitle: L10n.text("eq.edit"))
+        guard reopen >= 0 else { return XCTFail("Missing EQ editor command") }
+        XCTAssertTrue(currentMenu.items[reopen].isEnabled, "EQ editor command disabled in network window")
+        currentMenu.performActionForItem(at: reopen)
+        let limit = ContinuousClock.now.advanced(by: .seconds(3))
+        while frontPanel() !== eq, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertTrue(frontPanel() === eq)
+        XCTAssertTrue(network.isVisible)
     }
 
     func testPresetsAreHeadphoneSpecificAndRememberedPerOutput() throws {

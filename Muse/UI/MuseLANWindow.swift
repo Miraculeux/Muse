@@ -4,16 +4,10 @@ struct MuseLANWindow: View {
     @EnvironmentObject private var model: MuseModel
     @EnvironmentObject private var upnp: UPnPModel
     @ObservedObject var lan: LANAudio
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(L10n.text("lan.title"), systemImage: "network").font(.title2.bold())
-                Spacer()
-                Button(L10n.text("common.done")) { dismiss() }
-            }
             Picker(L10n.text("lan.role"), selection: Binding(get: { lan.role }, set: { lan.setRole($0, model: model) })) {
                 ForEach(LANRole.allCases, id: \.self) { role in
                     Text(L10n.text("lan.role.\(role.rawValue)")).tag(role)
@@ -54,6 +48,6 @@ struct MuseLANWindow: View {
             }
             MuseUPnPPanel(upnp: upnp)
         }.padding(20)
-        }.frame(width: 620, height: 650)
+        }.frame(minWidth: 500, minHeight: 400)
     }
 }

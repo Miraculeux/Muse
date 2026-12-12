@@ -113,6 +113,7 @@
 "library.rescan" = "重新扫描";
 "library.rescan.help" = "重新扫描资料库";
 "output.title" = "音频输出";
+"output.preferences" = "播放偏好";
 "output.settings.help" = "信号路径与输出设置";
 "library.empty" = "资料库还没有音乐";
 "library.empty.help" = "添加音乐所在的文件夹，Muse 将按专辑整理曲目。";
@@ -272,6 +273,8 @@
 "output.dsdRate" = "DSD 转 PCM 时优先使用 176.4 kHz";
 "output.dsdRate.help" = "仅对 USB 输出生效。不能使用 176.4 kHz 时尝试 88.2 kHz，再回退到设备当前采样率。不影响 DoP。";
 "signal.path" = "信号路径";
+"signal.file" = "文件";
+"signal.mqaOriginalRate" = "MQA 标注的原始采样率";
 "signal.current" = "当前信号";
 "dop.capability" = "DAC 能力确认";
 "dop.limit" = "已确认的 DoP 上限";

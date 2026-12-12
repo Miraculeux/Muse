@@ -10,7 +10,7 @@ extension Song {
     var museFileType: String { sacd == nil ? url.pathExtension.uppercased() : "SACD ISO" }
     var museSampleRate: String? {
         guard rate.isFinite, rate > 0 else { return nil }
-        return "\((rate / 1000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
+        return museRateLabel(rate)
     }
     var museFormat: String {
         var fields = [museFileType]
@@ -25,6 +25,10 @@ extension Song {
             fields.contains { $0.localizedStandardContains(String(token)) }
         }
     }
+}
+
+func museRateLabel(_ hz: Double) -> String {
+    "\((hz / 1000).formatted(.number.precision(.fractionLength(0...3)))) kHz"
 }
 
 func museTime(_ value: Double) -> String {

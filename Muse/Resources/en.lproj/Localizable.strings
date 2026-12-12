@@ -113,6 +113,7 @@
 "library.rescan" = "Rescan";
 "library.rescan.help" = "Rescan library";
 "output.title" = "Audio Output";
+"output.preferences" = "Playback Preferences";
 "output.settings.help" = "Signal path and output settings";
 "library.empty" = "Your library is empty";
 "library.empty.help" = "Add a folder of music to browse your albums.";
@@ -272,6 +273,8 @@
 "output.dsdRate" = "Prefer 176.4 kHz for DSD-to-PCM conversion";
 "output.dsdRate.help" = "USB output only. If 176.4 kHz is unavailable, try 88.2 kHz, then the current device rate. Does not affect DoP.";
 "signal.path" = "Signal Path";
+"signal.file" = "File";
+"signal.mqaOriginalRate" = "Original sample rate (MQA tag)";
 "signal.current" = "Current signal";
 "dop.capability" = "DAC Capability";
 "dop.limit" = "Confirmed DoP limit";

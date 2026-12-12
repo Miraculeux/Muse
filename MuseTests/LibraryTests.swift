@@ -123,7 +123,7 @@ final class LibraryTests: XCTestCase {
         preferences.set(["test-peer": "M4Pro"], forKey: "lanTrustedDevices")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let root = MuseWindow(settingsPanel: .constant(nil))
+        let root = MuseWindow()
             .environmentObject(MuseModel(preferences: preferences, directory: directory, activate: false, deviceProvider: { [] }))
             .environmentObject(LANAudio(preferences: preferences))
             .environmentObject(UPnPModel())
@@ -960,18 +960,22 @@ final class LibraryTests: XCTestCase {
         let url = root.appendingPathComponent("01.flac")
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/tone.flac")
         try FileManager.default.copyItem(at: fixture, to: url)
-        try MetadataService().write(MediaMetadata(tags: [.init(key: "MQAENCODER", value: "MQAEncode v1.1")]), to: url)
+        try MetadataService().write(MediaMetadata(tags: [.init(key: "MQAENCODER", value: "MQAEncode v1.1"),
+                                                         .init(key: "originalsamplerate", value: "96000")]), to: url)
         let first = try await MusicLibrary.scan(roots: [root], old: [:], directory: directory) { _ in }
         let entry = try XCTUnwrap(first.cache.values.first)
         var old = try XCTUnwrap(entry.songs.first)
-        old.taggedMQA = nil
+        old.mqaOriginalRate = nil
         let legacy = first.cache.mapValues { MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [old], rootPaths: $0.rootPaths) }
         let migrated = try await MusicLibrary.scan(roots: [root], old: legacy, directory: directory) { _ in }
         let track = try XCTUnwrap(migrated.visible.values.first?.songs.first)
         XCTAssertEqual(track.formatBadge, "MQA")
+        XCTAssertEqual(track.mqaOriginalRate, 96000)
         let data = try PropertyListEncoder().encode(LANAudio.makeCatalog([track]).0)
         let catalog = try PropertyListDecoder().decode([LANTrack].self, from: data)
-        XCTAssertEqual(RemoteLibrary.Index(catalog, peer: "test").albums.first?.songs.first?.formatBadge, "MQA")
+        let peerTrack = try XCTUnwrap(RemoteLibrary.Index(catalog, peer: "test").albums.first?.songs.first)
+        XCTAssertEqual(peerTrack.formatBadge, "MQA")
+        XCTAssertEqual(peerTrack.mqaOriginalRate, 96000)
     }
 
     func testPlaybackActivityBalancesLifetimesWithoutKeepingDisplayAwake() {

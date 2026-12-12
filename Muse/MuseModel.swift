@@ -258,13 +258,14 @@ final class MuseModel: ObservableObject {
     struct OutputReadback: Equatable {
         let deviceName: String?
         let rate: Double?
+        var isUSB = false
     }
     @Published private(set) var outputReadback = OutputReadback(deviceName: nil, rate: nil)
 
     private func refreshOutputRate(_ device: MuseDevice?) {
         let rate = device.flatMap { HAL.value($0.id, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }
             .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let readback = OutputReadback(deviceName: device?.name, rate: rate)
+        let readback = OutputReadback(deviceName: device?.name, rate: rate, isUSB: device.map { HAL.usb($0.id) } ?? false)
         if readback != outputReadback { outputReadback = readback }
     }
     private func applyLocalGain(_ value: Double) {
