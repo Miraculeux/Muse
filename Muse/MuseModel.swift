@@ -258,6 +258,7 @@ final class MuseModel: ObservableObject {
         remoteLAN?.refreshHeadphoneEQ()
     }
     private var pcmLease: PCMExclusiveLease?
+    private var networkPCM: (deviceID: AudioDeviceID, lease: PCMExclusiveLease)?
     private var exclusiveFile: ExclusiveFilePlayer?
     private(set) var accessNote = L10n.Message.key("status.shared")
     private var matchingThisRoute = false
@@ -625,7 +626,11 @@ final class MuseModel: ObservableObject {
     func setPreferExclusivePCM(_ enabled: Bool) {
         guard enabled != preferExclusivePCM else { return }
         preferExclusivePCM = enabled; preferences.set(enabled, forKey: "preferExclusivePCM")
-        if playing, !isDoP, let current, let device = effectiveDevice, HAL.supportsPreferredPCMAccess(device.id) {
+        if !playing, remoteLAN?.holdingPCM == true, let device = effectiveDevice, HAL.usb(device.id) {
+            stopTransport(); return
+        }
+        if playing, !isDoP, let current, let device = effectiveDevice,
+           current.url.isFileURL ? HAL.supportsPreferredPCMAccess(device.id) : HAL.usb(device.id) {
             begin(current, at: position, pcmOnly: forcePCM)
         }
     }
@@ -679,7 +684,7 @@ final class MuseModel: ObservableObject {
             pauseForOutputChange(); return
         }
         guard playing, let song = current, let routeUID, routeUID != effectiveDevice?.uid else { return }
-        if effectiveDevice == nil || requiresIntegerOutput(song) || (remoteLAN?.managed == true && song.isDSD) {
+        if effectiveDevice == nil || networkPCM != nil || requiresIntegerOutput(song) || (remoteLAN?.managed == true && song.isDSD) {
             // Do not redirect any frames from the old exclusive stream.
             pauseForOutputChange()
         } else { begin(song, at: position, pcmOnly: true) }
@@ -711,11 +716,35 @@ final class MuseModel: ObservableObject {
 
     func remotePreparing(dop: Bool) { preparingHardwareVolume = dop }
 
+    func prepareNetworkPCM(deviceID: AudioDeviceID, isUSB: Bool, acquire: () throws -> PCMExclusiveLease) {
+        guard isUSB, preferExclusivePCM else { return }
+        do {
+            networkPCM = (deviceID, try acquire())
+            accessNote = .key("status.exclusive")
+        } catch {
+            accessNote = .key("status.exclusiveFailed", .literal(error.localizedDescription))
+        }
+    }
+
+    func releaseNetworkPCM() {
+        networkPCM?.lease.release()
+        networkPCM = nil
+        accessNote = .key("status.shared")
+    }
+
+    func validateNetworkPCM(outputDevice: @autoclosure () -> AudioDeviceID?) throws {
+        guard let networkPCM else { return }
+        guard networkPCM.lease.held, outputDevice() == networkPCM.deviceID, effectiveDevice?.id == networkPCM.deviceID else {
+            throw MuseError.message(L10n.text("exclusive.lost"))
+        }
+    }
+
     func remoteReady(_ path: String, dop: Bool) {
         isDoP = dop
         preparingHardwareVolume = false
         signalMessage = .literal(path)
-        detailMessage = .literal([remotePeer.map { remoteLAN?.name($0) ?? $0 }, effectiveDevice?.name].compactMap { $0 }.joined(separator: " → "))
+        let route = L10n.Message.literal([remotePeer.map { remoteLAN?.name($0) ?? $0 }, effectiveDevice?.name].compactMap { $0 }.joined(separator: " → "))
+        detailMessage = dop ? route : .lines([route, accessNote])
     }
     func remoteFailure(_ text: String) { fail(.literal(text)) }
     private static func unplayed(_ candidates: [Song], excluding played: [Song]) -> [Song] {
@@ -915,10 +944,11 @@ final class MuseModel: ObservableObject {
     }
 
     private func sharedQueueRoute() throws -> SharedRoute? {
-        try Self.sharedOutputRoute(lease: pcmLease, integerOutput: hardwareVolume) { try readSharedRoute(self) }
+        try Self.sharedOutputRoute(lease: pcmLease ?? networkPCM?.lease, integerOutput: hardwareVolume) { try readSharedRoute(self) }
     }
 
     private func rememberQueueOutput() throws {
+        try validateNetworkPCM(outputDevice: remoteLAN?.managedPCMOutput)
         guard !selectedUID.isEmpty, current != nil, let route = try sharedQueueRoute() else { return }
         switch route {
         case .airPlay(let uid): queueAirPlayUID = uid == selectedUID ? nil : uid
@@ -976,11 +1006,13 @@ final class MuseModel: ObservableObject {
     func toggle() {
         if playing {
             updateClock()
+            guard playing else { return }
             do { try rememberQueueOutput() }
             catch { fail(.literal(error.localizedDescription)); return }
             if remoteLAN?.pausePCM(at: position) == true { playing = false; return }
             stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
         }
+        else if let remoteLAN, remoteLAN.holdingPCM, !checkNetworkPCM() { return }
         else if let remoteLAN, remoteLAN.holdingPCM, let device = effectiveDevice,
                 remoteLAN.managedPCMOutput == device.id, HAL.alive(device.id), HAL.uid(device.id) == device.uid {
             routeUID = device.uid
@@ -1077,6 +1109,7 @@ final class MuseModel: ObservableObject {
         preparingHardwareVolume = keepVolumeLock
         pendingJackKeys.removeAll(); preparingManagedJack = false
         if remoteLAN?.managed == true { remoteLAN?.stopAudio() }
+        if networkPCM != nil { releaseNetworkPCM() }
         cancelHead()
         nativeScrubID = nil
         preparingItem?.task.cancel(); preparingItem = nil
@@ -1098,10 +1131,13 @@ final class MuseModel: ObservableObject {
     }
 
     var canReleaseOutput: Bool { playing || remoteLAN?.holdingPCM == true }
-    var outputIsExclusive: Bool { isDoP || integerPCM != nil || accessNote == .key("status.exclusive") }
+    var outputIsExclusive: Bool { isDoP || integerPCM != nil || pcmLease?.held == true || networkPCM?.lease.held == true }
 
     func pauseAndReleaseOutput() {
-        updateClock()
+        if playing {
+            updateClock()
+            guard playing else { return }
+        } else if !checkNetworkPCM() { return }
         _ = releasePausedTransport()
     }
 
@@ -1521,7 +1557,12 @@ final class MuseModel: ObservableObject {
             prepareNext()
         } else { trackFinished() }
     }
+    private func checkNetworkPCM() -> Bool {
+        do { try validateNetworkPCM(outputDevice: remoteLAN?.managedPCMOutput); return true }
+        catch { fail(.literal(error.localizedDescription)); return false }
+    }
     private func updateClock() {
+        guard checkNetworkPCM() else { return }
         let readRate = Date() >= nextRateRead
         if readRate {
             nextRateRead = Date().addingTimeInterval(1)

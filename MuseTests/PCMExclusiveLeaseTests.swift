@@ -222,6 +222,62 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertFalse(MuseModel(preferences: prefs, activate: false).preferExclusivePCM)
     }
 
+    @MainActor func testManagedNetworkPCMReportsOnlyConfirmedUSBExclusiveOwnership() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let dac = MuseDevice(id: 2, uid: "test-dac", name: "", detail: "", rates: [])
+        var devices = [dac]
+        prefs.set(dac.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { devices })
+        model.refreshDevices()
+        var pid: pid_t = -1, writes: [pid_t] = []
+        func acquire() throws -> PCMExclusiveLease {
+            try PCMExclusiveLease(owner: { pid }, setOwner: { pid = $0; writes.append($0) })
+        }
+        model.prepareNetworkPCM(deviceID: 1, isUSB: false, acquire: acquire)
+        model.setPreferExclusivePCM(false)
+        model.prepareNetworkPCM(deviceID: 2, isUSB: true, acquire: acquire)
+        XCTAssertTrue(writes.isEmpty)
+        model.setPreferExclusivePCM(true)
+        model.prepareNetworkPCM(deviceID: 2, isUSB: true, acquire: acquire)
+        model.remoteReady("LAN PCM", dop: false)
+        XCTAssertTrue(model.outputIsExclusive)
+        XCTAssertFalse(model.hardwareVolume)
+        XCTAssertNoThrow(try model.validateNetworkPCM(outputDevice: 2))
+        XCTAssertThrowsError(try model.validateNetworkPCM(outputDevice: 1))
+        XCTAssertThrowsError(try model.validateNetworkPCM(outputDevice: nil))
+        devices = []
+        model.refreshDevices()
+        XCTAssertThrowsError(try model.validateNetworkPCM(outputDevice: 2))
+        model.releaseNetworkPCM()
+        XCTAssertEqual(writes, [getpid(), -1])
+        XCTAssertFalse(model.outputIsExclusive)
+        pid = getpid() + 1
+        model.prepareNetworkPCM(deviceID: 2, isUSB: true, acquire: acquire)
+        model.remoteReady("LAN PCM", dop: false)
+        XCTAssertFalse(model.outputIsExclusive)
+        XCTAssertNotEqual(model.accessNote, .key("status.shared"))
+        XCTAssertEqual(writes, [getpid(), -1])
+    }
+
+    @MainActor func testReleaseAfterNetworkLeaseLossPreservesFailureAndOtherOwner() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false)
+        var owner: pid_t = -1
+        model.prepareNetworkPCM(deviceID: 2, isUSB: true) {
+            try PCMExclusiveLease(owner: { owner }, setOwner: { owner = $0 })
+        }
+        owner = getpid() + 1
+        XCTAssertThrowsError(try model.validateNetworkPCM(outputDevice: 2))
+        model.pauseAndReleaseOutput()
+        XCTAssertEqual(model.signal, L10n.text("status.failed"))
+        XCTAssertEqual(model.notice, L10n.text("exclusive.lost"))
+        XCTAssertFalse(model.outputIsExclusive)
+        XCTAssertEqual(owner, getpid() + 1)
+        XCTAssertNoThrow(try model.validateNetworkPCM(outputDevice: nil))
+    }
+
     func testOwnsAndReleasesExactlyOnce() throws {
         var pid: pid_t = -1
         var writes = [pid_t]()

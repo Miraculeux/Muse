@@ -415,6 +415,7 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
     private var engine: AVAudioEngine?
+    private var managedPCMAccessPrepared = false
     var managedPCMOutput: AudioDeviceID? {
         managed ? engine?.outputNode.withAUAudioUnit { $0.deviceID } : nil
     }
@@ -619,6 +620,8 @@ final class LANAudio: NSObject, ObservableObject {
         preparation?.cancel(); preparation = nil
         pump?.cancel(); pump = nil; dop?.stop(); dop = nil; networkDSD = nil; outstanding = 0
         streamID = nil; reader = nil; pendingReads = 0; remainingGrant = 0; player?.stop(); engine?.stop()
+        if managedPCMAccessPrepared { model?.releaseNetworkPCM() }
+        managedPCMAccessPrepared = false
         sacdAsset = nil
         player = nil; engine = nil; format = nil; queuedFrames = 0; queuedPackets = 0; atEnd = false; title = ""
         pcmReplayGain = nil; pcmGainStage = nil; pcmOutputUID = nil
@@ -628,6 +631,8 @@ final class LANAudio: NSObject, ObservableObject {
     func stopAudio() { requestID = nil; requestedStream = nil; legacyRequest = false; resetAudio(); send(.stop) }
     private func finishedTrack() {
         if managed {
+            do { try model?.validateNetworkPCM(outputDevice: managedPCMOutput) }
+            catch { report(error); return }
             if networkDSD != nil { model?.syncDoPPosition(position) }
             model?.trackFinished()
         } else { stopAudio() }
@@ -1149,7 +1154,14 @@ final class LANAudio: NSObject, ObservableObject {
                           HAL.uid(device.id) == device.uid, HAL.alive(device.id) else {
                         throw MuseError.message(L10n.text("output.unavailable"))
                     }
-                    if target != nil || !model.selectedUID.isEmpty {
+                    let usb = HAL.usb(device.id)
+                    if managed {
+                        managedPCMAccessPrepared = true
+                        model.prepareNetworkPCM(deviceID: device.id, isUSB: usb) {
+                            try PCMExclusiveLease(device: device, expectingHeadphoneJack: false)
+                        }
+                    }
+                    if target != nil || !model.selectedUID.isEmpty || (managed && usb && model.preferExclusivePCM) {
                         var deviceID = device.id
                         try e.outputNode.withAudioUnit { unit in
                             guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
@@ -1167,6 +1179,7 @@ final class LANAudio: NSObject, ObservableObject {
                     refreshHeadphoneEQ()
                     try e.start()
                     engine = e; player = p
+                    if managed { try model.validateNetworkPCM(outputDevice: managedPCMOutput) }
                     format = f; streamID = id; title = name; error = nil
                     conversionTarget = nil
                     flacDecoder = decoder
@@ -1472,6 +1485,7 @@ final class LANAudio: NSObject, ObservableObject {
         guard !holdingPCM, let player, !player.isPlaying, let format else { return }
         let recovering = recovery.waiting
         guard recovery.ready(frames: queuedFrames, rate: format.sampleRate, atEnd: atEnd) else { return }
+        if managed { try model?.validateNetworkPCM(outputDevice: managedPCMOutput) }
         try player.playAudio()
         if recovering, let underrunAt, let streamID {
             let elapsed = ProcessInfo.processInfo.systemUptime - underrunAt
