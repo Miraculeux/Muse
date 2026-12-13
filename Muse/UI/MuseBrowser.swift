@@ -182,6 +182,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
     let subtitle: (Item) -> String
     var play: ((Item) -> Void)? = nil
     var reveal: ((Item) -> Void)? = nil
+    var openInMediaTagger: ((Item) -> Void)? = nil
     var enqueue: ((Item) -> Void)? = nil
     let open: (Item) -> Void
     @State private var selectedID: Item.ID?
@@ -318,6 +319,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     }
                     .contextMenu {
                         if let reveal { Button(L10n.text("seeker.open")) { reveal(item) } }
+                        if let openInMediaTagger { Button(L10n.text("mediatagger.open")) { openInMediaTagger(item) } }
                         if let enqueue { Button(L10n.text("queue.append")) { enqueue(item) } }
                     }
                     .id(item.id)

@@ -2,20 +2,30 @@ import SwiftUI
 
 enum MusePage: Hashable {
     case albums, artists, playlists, tracks(MuseTrackScope), remoteAlbums(String), remoteArtists(String)
-    case formatAlbums(MuseSourceFormat)
+    case formatAlbums(MuseSourceFormat, peer: String? = nil)
 
     var format: MuseSourceFormat? {
-        if case .formatAlbums(let format) = self { return format }
+        if case .formatAlbums(let format, _) = self { return format }
         return nil
     }
 
-    func destination(forLocalAlbum album: MuseAlbum) -> Self {
-        if let format, album.sourceFormats.contains(format) { return self }
-        return .albums
+    func destination(forAlbum album: MuseAlbum?, peer source: String?) -> Self {
+        if peer == source, let format, album?.sourceFormats.contains(format) == true { return self }
+        return source.map(Self.remoteAlbums) ?? .albums
+    }
+
+    func selectedAlbum(_ id: String?, in albums: [MuseAlbum]) -> MuseAlbum? {
+        guard let id, let album = albums.first(where: { $0.id == id }),
+              format.map(album.sourceFormats.contains) ?? true else { return nil }
+        return album
     }
 
     var peer: String? {
-        switch self { case .remoteAlbums(let id), .remoteArtists(let id): return id; default: return nil }
+        switch self {
+        case .remoteAlbums(let id), .remoteArtists(let id): return id
+        case .formatAlbums(_, let id): return id
+        default: return nil
+        }
     }
 
     var title: String {
@@ -23,7 +33,7 @@ enum MusePage: Hashable {
         case .albums, .remoteAlbums: return L10n.text("browser.albums")
         case .artists, .remoteArtists: return L10n.text("browser.artists")
         case .tracks(let scope): return scope.title
-        case .formatAlbums(let format): return format.rawValue
+        case .formatAlbums(let format, _): return format.rawValue
         case .playlists: return L10n.text("lists.title")
         }
     }
@@ -69,14 +79,18 @@ struct MuseWindow: View {
         let locale: Locale
     }
     private struct AlbumQueryKey: Equatable {
-        let index: UUID
+        let index: UUID?
+        let peer: String?
         let format: MuseSourceFormat?
         let query: String
         let artist: String?
         let participation: Bool
         let sort: MuseAlbumSort
     }
-    private var activeSearch: MuseSearchIndex { page?.peer.flatMap { lan.index($0)?.search } ?? searchIndex }
+    private var activeSearch: MuseSearchIndex? {
+        if let peer = page?.peer { return lan.index(peer)?.search }
+        return searchIndex
+    }
     private var sidebarDevices: [String] {
         guard lan.role != .server else { return [] }
         return Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 }).sorted { lan.name($0) < lan.name($1) }
@@ -84,8 +98,8 @@ struct MuseWindow: View {
     private var activeAlbums: [MuseAlbum] { page?.peer.map { lan.index($0)?.sorted(albumSort) ?? [] } ?? albums }
     private var activeArtists: [MuseArtist] { page?.peer.map { lan.index($0)?.artists ?? [] } ?? artists }
     private var albumQueryKey: AlbumQueryKey {
-        let detail = albumID.map { id in activeAlbums.contains { $0.id == id } } ?? false
-        return AlbumQueryKey(index: activeSearch.id, format: page?.format, query: detail ? wallQuery : query,
+        let detail = (page ?? .albums).selectedAlbum(albumID, in: activeAlbums)
+        return AlbumQueryKey(index: activeSearch?.id, peer: page?.peer, format: page?.format, query: detail != nil ? wallQuery : query,
                              artist: wallArtist, participation: includeParticipation, sort: albumSort)
     }
 
@@ -165,19 +179,23 @@ struct MuseWindow: View {
         if lan.receivingAudio && !lan.managed {
             HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
         } else { MusePlayer(queueOpen: $queueOpen, showOutput: { openWindow(id: "audio-output") }, openAlbum: { song in
-            if !song.url.isFileURL, let peer = model.remotePeer {
-                page = .remoteAlbums(peer); query = ""; wallQuery = ""; wallArtist = nil
-                chosenArea = song.area; albumID = song.url.deletingLastPathComponent().absoluteString
-                return
+            let destination: MusePage
+            let id: String
+            if !song.url.isFileURL, let peer = song.sourcePeer ?? model.remotePeer {
+                id = song.url.deletingLastPathComponent().absoluteString
+                let album = lan.index(peer)?.albums.first { $0.id == id }
+                destination = (page ?? .albums).destination(forAlbum: album, peer: peer)
+            } else {
+                id = song.albumID
+                guard let album = albums.first(where: { $0.id == id }) else { return }
+                destination = (page ?? .albums).destination(forAlbum: album, peer: nil)
             }
-            guard let album = albums.first(where: { $0.id == song.albumID }) else { return }
-            let destination = page?.destination(forLocalAlbum: album) ?? .albums
             if page != destination { wallQuery = ""; wallArtist = nil }
             else if albumID == nil { wallQuery = query }
             page = destination
             query = ""
             chosenArea = song.area
-            albumID = song.albumID
+            albumID = id
         }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false,
             remoteLyrics: lan.lyrics(for: model.current?.url, peer: model.remotePeer)) }
     }
@@ -217,19 +235,21 @@ struct MuseWindow: View {
                 let index = try await MuseLibraryIndex.build(tracks: tracks, roots: roots, sort: sort)
                 try Task.checkCancellation()
                 albums = index.albums; artists = index.artists; folders = index.folders; searchIndex = index.search
-                if page?.peer == nil, let albumID, !albums.contains(where: { album in
-                    album.id == albumID && (page?.format.map { album.sourceFormats.contains($0) } ?? true)
-                }) { leaveAlbum() }
             } catch is CancellationError {
                 // A newer library snapshot superseded this one.
             } catch {
                 NSLog("Muse: library indexing failed: %@", error.localizedDescription)
             }
         }
+        .onChange(of: activeSearch?.id) { _, index in
+            if index != nil, albumID != nil, (page ?? .albums).selectedAlbum(albumID, in: activeAlbums) == nil {
+                leaveAlbum()
+            }
+        }
         .task(id: albumQueryKey) {
             guard page == nil || page == .albums || page?.format != nil || page?.peer.map({ page == .remoteAlbums($0) }) == true else { return }
             let key = albumQueryKey
-            guard !key.query.isEmpty || key.artist != nil || key.format != nil else { return }
+            guard let activeSearch, !key.query.isEmpty || key.artist != nil || key.format != nil else { return }
             do {
                 let result = try await activeSearch.albums(activeAlbums, artists: activeArtists, query: key.query,
                                                           artist: key.artist, includeParticipation: key.participation, format: key.format)
@@ -267,9 +287,7 @@ struct MuseWindow: View {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MuseSidebarItem.page(.albums))
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MuseSidebarItem.page(.artists))
                     Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MuseSidebarItem.page(.tracks(.all)))
-                    ForEach(MuseSourceFormat.allCases, id: \.self) { format in
-                        Label(format.rawValue, systemImage: "opticaldisc").tag(MuseSidebarItem.page(.formatAlbums(format)))
-                    }
+                    formatLinks(peer: nil)
                     Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MuseSidebarItem.page(.tracks(.recent)))
                     Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MuseSidebarItem.page(.tracks(.frequent)))
                     Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MuseSidebarItem.page(.playlists))
@@ -282,6 +300,7 @@ struct MuseWindow: View {
                                 .tag(MuseSidebarItem.page(.remoteAlbums(id)))
                             Label(L10n.text("browser.artists"), systemImage: "person.2")
                                 .tag(MuseSidebarItem.page(.remoteArtists(id)))
+                            formatLinks(peer: id)
                         } label: {
                             Label(lan.name(id), systemImage: "desktopcomputer")
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -320,6 +339,13 @@ struct MuseWindow: View {
             Divider()
             Button { model.addFolder() } label: { Label(L10n.text("menu.add"), systemImage: "folder.badge.plus") }
                 .buttonStyle(.plain).padding(14).disabled(model.busy != nil)
+        }
+    }
+
+    private func formatLinks(peer: String?) -> some View {
+        ForEach(MuseSourceFormat.allCases, id: \.self) { format in
+            Label(format.rawValue, systemImage: "opticaldisc")
+                .tag(MuseSidebarItem.page(.formatAlbums(format, peer: peer)))
         }
     }
 
@@ -364,7 +390,7 @@ struct MuseWindow: View {
         let albums = activeAlbums
         let artists = activeArtists
         if peer != nil && albums.isEmpty { MuseNoResults() }
-        else if model.tracks.isEmpty && (page == .albums || page == .artists || page?.format != nil || page == nil) {
+        else if peer == nil && model.tracks.isEmpty && (page == .albums || page == .artists || page?.format != nil || page == nil) {
             ContentUnavailableView {
                 Label(L10n.text("library.empty"), systemImage: "opticaldisc")
             } description: {
@@ -384,7 +410,7 @@ struct MuseWindow: View {
                 }
             }
         } else if page == .albums || page?.format != nil || page == nil || peer != nil {
-            let detail = albumID.flatMap { id in albums.first { $0.id == id } }
+            let detail = (page ?? .albums).selectedAlbum(albumID, in: albums)
             let filter = detail == nil ? query : wallQuery
             let filtering = !filter.isEmpty || wallArtist != nil || page?.format != nil
             let matches = filtering ? filteredAlbums : albums
@@ -424,6 +450,8 @@ struct MuseWindow: View {
                             else { model.play(songs, from: first) }
                         }, reveal: peer == nil ? { album in
                             if let folder = album.songs.first?.albumDirectory { museOpenInSeeker(folder) }
+                        } : nil, openInMediaTagger: peer == nil ? { album in
+                            if let folder = album.songs.first?.albumDirectory { museOpenInMediaTagger(folder) }
                         } : nil, enqueue: { album in
                             model.enqueue(album.defaultSongs, next: false)
                         }) { album in

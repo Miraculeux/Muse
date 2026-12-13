@@ -105,6 +105,8 @@
 "folder.remove.detail" = "「%1$@」将不再纳入扫描。磁盘上的音乐文件不会被删除。";
 "folder.section" = "音乐文件夹";
 "seeker.open" = "在 Seeker 中打开";
+"mediatagger.open" = "在 MediaTagger 中打开";
+"mediatagger.notInstalled" = "未找到 MediaTagger，请确认已安装。";
 "seeker.openFailed" = "无法打开 Seeker，请确认已安装 Seeker。";
 "folder.remove" = "移除文件夹…";
 "search.hint" = "搜索曲目、艺术家或专辑";

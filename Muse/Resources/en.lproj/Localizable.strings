@@ -105,6 +105,8 @@
 "folder.remove.detail" = "Muse will stop scanning “%1$@”. Your music files will stay on disk.";
 "folder.section" = "Music Folders";
 "seeker.open" = "Open in Seeker";
+"mediatagger.open" = "Open in MediaTagger";
+"mediatagger.notInstalled" = "MediaTagger could not be found. Make sure it is installed.";
 "seeker.openFailed" = "Could not open Seeker. Make sure Seeker is installed.";
 "folder.remove" = "Remove Folder…";
 "search.hint" = "Search tracks, artists, or albums";

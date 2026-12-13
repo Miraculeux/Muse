@@ -944,13 +944,30 @@ final class LibraryTests: XCTestCase {
         let mixed = [track("CD", "Mixed", "flac"), track("High", "Mixed", "flac"), track("Master", "Mixed", "flac", mqa: true)]
         let dsd = track("Concert", "Live", "dsf")
         let albums = [MuseAlbum(id: dsd.albumID, songs: [dsd]), MuseAlbum(id: mixed[0].albumID, songs: mixed)]
-        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forLocalAlbum: albums[1]), .formatAlbums(.hiRes))
-        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forLocalAlbum: albums[0]), .albums)
+        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forAlbum: albums[1], peer: nil), .formatAlbums(.hiRes))
+        XCTAssertEqual(MusePage.formatAlbums(.hiRes).destination(forAlbum: albums[0], peer: nil), .albums)
         let index = MuseSearchIndex(tracks: mixed + [dsd])
+        let remote = RemoteLibrary.Index(LANAudio.makeCatalog(mixed + [dsd]).0, peer: "server")
+        let hiResPage = MusePage.formatAlbums(.hiRes, peer: "server")
+        let selected = try XCTUnwrap(remote.albums.first { $0.title == "Mixed" })
+        XCTAssertEqual(hiResPage.selectedAlbum(selected.id, in: remote.albums), selected)
+        let refreshed = RemoteLibrary.Index(LANAudio.makeCatalog([mixed[0], dsd]).0, peer: "server")
+        XCTAssertNotNil(MusePage.remoteAlbums("server").selectedAlbum(selected.id, in: refreshed.albums))
+        XCTAssertNil(hiResPage.selectedAlbum(selected.id, in: refreshed.albums))
         for (format, query, expected) in [(MuseSourceFormat.hiRes, "CD", [albums[1]]), (.mqa, "", [albums[1]]),
                                            (.dsd, "", [albums[0]]), (.dsd, "Mixed", [])] {
             let result = try await index.albums(albums, artists: [], query: query, artist: nil, includeParticipation: false, format: format)
             XCTAssertEqual(result, expected)
+            let page = MusePage.formatAlbums(format, peer: "server")
+            let remoteResult = try await remote.search.albums(remote.albums, artists: remote.artists, query: query, artist: nil,
+                                                              includeParticipation: false, format: page.format)
+            XCTAssertEqual(remoteResult.map(\.title), expected.map(\.title))
+            XCTAssertEqual(remoteResult.map { $0.songs.count }, expected.map { $0.songs.count })
+            if let album = remoteResult.first {
+                XCTAssertEqual(page.destination(forAlbum: album, peer: "server"), page)
+                XCTAssertEqual(page.destination(forAlbum: album, peer: "other"), .remoteAlbums("other"))
+                XCTAssertEqual(page.destination(forAlbum: album, peer: nil), .albums)
+            }
         }
     }
 
@@ -1617,10 +1634,11 @@ final class LibraryTests: XCTestCase {
         let albums = ["First", "Second"].map { name in
             MuseAlbum(id: name, songs: [], directoryName: name)
         }
-        var revealed: String?, queued: String?
+        var revealed: String?, edited: String?, queued: String?
         let wall = MuseCoverWall(items: albums, active: true, cover: \.cover, title: \.directoryName,
                                  subtitle: { _ in "" }, play: { _ in XCTFail("Unexpected playback") },
-                                 reveal: { revealed = $0.id }, enqueue: { queued = $0.id }) { _ in XCTFail("Unexpected navigation") }
+                                 reveal: { revealed = $0.id }, openInMediaTagger: { edited = $0.id },
+                                 enqueue: { queued = $0.id }) { _ in XCTFail("Unexpected navigation") }
         let host = NSHostingView(rootView: wall.frame(width: 360, height: 260))
         let window = NSWindow(contentViewController: NSHostingController(rootView: EmptyView()))
         window.contentView = host
@@ -1638,12 +1656,13 @@ final class LibraryTests: XCTestCase {
             view = current.superview
         }
         let actions = try XCTUnwrap(menu)
-        for key in ["seeker.open", "queue.append"] {
+        for key in ["seeker.open", "mediatagger.open", "queue.append"] {
             let index = actions.indexOfItem(withTitle: L10n.text(key))
             XCTAssertGreaterThanOrEqual(index, 0)
             if index >= 0 { actions.performActionForItem(at: index) }
         }
         XCTAssertEqual(revealed, "Second")
+        XCTAssertEqual(edited, "Second")
         XCTAssertEqual(queued, "Second")
     }
 

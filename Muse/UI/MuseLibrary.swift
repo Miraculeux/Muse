@@ -52,6 +52,22 @@ func museTime(_ value: Double) -> String {
     }
 }
 
+@MainActor func museOpenInMediaTagger(_ folder: URL) {
+    Task {
+        do {
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "app.mediatagger.MediaTagger") else {
+                let alert = NSAlert()
+                alert.messageText = L10n.text("mediatagger.notInstalled")
+                alert.runModal()
+                return
+            }
+            try await NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: .init())
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+}
+
 enum MuseAlbumSort: String, CaseIterable {
     case title, directory, artist
 
