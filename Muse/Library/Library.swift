@@ -165,6 +165,7 @@ struct Song: Identifiable, Hashable, Codable {
     var taggedMQA: Bool?
     // For MQA tracks, nil means not indexed yet; zero means no usable tag.
     var mqaOriginalRate: Int?
+    var sourcePeer: String?
     var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
 
     static func dsdLabel(rate: Double) -> String {
@@ -190,8 +191,8 @@ struct Song: Identifiable, Hashable, Codable {
 
     var area: String? { sacd?.area }
     var id: String {
-        guard let sacd else { return url.absoluteString }
-        return "\(url.absoluteString)#\(sacd.area)/\(sacd.number)"
+        let track = url.absoluteString + (sacd.map { "#\($0.area)/\($0.number)" } ?? "")
+        return sourcePeer.map { "\($0)|\(track)" } ?? track
     }
     var albumID: String {
         if sacd != nil { return url.absoluteString }

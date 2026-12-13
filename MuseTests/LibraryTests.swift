@@ -1012,6 +1012,93 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(all.map(\.id), [legacy.id])
     }
 
+    @MainActor func testAutoAdvanceKeepsLiveAirPlayRouteWithoutChangingSavedOutput() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let speaker = MuseDevice(id: 0, uid: "speaker", name: "Speaker", detail: "", rates: [])
+        let airPlay = MuseDevice(id: 0, uid: "airplay", name: "AirPlay", detail: "", rates: [])
+        var devices = [speaker, airPlay]
+        prefs.set(speaker.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { devices },
+                              readSharedRoute: { _ in .airPlay(airPlay.uid) })
+        defer { model.shutdown() }
+        model.play([song(1), song(2)], at: 0)
+        model.trackFinished()
+        XCTAssertEqual(model.current, song(2))
+        XCTAssertEqual(model.effectiveDevice, airPlay)
+        XCTAssertEqual(prefs.string(forKey: "outputUID"), speaker.uid)
+        devices = [speaker]
+        model.refreshDevices()
+        XCTAssertNil(model.effectiveDevice)
+        model.chooseDevice(speaker.uid)
+        XCTAssertEqual(model.effectiveDevice, speaker)
+    }
+
+    @MainActor func testMixedQueueReadsOutgoingRouteOnSkipRepeatAndJump() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let speaker = MuseDevice(id: 0, uid: "speaker", name: "", detail: "", rates: [])
+        let wireless = MuseDevice(id: 0, uid: "wireless", name: "", detail: "", rates: [])
+        prefs.set(speaker.uid, forKey: "outputUID")
+        let local = song(1), catalog = LANAudio.makeCatalog([local]).0
+        let remote = try XCTUnwrap(RemoteLibrary.Index(catalog, peer: "peer").albums.first?.songs.first)
+        var outgoing: [String] = []
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [speaker, wireless] },
+                              readSharedRoute: { model in
+            outgoing.append(try XCTUnwrap(model.current?.id))
+            return .airPlay(wireless.uid)
+        })
+        defer { model.shutdown() }
+        model.play([local, remote], at: 0)
+        model.next()
+        XCTAssertEqual(model.current, remote)
+        XCTAssertEqual(model.effectiveDevice, wireless)
+        model.previous()
+        model.setPlaybackMode(.repeatOne)
+        model.trackFinished()
+        model.playFromQueue(at: 1, revision: model.queueRevision)
+        XCTAssertEqual(model.current, remote)
+        XCTAssertEqual(outgoing, [local.id, remote.id, local.id, local.id])
+    }
+
+    @MainActor func testScrubRetainsAirPlayButConfirmedReturnToSpeakerClearsOverride() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let speaker = MuseDevice(id: 0, uid: "speaker", name: "", detail: "", rates: [])
+        let wireless = MuseDevice(id: 0, uid: "airplay", name: "", detail: "", rates: [])
+        prefs.set(speaker.uid, forKey: "outputUID")
+        var route: MuseModel.SharedRoute? = .airPlay(wireless.uid)
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [speaker, wireless] },
+                              readSharedRoute: { _ in route })
+        defer { model.shutdown() }
+        model.play([song(1), song(2), song(3)], at: 0)
+        let scrub = model.beginScrub()
+        route = nil
+        model.finishScrub(scrub, at: 0)
+        model.next()
+        XCTAssertEqual(model.effectiveDevice, wireless)
+        route = .other
+        model.trackFinished()
+        XCTAssertEqual(model.current, song(3))
+        XCTAssertEqual(model.effectiveDevice, speaker)
+    }
+
+    @MainActor func testFailedRouteReadInvalidatesScrubWithoutChangingPosition() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let speaker = MuseDevice(id: 0, uid: "speaker", name: "", detail: "", rates: [])
+        prefs.set(speaker.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [speaker] },
+                              readSharedRoute: { _ in throw MuseError.message("route unavailable") })
+        defer { model.shutdown() }
+        model.play([song(1)], at: 0)
+        let scrub = model.beginScrub()
+        model.finishScrub(scrub, at: 1)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.notice, "route unavailable")
+        XCTAssertEqual(model.position, 0)
+    }
+
     @MainActor func testPlaybackSleepProtectionReleasesWhenOutputIsUnavailable() throws {
         let suite = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -63,7 +63,8 @@ enum RemoteLibrary {
                             albumArtist: m?.albumArtist ?? "", disc: m?.disc ?? 0, number: m?.number ?? 0,
                             duration: m?.duration ?? 0, rate: m?.rate ?? 0, channels: m?.channels ?? 0,
                             cover: m?.coverID.map { RemoteLibrary.art($0, in: dir) }, sacd: sacd, flacBits: m?.bits,
-                            replayGain: m?.replayGain, taggedMQA: m?.taggedMQA, mqaOriginalRate: m?.mqaOriginalRate)
+                            replayGain: m?.replayGain, taggedMQA: m?.taggedMQA, mqaOriginalRate: m?.mqaOriginalRate,
+                            sourcePeer: peer)
             }
             let names = Dictionary(tracks.compactMap { track -> (UUID, String)? in
                 guard let m = track.metadata, let name = m.directoryName else { return nil }

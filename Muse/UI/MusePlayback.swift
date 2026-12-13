@@ -344,11 +344,11 @@ struct MuseOutputSettings: View {
     var body: some View {
         Form {
             Section(L10n.text("output.deviceSection")) {
-                Picker(L10n.text("output.device"), selection: Binding(get: { model.selectedUID }, set: { model.chooseDevice($0) })) {
+                Picker(L10n.text("output.device"), selection: Binding(get: { model.outputSelectionUID }, set: { model.chooseDevice($0) })) {
                     Text(L10n.text("output.follow")).tag("")
                     ForEach(model.devices.filter { !$0.uid.isEmpty }, id: \.uid) { Text($0.name).tag($0.uid) }
-                    if !model.selectedUID.isEmpty && !model.devices.contains(where: { $0.uid == model.selectedUID }) {
-                        Text(L10n.text("output.offline")).tag(model.selectedUID)
+                    if !model.outputSelectionUID.isEmpty && !model.devices.contains(where: { $0.uid == model.outputSelectionUID }) {
+                        Text(L10n.text("output.offline")).tag(model.outputSelectionUID)
                     }
                 }
                 HStack {

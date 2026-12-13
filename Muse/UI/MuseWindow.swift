@@ -424,9 +424,9 @@ struct MuseWindow: View {
                             else { model.play(songs, from: first) }
                         }, reveal: peer == nil ? { album in
                             if let folder = album.songs.first?.albumDirectory { museOpenInSeeker(folder) }
-                        } : nil, enqueue: peer == nil ? { album in
+                        } : nil, enqueue: { album in
                             model.enqueue(album.defaultSongs, next: false)
-                        } : nil) { album in
+                        }) { album in
                             wallQuery = query; query = ""; chosenArea = nil; albumID = album.id
                         }
                     }

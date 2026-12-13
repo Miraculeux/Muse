@@ -22,6 +22,7 @@ struct MusePlaylistActions: View {
 struct MusePlaylistsView: View {
     @EnvironmentObject private var store: MusePlaylists
     @EnvironmentObject private var model: MuseModel
+    @EnvironmentObject private var lan: LANAudio
     let query: String
     @State private var selected: UUID?
     @State private var draft: NamedPlaylist?
@@ -32,8 +33,14 @@ struct MusePlaylistsView: View {
     private var list: NamedPlaylist? { store.library.lists.first { $0.id == selected } }
     private var ids: [String] { list?.tracks ?? store.library.favorites }
     private var queue: [Song] { [model.current].compactMap { $0 } + model.upcoming }
+    private struct IndexKey: Equatable {
+        let local: UInt64
+        let remote: [UUID]
+    }
 
     var body: some View {
+        let peers = Set(lan.trusted.keys).union([lan.activeLibrary].compactMap { $0 }).sorted()
+        let catalogs = peers.compactMap(lan.index)
         VStack(alignment: .leading) {
             HStack {
                 Picker(L10n.text("lists.title"), selection: $selected) {
@@ -43,7 +50,7 @@ struct MusePlaylistsView: View {
                 Menu {
                     Button(L10n.text("lists.new")) { draft = NamedPlaylist(name: "", tracks: []) }
                     Button(L10n.text("lists.saveQueue")) { draft = NamedPlaylist(name: "", tracks: queue.map(\.id)) }
-                        .disabled(queue.isEmpty || queue.contains { !$0.url.isFileURL })
+                        .disabled(queue.isEmpty)
                     if let list {
                         Button(L10n.text("lists.rename")) { draft = list }
                         Button(L10n.text("common.remove"), role: .destructive) { deleting = true }
@@ -51,6 +58,7 @@ struct MusePlaylistsView: View {
                     Divider()
                     Button(L10n.text("lists.import")) { readFile() }
                     Button(L10n.text("lists.export")) { writeFile() }
+                        .disabled(ids.contains { indexed[$0]?.url.isFileURL == false })
                 } label: { Label(L10n.text("lists.manage"), systemImage: "ellipsis.circle") }
                 .disabled(transferring)
                 if transferring { ProgressView().controlSize(.small) }
@@ -88,10 +96,12 @@ struct MusePlaylistsView: View {
                 }
             }
         }
-        .task(id: model.libraryRevision) {
+        .task(id: peers) { for peer in peers { lan.loadCached(peer) } }
+        .task(id: IndexKey(local: model.libraryRevision, remote: catalogs.map(\.search.id))) {
             let tracks = model.tracks
             let result = await Task.detached(priority: .utility) {
-                Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let all = tracks + catalogs.flatMap { $0.albums.flatMap(\.songs) }
+                return Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             }.value
             if !Task.isCancelled { indexed = result }
         }

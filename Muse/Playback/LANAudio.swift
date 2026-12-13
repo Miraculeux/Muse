@@ -415,6 +415,9 @@ final class LANAudio: NSObject, ObservableObject {
         }
     }
     private var engine: AVAudioEngine?
+    var managedPCMOutput: AudioDeviceID? {
+        managed ? engine?.outputNode.withAUAudioUnit { $0.deviceID } : nil
+    }
     private var player: AVAudioPlayerNode?
     private var format: AVAudioFormat?
     private var pcmWindow: LANBufferWindow?
@@ -675,7 +678,7 @@ final class LANAudio: NSObject, ObservableObject {
         guard activeLibrary == peer else {
             error = L10n.text("lan.offline"); return
         }
-        model?.playRemote(songs, from: song, peer: peer, lan: self)
+        model?.playRemote(songs, from: song, lan: self)
     }
     func request(_ song: Song, peer: String?, at seconds: Double) async throws {
         guard activeLibrary != nil, activeLibrary == peer else { throw MuseError.message(L10n.text("lan.offline")) }
@@ -953,7 +956,7 @@ final class LANAudio: NSObject, ObservableObject {
             guard let song = index.albums.first?.songs.first else { throw MuseError.message(L10n.text("lan.format")) }
             if let index = remoteTracks.firstIndex(where: { $0.id == track.id }) { remoteTracks[index] = track }
             else { remoteTracks.append(track) }
-            model?.playRemote([song], from: song, peer: peer, lan: self)
+            model?.playRemote([song], from: song, lan: self)
         case let .streamFallback(id, profile):
             guard requestID == id, let requested = requestedStream, let peerCapabilities else { return }
             let original = requested.profile
@@ -1142,8 +1145,11 @@ final class LANAudio: NSObject, ObservableObject {
                         }
                     }
                     let e = AVAudioEngine(), p = AVAudioPlayerNode()
-                    let outputDevice = target?.device ?? model?.effectiveDevice
-                    if let device = outputDevice {
+                    guard let model, let device = target?.device ?? model.effectiveDevice,
+                          HAL.uid(device.id) == device.uid, HAL.alive(device.id) else {
+                        throw MuseError.message(L10n.text("output.unavailable"))
+                    }
+                    if target != nil || !model.selectedUID.isEmpty {
                         var deviceID = device.id
                         try e.outputNode.withAudioUnit { unit in
                             guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
@@ -1156,8 +1162,8 @@ final class LANAudio: NSObject, ObservableObject {
                     pcmReplayGain = requestID == id ? requestedGain : nil
                     e.attach(p)
                     pcmGainStage = try PCMOutputGain(engine: e, node: p, format: f)
-                    pcmOutputUID = outputDevice?.uid
-                    setVolume(model?.volume ?? 1)
+                    pcmOutputUID = HAL.uid(e.outputNode.withAUAudioUnit { $0.deviceID })
+                    setVolume(model.volume)
                     refreshHeadphoneEQ()
                     try e.start()
                     engine = e; player = p
@@ -1168,7 +1174,7 @@ final class LANAudio: NSObject, ObservableObject {
                         let path = decoder?.format.encoding == .aac
                             ? "AAC-LC \((requestedStream?.profile.bitRate ?? 0) / 1000) kbps → PCM"
                             : (decoder?.format.tcp == true ? "TCP · FLAC → PCM" : (decoder == nil ? "PCM" : "FLAC → PCM"))
-                        model?.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false)
+                        model.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false)
                     }
                     let endpoint = decoder?.format.endpoint ?? pcmEndpoint
                     // Control records cannot be withdrawn after sending. Keep at most one

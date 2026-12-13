@@ -46,6 +46,15 @@ enum AudioOutputs {
             throw DoPError.unsafeRoute(L10n.text("dop.noCarrier"))
         }
     }
+
+    // AVQueuePlayer exposes the requested UID, not necessarily the device rendering its audio.
+    static func processOutputDevice() throws -> AudioHardwareDevice? {
+        guard let process = try AudioHardwareSystem.shared.process(for: getpid()) else { return nil }
+        let data = try process.propertyData(address: HAL.address(kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput))
+        guard !data.isEmpty else { return nil }
+        guard data.count == MemoryLayout<AudioDeviceID>.size else { throw MuseError.message(L10n.text("status.chooseOutput")) }
+        return AudioHardwareDevice(id: data.withUnsafeBytes { $0.loadUnaligned(as: AudioDeviceID.self) })
+    }
 }
 
 enum HAL {

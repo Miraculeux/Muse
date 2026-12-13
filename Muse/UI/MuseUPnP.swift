@@ -44,13 +44,14 @@ struct MuseUPnPPanel: View {
                 if let error = upnp.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 if upnp.renderers.isEmpty { Text(L10n.text("upnp.noDevices")).foregroundStyle(.secondary) }
                 else {
+                    let songs = [model.current].compactMap { $0 } + model.upcoming
                     Menu(L10n.text("upnp.castQueue")) {
                         ForEach(upnp.renderers) { renderer in
                             Button(renderer.name) {
-                                upnp.cast(model.current.map { [$0] + model.upcoming } ?? model.upcoming, on: renderer)
+                                upnp.cast(songs, on: renderer)
                             }
                         }
-                    }.disabled(!upnp.ready || (model.current == nil && model.upcoming.isEmpty))
+                    }.disabled(!upnp.ready || songs.isEmpty || songs.contains { !$0.url.isFileURL })
                     Text(L10n.text("upnp.libraryHelp")).font(.caption).foregroundStyle(.secondary)
                 }
                 MuseUPnPControls(controller: upnp.controller)

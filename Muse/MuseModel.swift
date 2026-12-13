@@ -76,7 +76,7 @@ final class MuseModel: ObservableObject {
     // While stopped at queue end, only entries added after this boundary are pending.
     private var idlePlaylistStart = 0
     private weak var remoteLAN: LANAudio?
-    private(set) var remotePeer: String?
+    var remotePeer: String? { current?.sourcePeer }
     private let playbackActivity: PlaybackActivity
     @Published private(set) var playing = false {
         didSet { playbackActivity.setActive(playing) }
@@ -111,6 +111,16 @@ final class MuseModel: ObservableObject {
     var signalDetail: String { detailMessage.text }
     @Published private(set) var devices: [MuseDevice] = []
     @Published private(set) var selectedUID: String
+    private var queueAirPlayUID: String?
+    enum SharedRoute: Equatable {
+        case airPlay(String), other
+        init(device: AudioHardwareDevice) throws {
+            self = try device.transportType == kAudioDeviceTransportTypeAirPlay ? .airPlay(device.uid) : .other
+        }
+    }
+    private var lastNativeRoute: SharedRoute?
+    private let readSharedRoute: @MainActor (MuseModel) throws -> SharedRoute?
+    var outputSelectionUID: String { queueAirPlayUID ?? selectedUID }
     @Published private(set) var confirmedMultiplier = 0
     @Published var allowNetworkDSDConversion: Bool {
         didSet {
@@ -343,11 +353,13 @@ final class MuseModel: ObservableObject {
 
     init(preferences: UserDefaults = .standard, directory: URL = MusicLibrary.folder, activate: Bool = true,
          playbackActivity: PlaybackActivity = PlaybackActivity(),
-         deviceProvider: @escaping () -> [MuseDevice] = AudioOutputs.list) {
+         deviceProvider: @escaping () -> [MuseDevice] = AudioOutputs.list,
+         readSharedRoute: @escaping @MainActor (MuseModel) throws -> SharedRoute? = { try $0.liveSharedRoute() }) {
         self.preferences = preferences; self.directory = directory
         playCounts = preferences.dictionary(forKey: "localPlayCounts") as? [String: Int] ?? [:]
         self.playbackActivity = playbackActivity
         self.deviceProvider = deviceProvider
+        self.readSharedRoute = readSharedRoute
         allowNetworkDSDConversion = preferences.bool(forKey: "allowNetworkDSDConversion")
         adaptiveNetworkPlayback = preferences.object(forKey: "adaptiveNetworkPlayback") as? Bool ?? true
         playbackMode = preferences.string(forKey: "playbackMode").flatMap(PlaybackMode.init(rawValue:)) ?? .sequential
@@ -480,11 +492,13 @@ final class MuseModel: ObservableObject {
                     for (path, entry) in result.cache where result.visible[path] == nil {
                         for song in entry.songs where song.url.isFileURL && byID[song.id] == nil { byID[song.id] = song }
                     }
-                    if let peer = saved.peer, self.preferences.dictionary(forKey: "lanTrustedDevices")?[peer] != nil {
-                        self.remotePeer = peer
-                        for song in saved.remoteSongs ?? [] where song.url.scheme == "muse-peer" {
-                            byID[song.id] = song
-                        }
+                    let trusted = self.preferences.dictionary(forKey: "lanTrustedDevices")
+                    for var song in saved.remoteSongs ?? [] where song.url.scheme == "muse-peer" {
+                        let savedID = song.id
+                        // Older queues stored one peer for the whole queue.
+                        guard let peer = song.sourcePeer ?? saved.peer, trusted?[peer] != nil else { continue }
+                        song.sourcePeer = peer
+                        byID[savedID] = song
                     }
                     self.current = saved.current.flatMap { byID[$0] }
                     self.playbackClock.duration = self.current?.duration ?? 0
@@ -496,7 +510,9 @@ final class MuseModel: ObservableObject {
                         let rows = saved.history + [saved.current].compactMap { $0 } + saved.upcoming
                         if rows.indices.contains(anchor.historyRow), rows[anchor.historyRow] == anchor.songID {
                             let row = rows.prefix(anchor.historyRow).filter { byID[$0] != nil }.count
-                            self.shuffleAnchor = ShuffleAnchor(songID: anchor.songID, historyRow: row, occurrence: anchor.occurrence)
+                            if let song = byID[anchor.songID] {
+                                self.shuffleAnchor = ShuffleAnchor(songID: song.id, historyRow: row, occurrence: anchor.occurrence)
+                            }
                         }
                     }
                     if let start = saved.idlePlaylistStart, let list = saved.playlist {
@@ -527,7 +543,7 @@ final class MuseModel: ObservableObject {
         if selectedUID.isEmpty, pcmLease?.isHeadphoneJack == true, let pcmDevice {
             return devices.first { $0.uid == pcmDevice.uid && $0.id == pcmDevice.id }
         }
-        let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : selectedUID
+        let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : outputSelectionUID
         return devices.first { $0.uid == uid }
     }
     func refreshDevices() {
@@ -553,8 +569,10 @@ final class MuseModel: ObservableObject {
         return value
     }
     func chooseDevice(_ uid: String) {
-        if uid == selectedUID { return }
+        if uid == selectedUID && queueAirPlayUID == nil { return }
         syncPendingDoPBoundary()
+        if !playing, remoteLAN?.holdingPCM == true { stopTransport() }
+        queueAirPlayUID = nil
         selectedUID = uid; preferences.set(uid, forKey: "outputUID")
         refreshDevices()
         remoteLAN?.updateCapabilities(resetSelection: true)
@@ -683,10 +701,10 @@ final class MuseModel: ObservableObject {
             rememberShuffleOccurrence(at: i)
             upcoming = Self.unplayed(songs, excluding: [song]).shuffled()
         } else { upcoming = Array(songs.dropFirst(i + 1)) }
-        begin(song)
+        beginQueued(song)
     }
-    func playRemote(_ songs: [Song], from song: Song, peer: String, lan: LANAudio) {
-        remoteLAN = lan; remotePeer = peer
+    func playRemote(_ songs: [Song], from song: Song, lan: LANAudio) {
+        remoteLAN = lan
         play(songs, from: song)
     }
     func attachRemoteTransport(_ lan: LANAudio) { remoteLAN = lan }
@@ -852,7 +870,7 @@ final class MuseModel: ObservableObject {
         if removedCurrent {
             guard newCursor < edited.count else { finishQueue(); return }
             let nextSong = edited[newCursor]
-            if playing { begin(nextSong) }
+            if playing { beginQueued(nextSong) }
             else {
                 stopTransport(); current = nextSong; position = 0; playbackClock.duration = nextSong.duration
                 signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
@@ -874,10 +892,53 @@ final class MuseModel: ObservableObject {
         preferences.set(playCounts, forKey: "localPlayCounts")
     }
 
+    private func liveSharedRoute() throws -> SharedRoute? {
+        if native != nil {
+            // At EOF AVQueuePlayer may already have released its output.
+            if let device = try AudioOutputs.processOutputDevice() {
+                lastNativeRoute = try SharedRoute(device: device)
+            }
+            return lastNativeRoute
+        }
+        let deviceID: AudioDeviceID?
+        if let engine = exclusiveFile?.engine ?? streamed?.engine, !engine.isInManualRenderingMode {
+            deviceID = engine.outputNode.withAUAudioUnit { $0.deviceID }
+        } else { deviceID = remoteLAN?.managedPCMOutput }
+        guard let deviceID else { return nil }
+        return try SharedRoute(device: AudioHardwareDevice(id: deviceID))
+    }
+
+    static func sharedOutputRoute(lease: PCMExclusiveLease?, integerOutput: Bool, probe: () throws -> SharedRoute?) rethrows -> SharedRoute? {
+        // Even a lost lease belongs to the exclusive recovery path, not shared routing.
+        guard lease == nil, !integerOutput else { return nil }
+        return try probe()
+    }
+
+    private func sharedQueueRoute() throws -> SharedRoute? {
+        try Self.sharedOutputRoute(lease: pcmLease, integerOutput: hardwareVolume) { try readSharedRoute(self) }
+    }
+
+    private func rememberQueueOutput() throws {
+        guard !selectedUID.isEmpty, current != nil, let route = try sharedQueueRoute() else { return }
+        switch route {
+        case .airPlay(let uid): queueAirPlayUID = uid == selectedUID ? nil : uid
+        case .other: queueAirPlayUID = nil
+        }
+    }
+
+    private func beginQueued(_ song: Song, at seconds: Double = 0, pcmOnly: Bool = false) {
+        do { try rememberQueueOutput() }
+        catch {
+            current = song; playbackClock.duration = song.duration; position = seconds
+            fail(.literal(error.localizedDescription)); return
+        }
+        begin(song, at: seconds, pcmOnly: pcmOnly)
+    }
+
     func trackFinished() {
         syncPendingDoPBoundary()
         recordCompletion()
-        if playbackMode == .repeatOne, let current { begin(current); return }
+        if playbackMode == .repeatOne, let current { beginQueued(current); return }
         next()
     }
     func next() {
@@ -887,9 +948,10 @@ final class MuseModel: ObservableObject {
             history = []
         } else if let current { history.append(current) }
         guard !upcoming.isEmpty else { finishQueue(); return }
-        begin(upcoming.removeFirst())
+        beginQueued(upcoming.removeFirst())
     }
     private func finishQueue() {
+        queueAirPlayUID = nil
         stopTransport(); idlePlaylistStart = playlist.count; current = nil; position = 0; playbackClock.duration = 0
         signalMessage = .key("status.idle"); detailMessage = .key("status.queueEnd")
     }
@@ -902,23 +964,26 @@ final class MuseModel: ObservableObject {
         }
         history = Array(rows.prefix(index))
         upcoming = Array(rows.dropFirst(index + 1))
-        begin(rows[index])
+        beginQueued(rows[index])
     }
     func previous() {
         syncPendingDoPBoundary()
         if position > 3 { seek(0); return }
         guard let previous = history.popLast() else { seek(0); return }
         if let current { upcoming.insert(current, at: 0) }
-        begin(previous)
+        beginQueued(previous)
     }
     func toggle() {
         if playing {
             updateClock()
+            do { try rememberQueueOutput() }
+            catch { fail(.literal(error.localizedDescription)); return }
             if remoteLAN?.pausePCM(at: position) == true { playing = false; return }
             stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
         }
         else if let remoteLAN, remoteLAN.holdingPCM, let device = effectiveDevice,
-                device.uid == routeUID, HAL.alive(device.id), HAL.uid(device.id) == routeUID {
+                remoteLAN.managedPCMOutput == device.id, HAL.alive(device.id), HAL.uid(device.id) == device.uid {
+            routeUID = device.uid
             playing = true; remoteLAN.resumePCM()
         }
         else if let current { begin(current, at: playbackClock.duration > 0 && position >= playbackClock.duration ? 0 : position) }
@@ -930,10 +995,11 @@ final class MuseModel: ObservableObject {
         let duration = playbackClock.duration
         let t = max(0, duration > 0 ? min(seconds, duration) : seconds)
         if duration > 0, t == duration {
-            stopTransport(); position = t; signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck")
+            guard releasePausedTransport() else { return }
+            position = t
         } else if playing, exclusiveFile != nil || (native != nil && playingItem != nil && native?.currentItem === playingItem) {
             finishScrub(beginScrub(), at: t)
-        } else if playing { begin(current, at: t, pcmOnly: forcePCM) } else {
+        } else if playing { beginQueued(current, at: t, pcmOnly: forcePCM) } else {
             if remoteLAN?.holdingPCM == true && t != position { stopTransport() }
             position = t
         }
@@ -964,7 +1030,8 @@ final class MuseModel: ObservableObject {
         }
         // Invalidate queued end callbacks before the drag, without polling for natural completion.
         let jack = expectedJack
-        if resume { stopTransport(); signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
+        let oldGeneration = generation
+        if resume, !releasePausedTransport() { return Scrub(token: oldGeneration, resume: false, nativeID: nil) }
         return Scrub(token: generation, resume: resume, nativeID: nil, releasedJack: jack)
     }
     func cancelScrub(_ scrub: Scrub) {
@@ -1016,6 +1083,7 @@ final class MuseModel: ObservableObject {
         generation = UUID()
         transportTask?.cancel(); transportTask = nil
         native?.pause(); native?.removeAllItems(); native = nil; prepared = nil; playingItem = nil
+        lastNativeRoute = nil
         matchingThisRoute = false; rateNote = nil
         if !keepPCMLease { pcmDevice = nil }
         streamed?.stop(); streamed = nil; dop?.stop(); dop = nil
@@ -1034,8 +1102,15 @@ final class MuseModel: ObservableObject {
 
     func pauseAndReleaseOutput() {
         updateClock()
+        _ = releasePausedTransport()
+    }
+
+    private func releasePausedTransport() -> Bool {
+        do { try rememberQueueOutput() }
+        catch { fail(.literal(error.localizedDescription)); return false }
         stopTransport()
         if current != nil { signalMessage = .key("status.paused"); detailMessage = .key("status.resumeCheck") }
+        return true
     }
 
     func shutdown() {
@@ -1050,12 +1125,13 @@ final class MuseModel: ObservableObject {
             var saved = SavedQueue(current: current?.id, upcoming: upcoming.map(\.id),
                                    history: history.map(\.id), seconds: position, playlist: playlist.map(\.id),
                                    idlePlaylistStart: current == nil ? idlePlaylistStart : nil, shuffleAnchor: shuffleAnchor)
-            if let peer = remotePeer, remoteLAN?.trusted[peer] != nil {
-                var seen = Set<String>()
-                let songs = (playlist + upcoming + history + [current].compactMap { $0 })
-                    .filter { $0.url.scheme == "muse-peer" && seen.insert($0.id).inserted }
-                if !songs.isEmpty { saved.peer = peer; saved.remoteSongs = songs }
+            var seen = Set<String>()
+            let trusted = preferences.dictionary(forKey: "lanTrustedDevices")
+            let songs = (playlist + upcoming + history + [current].compactMap { $0 }).filter { song in
+                guard let peer = song.sourcePeer, trusted?[peer] != nil else { return false }
+                return seen.insert(song.id).inserted
             }
+            if !songs.isEmpty { saved.remoteSongs = songs }
             do { preferences.set(try JSONEncoder().encode(saved), forKey: "lastQueue") }
             catch { NSLog("Muse: could not save playback queue: %@", error.localizedDescription) }
         }
@@ -1087,7 +1163,7 @@ final class MuseModel: ObservableObject {
     func dopSuccessors(after song: Song) -> [Song] {
         guard current == song, song.isDSD, playbackMode != .repeatOne else { return [] }
         return Array(upcoming.prefix(DSDAlbumSource.maximumSuccessors).prefix { next in
-            next.isDSD && next.url.isFileURL == song.url.isFileURL && next.url.host == song.url.host &&
+            next.isDSD && next.sourcePeer == song.sourcePeer && next.url.isFileURL == song.url.isFileURL && next.url.host == song.url.host &&
             (next.rate == 0 || song.rate == 0 || next.rate == song.rate) &&
             (next.channels == 0 || next.channels == 2) && (next.sacd == nil || next.sacd?.area == "stereo")
         })
@@ -1450,6 +1526,10 @@ final class MuseModel: ObservableObject {
         if readRate {
             nextRateRead = Date().addingTimeInterval(1)
             refreshOutputRate(effectiveDevice)
+            if native != nil, playing, !selectedUID.isEmpty {
+                do { _ = try sharedQueueRoute() }
+                catch { NSLog("Muse: could not read playback output: %@", error.localizedDescription) }
+            }
         }
         if playing, pcmLease?.headphoneRouteIsValid == false { pauseForOutputChange(); return }
         guard playing, nativeScrubID == nil else { return }

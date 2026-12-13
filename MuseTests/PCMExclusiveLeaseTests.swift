@@ -231,6 +231,43 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertEqual(writes, [getpid(), -1])
     }
 
+    @MainActor func testExclusiveQueueAdvanceDoesNotConsultSharedRoute() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let dac = MuseDevice(id: 0, uid: "test-dac", name: "DAC", detail: "", rates: [])
+        prefs.set(dac.uid, forKey: "outputUID")
+        var probes = 0
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [dac] },
+                              readSharedRoute: { _ in
+            probes += 1
+            throw MuseError.message("unexpected shared-output query")
+        })
+        defer { model.shutdown() }
+        let song = Song(url: URL(string: "muse-peer://library/test.dsf")!, title: "Test", artist: "", album: "", albumArtist: "",
+                        disc: 1, number: 1, duration: 1, rate: 2822400, channels: 2, cover: nil, sacd: nil, sourcePeer: "peer")
+        model.play([song, song], at: 0)
+        model.remoteReady("DoP", dop: true)
+        model.trackFinished()
+        XCTAssertEqual(probes, 0)
+        XCTAssertEqual(model.effectiveDevice, dac)
+        XCTAssertTrue(model.playing)
+    }
+
+    @MainActor func testSharedRouteProbeSkipsHeldAndLostPCMLease() throws {
+        var owner: pid_t = -1
+        let lease = try PCMExclusiveLease(owner: { owner }, setOwner: { owner = $0 })
+        var probes = 0
+        func probe() -> MuseModel.SharedRoute? { probes += 1; return .airPlay("airplay") }
+        XCTAssertTrue(lease.held)
+        XCTAssertNil(MuseModel.sharedOutputRoute(lease: lease, integerOutput: false, probe: probe))
+        owner = -1
+        XCTAssertFalse(lease.held)
+        XCTAssertNil(MuseModel.sharedOutputRoute(lease: lease, integerOutput: false, probe: probe))
+        XCTAssertEqual(probes, 0)
+        XCTAssertEqual(MuseModel.sharedOutputRoute(lease: nil, integerOutput: false, probe: probe), .airPlay("airplay"))
+        XCTAssertEqual(probes, 1)
+    }
+
     @MainActor func testReleaseAndResumeOnBuiltInSpeakers() async throws {
         guard ProcessInfo.processInfo.environment["MUSE_TEST_SPEAKER_LEASE"] == "1" else {
             throw XCTSkip("Set MUSE_TEST_SPEAKER_LEASE=1 to briefly acquire the built-in speakers")

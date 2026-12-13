@@ -37,12 +37,12 @@ struct MuseTrackTable: View {
                     if let first = rows.first { play(rows, first) }
                 } label: { Label(L10n.text("tracks.playAll"), systemImage: "play.fill") }
                 .buttonStyle(.borderedProminent)
-                if remotePlay == nil { Menu {
+                Menu {
                     Button(L10n.text("tracks.nextAll")) { model.enqueue(rows, next: true) }
                     Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
                 } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
-                .fixedSize() }
-                if remotePlay == nil { MuseUPnPMenu(songs: rows).fixedSize() }
+                .fixedSize()
+                if songs.first?.url.isFileURL != false { MuseUPnPMenu(songs: rows).fixedSize() }
                 Spacer()
                 Text(L10n.text("tracks.count", "\(rows.count)")).font(.callout).foregroundStyle(.secondary)
             }
@@ -89,13 +89,13 @@ struct MuseTrackTable: View {
                         Button(picked.count == 1 ? L10n.text("tracks.playFrom") : L10n.text("tracks.playSelection")) {
                             play(picked.count == 1 ? rows : picked, picked.first ?? song)
                         }
-                        if remotePlay == nil {
                         Button(L10n.text("queue.next")) { model.enqueue(picked, next: true) }
                         Button(L10n.text("queue.append")) { model.enqueue(picked, next: false) }
                         MusePlaylistActions(songs: picked)
-                        MuseUPnPMenu(songs: picked)
-                        Divider()
-                        Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
+                        if song.url.isFileURL {
+                            MuseUPnPMenu(songs: picked)
+                            Divider()
+                            Button(L10n.text("seeker.open")) { museOpenInSeeker((picked.first ?? song).url) }
                         }
                     }
                 }

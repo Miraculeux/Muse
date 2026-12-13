@@ -88,4 +88,36 @@ final class PlaylistTests: XCTestCase {
         XCTAssertEqual(model.current, songs[0])
         XCTAssertEqual(model.upcoming, [songs[1], songs[2], extra, songs[3]])
     }
+
+    @MainActor func testMixedQueueAndFavoritesDistinguishIdenticalTracksFromDifferentPeers() async throws {
+        let dir = try folder()
+        let catalog = LANAudio.makeCatalog([song(dir.appendingPathComponent("Shared.flac"))]).0
+        let peers = try ["A", "B"].map { peer in
+            try XCTUnwrap(RemoteLibrary.Index(catalog, peer: peer).albums.first?.songs.first)
+        }
+        let store = MusePlaylists(directory: dir)
+        store.toggleFavorites(peers)
+        XCTAssertEqual(MusePlaylists(directory: dir).library.favorites, peers.map(\.id))
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(["A": "First", "B": "Second"], forKey: "lanTrustedDevices")
+        let model = MuseModel(preferences: prefs, directory: dir, activate: false, deviceProvider: { [] })
+        let local = song(dir.appendingPathComponent("Local.flac"))
+        model.play([local], at: 0)
+        model.enqueue([peers[1]], next: false)
+        model.enqueue([peers[0]], next: true)
+        XCTAssertNil(model.remotePeer)
+        model.next()
+        XCTAssertEqual(model.remotePeer, "A")
+        model.shutdown()
+        let restored = MuseModel(preferences: prefs, directory: dir, activate: false, deviceProvider: { [] })
+        defer { restored.shutdown() }
+        restored.rescan()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while restored.busy != nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(restored.current, peers[0])
+        XCTAssertEqual(restored.upcoming, [peers[1]])
+        restored.next()
+        XCTAssertEqual(restored.remotePeer, "B")
+    }
 }
