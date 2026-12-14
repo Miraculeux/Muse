@@ -175,8 +175,14 @@ struct ExclusiveRenderStart {
         setVolume(volume)
         try schedule(frame(at: start))
     }
-    func play() throws {
-        do { try engine.start(); try node.playAudio(); try builtInOutput?.startHardware(); renderStart = ExclusiveRenderStart() }
+    func play(requiredOutputUID: String? = nil) throws {
+        do {
+            try engine.start()
+            if let requiredOutputUID, HAL.uid(engine.outputNode.withAUAudioUnit { $0.deviceID }) != requiredOutputUID {
+                throw MuseError.message(L10n.text("output.usbChanged"))
+            }
+            try node.playAudio(); try builtInOutput?.startHardware(); renderStart = ExclusiveRenderStart()
+        }
         catch { node.stop(); engine.stop(); throw error }
     }
 

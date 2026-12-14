@@ -374,7 +374,7 @@ struct MuseWindow: View {
                 .help(L10n.text("output.settings.help"))
             Button { openWindow(id: "playback-preferences") } label: {
                 Label(L10n.text("output.preferences"), systemImage: "gearshape")
-            }.help(L10n.text("output.preferences"))
+            }.help(L10n.text("output.preferences.help"))
             Button { openWindow(id: "headphone-eq") } label: {
                 Label(L10n.text("eq.title"), systemImage: "slider.vertical.3")
             }.help(L10n.text("eq.edit"))

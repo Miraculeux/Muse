@@ -2,6 +2,26 @@ import CoreAudio
 import Foundation
 
 enum PCMRateMatch {
+    static func serverDetail(source: Double, dsd: Bool, input: Double) -> L10n.Message? {
+        guard source.isFinite, source > 0 else { return nil }
+        let rate = dsd ? Double(LANDSDPCMReader.rate) : source
+        var lines: [L10n.Message] = []
+        if dsd { lines.append(.key("rate.serverDSD", .literal("\(rate / 1000)"))) }
+        if input != rate {
+            lines.append(.key("rate.serverSRC", .literal("\(rate / 1000)"), .literal("\(input / 1000)")))
+        }
+        return lines.isEmpty ? nil : .lines(lines)
+    }
+
+    @MainActor static func networkDetail(input: Double, output: Double?, matching: Bool, note: String?) -> L10n.Message? {
+        guard let output, output.isFinite, output > 0 else {
+            return note.map { .lines([.key("rate.unknown"), .literal($0)]) } ?? .key("rate.unknown")
+        }
+        guard input != output else { return nil }
+        let reason = note.map(L10n.Message.literal) ?? .key(matching ? "rate.changed" : "rate.current")
+        return .lines([.literal("SRC: \(input / 1000) → \(output / 1000) kHz"), reason])
+    }
+
     @MainActor static func preferDSDConversionRates(
         attempt: (Double) async throws -> String?
     ) async throws -> [String] {

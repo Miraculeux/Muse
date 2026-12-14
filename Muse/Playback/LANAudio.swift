@@ -394,11 +394,26 @@ final class LANAudio: NSObject, ObservableObject {
     private var pcmGainStage: PCMOutputGain?
     var pcmOutputVolume: Float? { pcmGainStage?.multiplier }
     private var pcmOutputUID: String?
+    private func validateFixedOutput() throws {
+        guard let model, let engine, let pcmOutputUID else { return }
+        try model.validateFixedOutput(expected: pcmOutputUID, actual: HAL.uid(engine.outputNode.withAUAudioUnit { $0.deviceID }))
+    }
+    func checkFixedOutput() -> Bool {
+        do {
+            try validateFixedOutput()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
     func refreshHeadphoneEQ() {
         pcmGainStage?.setEQ(model?.headphoneEQ(forOutput: pcmOutputUID))
     }
-    func setVolume(_ value: Double) {
-        pcmGainStage?.set(volume: value, gain: pcmReplayGain?.multiplier(model?.replayGainMode ?? .off) ?? 1)
+    func refreshVolume() {
+        guard let model, let pcmGainStage else { return }
+        let levels = model.pcmLevels(forOutput: pcmOutputUID, replayGain: pcmReplayGain)
+        pcmGainStage.set(volume: levels.volume, gain: levels.gain)
     }
     func pausePCM(at position: Double) -> Bool {
         guard managed, player != nil || conversionTarget != nil || model?.current?.isDSD == false else { return false }
@@ -1149,19 +1164,29 @@ final class LANAudio: NSObject, ObservableObject {
                             throw DoPError.unsafeRoute(L10n.text("dop.lostDevice"))
                         }
                     }
-                    let e = AVAudioEngine(), p = AVAudioPlayerNode()
                     guard let model, let device = target?.device ?? model.effectiveDevice,
                           HAL.uid(device.id) == device.uid, HAL.alive(device.id) else {
                         throw MuseError.message(L10n.text("output.unavailable"))
                     }
                     let usb = HAL.usb(device.id)
+                    let matchRate = managed && usb && model.matchUSBRate
+                    var rateNote: String?
                     if managed {
                         managedPCMAccessPrepared = true
                         model.prepareNetworkPCM(deviceID: device.id, isUSB: usb) {
                             try PCMExclusiveLease(device: device, expectingHeadphoneJack: false)
                         }
+                        if matchRate {
+                            rateNote = try await PCMRateMatch.configure(device, rate: rate)
+                            guard !Task.isCancelled, audioGeneration == generation else { return }
+                            guard model.effectiveDevice?.id == device.id, model.effectiveDevice?.uid == device.uid,
+                                  HAL.uid(device.id) == device.uid, HAL.alive(device.id) else {
+                                throw MuseError.message(L10n.text("output.usbChanged"))
+                            }
+                        }
                     }
-                    if target != nil || !model.selectedUID.isEmpty || (managed && usb && model.preferExclusivePCM) {
+                    let e = AVAudioEngine(), p = AVAudioPlayerNode()
+                    if target != nil || !model.selectedUID.isEmpty || model.fixedUSBVolume || matchRate || (managed && usb && model.preferExclusivePCM) {
                         var deviceID = device.id
                         try e.outputNode.withAudioUnit { unit in
                             guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }
@@ -1174,11 +1199,12 @@ final class LANAudio: NSObject, ObservableObject {
                     pcmReplayGain = requestID == id ? requestedGain : nil
                     e.attach(p)
                     pcmGainStage = try PCMOutputGain(engine: e, node: p, format: f)
-                    pcmOutputUID = HAL.uid(e.outputNode.withAUAudioUnit { $0.deviceID })
-                    setVolume(model.volume)
-                    refreshHeadphoneEQ()
                     try e.start()
                     engine = e; player = p
+                    pcmOutputUID = HAL.uid(e.outputNode.withAUAudioUnit { $0.deviceID })
+                    try model.validateFixedOutput(expected: device.uid, actual: pcmOutputUID)
+                    refreshVolume()
+                    refreshHeadphoneEQ()
                     if managed { try model.validateNetworkPCM(outputDevice: managedPCMOutput) }
                     format = f; streamID = id; title = name; error = nil
                     conversionTarget = nil
@@ -1187,7 +1213,8 @@ final class LANAudio: NSObject, ObservableObject {
                         let path = decoder?.format.encoding == .aac
                             ? "AAC-LC \((requestedStream?.profile.bitRate ?? 0) / 1000) kbps → PCM"
                             : (decoder?.format.tcp == true ? "TCP · FLAC → PCM" : (decoder == nil ? "PCM" : "FLAC → PCM"))
-                        model.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false)
+                        model.remoteReady("LAN · \(path) · \(rate/1000) kHz", dop: false, inputRate: rate,
+                                          matching: matchRate, note: rateNote)
                     }
                     let endpoint = decoder?.format.endpoint ?? pcmEndpoint
                     // Control records cannot be withdrawn after sending. Keep at most one
@@ -1210,7 +1237,10 @@ final class LANAudio: NSObject, ObservableObject {
                             self.requestAudio(id, window: window, buffered: self.queuedFrames)
                         }
                     } else { requestAudio(id, window: window, buffered: queuedFrames) }
-                } catch { report(error) }
+                } catch {
+                    guard !Task.isCancelled, audioGeneration == generation else { return }
+                    report(error)
+                }
             }
         case .convertDSD(let id):
             guard let original = conversionSource, original.id == id else { throw MuseError.message(L10n.text("lan.format")) }
@@ -1485,6 +1515,7 @@ final class LANAudio: NSObject, ObservableObject {
         guard !holdingPCM, let player, !player.isPlaying, let format else { return }
         let recovering = recovery.waiting
         guard recovery.ready(frames: queuedFrames, rate: format.sampleRate, atEnd: atEnd) else { return }
+        try validateFixedOutput()
         if managed { try model?.validateNetworkPCM(outputDevice: managedPCMOutput) }
         try player.playAudio()
         if recovering, let underrunAt, let streamID {

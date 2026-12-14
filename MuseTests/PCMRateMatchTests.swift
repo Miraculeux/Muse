@@ -2,6 +2,24 @@ import XCTest
 @testable import Muse
 
 final class PCMRateMatchTests: XCTestCase {
+    @MainActor func testServerAndDeviceConversionsAreIndependent() {
+        XCTAssertNil(PCMRateMatch.serverDetail(source: 96_000, dsd: false, input: 96_000))
+        XCTAssertEqual(PCMRateMatch.serverDetail(source: 192_000, dsd: false, input: 96_000),
+                       .lines([.key("rate.serverSRC", .literal("192.0"), .literal("96.0"))]))
+        XCTAssertNil(PCMRateMatch.networkDetail(input: 96_000, output: 96_000, matching: true, note: nil))
+        let dsd = L10n.Message.key("rate.serverDSD", .literal("88.2"))
+        XCTAssertEqual(PCMRateMatch.serverDetail(source: 2_822_400, dsd: true, input: 88_200), .lines([dsd]))
+        XCTAssertEqual(PCMRateMatch.serverDetail(source: 2_822_400, dsd: true, input: 48_000),
+                       .lines([dsd, .key("rate.serverSRC", .literal("88.2"), .literal("48.0"))]))
+    }
+
+    @MainActor func testNetworkRateDetailUsesDeviceReadback() {
+        XCTAssertNil(PCMRateMatch.networkDetail(input: 96_000, output: 96_000, matching: true, note: "timeout"))
+        let fallback = PCMRateMatch.networkDetail(input: 96_000, output: 44_100, matching: true, note: "unsupported")
+        XCTAssertEqual(fallback?.text, "SRC: 96.0 → 44.1 kHz\nunsupported")
+        XCTAssertEqual(PCMRateMatch.networkDetail(input: 96_000, output: nil, matching: true, note: nil), .key("rate.unknown"))
+    }
+
     @MainActor func testDSDConversionRatePriorityAndFallback() async throws {
         for accepted in [176_400.0, 88_200.0, 0.0] {
             var attempted: [Double] = []

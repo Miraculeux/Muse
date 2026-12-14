@@ -116,26 +116,29 @@ struct MusePlayer: View {
     }
 
     private var outputControls: some View {
-        HStack(spacing: 16) {
+        let fixed = model.fixedUSBVolume && !model.hardwareVolume
+        let lockedLabel = L10n.text(fixed ? "volume.fixed.label" : "volume.hardware")
+        let lockedHelp = L10n.text(fixed ? "volume.fixed.help" : "player.volume.hardware")
+        return HStack(spacing: 16) {
             HStack(spacing: 5) {
                 Button(action: model.toggleMute) {
-                    Image(systemName: model.hardwareVolume ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
+                    Image(systemName: model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
                         .frame(width: 20, height: 22).contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
-                    .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+                    .accessibilityLabel(model.volumeLocked ? lockedLabel : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+                    .help(model.volumeLocked ? lockedHelp : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
                 Group {
                     if let level = model.jackVolume {
                         JackVolumeControl(value: level, commit: model.setJackVolume)
                     } else {
-                        MuseVolumeControl(value: model.volumeDecibels, range: MuseVolumeScale.range,
-                                          step: 1, fineStep: 0.1, unit: .decibels, muted: model.volume == 0, live: true,
-                                          unavailableLabel: model.hardwareVolume ? L10n.text("volume.hardware") : nil,
+                        MuseVolumeControl(value: fixed ? 0 : model.volumeDecibels, range: MuseVolumeScale.range,
+                                          step: 1, fineStep: 0.1, unit: .decibels, muted: !fixed && model.volume == 0, live: true,
+                                          unavailableLabel: model.volumeLocked ? lockedLabel : nil,
                                           commit: model.setVolumeDecibels)
                     }
                 }.frame(width: 280)
-            }.foregroundStyle(.secondary).disabled(model.hardwareVolume || model.preparingManagedJack)
-                .help(model.hardwareVolume ? L10n.text("player.volume.hardware") : L10n.text("player.volume.help"))
+            }.foregroundStyle(.secondary).disabled(model.volumeLocked || model.preparingManagedJack)
+                .help(model.volumeLocked ? lockedHelp : L10n.text("player.volume.help"))
             Button(action: showOutput) {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(model.signal.isEmpty ? L10n.text("signal.none") : model.signal, systemImage: "waveform.path.ecg")
@@ -337,6 +340,7 @@ struct MuseOutputSettings: View {
     @EnvironmentObject private var raatMonitor: RAATMonitor
     @State private var pending: Int?
     @State private var pendingUID = ""
+    @State private var pendingFixedOutput: MuseDevice?
     private var deviceName: String {
         model.effectiveDevice?.name ?? L10n.text("output.none")
     }
@@ -351,27 +355,20 @@ struct MuseOutputSettings: View {
                         Text(L10n.text("output.offline")).tag(model.outputSelectionUID)
                     }
                 }
+                LabeledContent(L10n.text("output.active"), value: deviceName)
                 HStack {
-                    Text(deviceName).font(.headline)
-                        .font(.callout).foregroundStyle(.secondary)
+                    if let rate = model.outputReadback.rate {
+                        Text(museRateLabel(rate)).monospacedDigit()
+                    }
                     Spacer()
                     Button(L10n.text("output.refresh")) { model.refreshDevices() }
                 }
-                let rates = (model.effectiveDevice?.rates ?? []).sorted().map {
-                    ($0 / 1000).formatted(.number.precision(.fractionLength(0...3))) + " kHz"
+                if !model.outputReadback.isUSB {
+                    Text(L10n.text("output.usbHint")).font(.caption).foregroundStyle(.secondary)
                 }
-                LabeledContent(L10n.text("output.carriers"), value: rates.isEmpty ? L10n.text("output.unknown") : rates.joined(separator: L10n.text("common.listSeparator")))
-                Text(L10n.text("output.carriers.help"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Picker(L10n.text("dop.limit"), selection: Binding(get: { model.confirmedMultiplier }, set: { value in
-                    if value == 0 { model.confirmDoP(0) }
-                    else if let device = model.effectiveDevice { pendingUID = device.uid; pending = value }
-                })) {
-                    Text(L10n.text("dop.unknown")).tag(0)
-                    ForEach(MuseModel.dopMultipliers, id: \.self) { Text("DSD\($0, format: .number.grouping(.never))").tag($0) }
-                }.disabled(model.effectiveDevice == nil)
-                Text(L10n.text("dop.caution"))
-                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let device = model.effectiveDevice, model.outputReadback.isUSB {
+                dacSettings(device)
             }
             Section(L10n.text("signal.path")) {
                 if let song = model.current, song.sourceFormat == .mqa {
@@ -390,7 +387,7 @@ struct MuseOutputSettings: View {
                     Text(model.networkStatus).foregroundStyle(.secondary)
                 }
             }
-            Section("RAAT") {
+            DisclosureGroup(L10n.text("output.raatDiscovery")) {
                 Button(L10n.text(raatMonitor.discovering ? "raat.searching" : "raat.discover")) {
                     raatMonitor.refresh()
                 }.disabled(raatMonitor.discovering)
@@ -405,7 +402,10 @@ struct MuseOutputSettings: View {
         }
         .formStyle(.grouped)
         .onAppear { model.refreshDevices() }
-        .onChange(of: model.effectiveDevice?.uid) { _, _ in pending = nil }
+        .onChange(of: model.effectiveDevice?.uid) { _, _ in
+            pending = nil
+            pendingFixedOutput = nil
+        }
         .alert(L10n.text("dop.confirm"), isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { value in
             Button(L10n.text("common.cancel"), role: .cancel) {}
@@ -415,43 +415,85 @@ struct MuseOutputSettings: View {
         } message: { value in
             Text(L10n.text("dop.confirm.help", "\(deviceName)", "\(value)"))
         }
+        .alert(L10n.text("volume.fixed"), isPresented: Binding(get: { pendingFixedOutput != nil },
+               set: { if !$0 { pendingFixedOutput = nil } }), presenting: pendingFixedOutput) { device in
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+            Button(L10n.text("volume.fixed.enable")) { model.setFixedUSBVolume(true, for: device) }
+        } message: { device in
+            Text(L10n.text("volume.fixed.warning", device.name))
+        }
+    }
+
+    private func dacSettings(_ device: MuseDevice) -> some View {
+        Section(L10n.text("output.dacSettings", device.name)) {
+            Text(device.uid).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            Toggle(L10n.text("volume.fixed"), isOn: Binding(get: { model.fixedUSBVolume }, set: { enabled in
+                if enabled { pendingFixedOutput = device }
+                else { model.setFixedUSBVolume(false, for: device) }
+            }))
+            Text(L10n.text("volume.fixed.help")).font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup(L10n.text("output.carriers")) {
+                let rates = device.rates.sorted().map {
+                    ($0 / 1000).formatted(.number.precision(.fractionLength(0...3))) + " kHz"
+                }
+                Text(rates.isEmpty ? L10n.text("output.unknown") : rates.joined(separator: L10n.text("common.listSeparator")))
+                Text(L10n.text("output.carriers.help"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker(L10n.text("dop.limit"), selection: Binding(get: { model.confirmedMultiplier }, set: { value in
+                guard model.effectiveDevice?.uid == device.uid else { return }
+                if value == 0 { model.confirmDoP(0) }
+                else { pendingUID = device.uid; pending = value }
+            })) {
+                Text(L10n.text("dop.unknown")).tag(0)
+                ForEach(MuseModel.dopMultipliers, id: \.self) { Text("DSD\($0, format: .number.grouping(.never))").tag($0) }
+            }
+            Text(L10n.text("dop.caution")).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
 struct MusePlaybackPreferences: View {
     @EnvironmentObject var model: MuseModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
             Section(L10n.text("output.pcm")) {
+                Toggle(L10n.text("output.exclusive"), isOn: Binding(get: { model.preferExclusivePCM },
+                                                      set: { model.setPreferExclusivePCM($0) }))
+                Text(L10n.text("output.exclusive.help"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))
+                Text(L10n.text("integer.help")).font(.caption).foregroundStyle(.secondary)
+            }
+            Section(L10n.text("output.usbRates")) {
+                Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate }, set: model.setMatchUSBRate))
+                Text(L10n.text("output.match.help")).font(.caption).foregroundStyle(.secondary)
+                Toggle(L10n.text("output.dsdRate"), isOn: Binding(get: { model.preferDSDPCMRate }, set: model.setPreferDSDPCMRate))
+                Text(L10n.text("output.dsdRate.help")).font(.caption).foregroundStyle(.secondary)
+                Button(L10n.text("output.manageDAC")) { openWindow(id: "audio-output") }
+            }
+            Section(L10n.text("output.volume")) {
                 Picker("ReplayGain", selection: $model.replayGainMode) {
                     ForEach(ReplayGainMode.allCases, id: \.self) { mode in
                         Text(L10n.text("replayGain." + mode.rawValue)).tag(mode)
                     }
                 }
                 Text(L10n.text("replayGain.help")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))
-                Text(L10n.text("integer.help")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("output.exclusive"), isOn: Binding(get: { model.preferExclusivePCM },
-                                                      set: { model.setPreferExclusivePCM($0) }))
-                Text(L10n.text("output.exclusive.help"))
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.fixedUSBVolume, let device = model.effectiveDevice {
+                    Text(L10n.text("volume.fixed.bypass", device.name)).font(.caption)
+                }
+                Button(L10n.text("volume.keys.authorize"), action: model.requestVolumeKeys)
+                Text(L10n.text("volume.keys.help")).font(.caption).foregroundStyle(.secondary)
+            }
+            Section(L10n.text("output.builtIn")) {
                 Toggle(L10n.text("volume.speaker.manage"), isOn: $model.manageSpeakerVolume)
                     .disabled(!model.preferExclusivePCM)
                 Text(L10n.text("volume.speaker.help")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L10n.text("volume.headphones.manage"), isOn: $model.manageHeadphoneVolume)
                     .disabled(!model.preferExclusivePCM)
                 Text(L10n.text("volume.headphones.help")).font(.caption).foregroundStyle(.secondary)
-                Button(L10n.text("volume.keys.authorize"), action: model.requestVolumeKeys)
-                Text(L10n.text("volume.keys.help")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate },
-                                                           set: { model.setMatchUSBRate($0) }))
-                Text(L10n.text("output.match.help"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("output.dsdRate"), isOn: Binding(get: { model.preferDSDPCMRate },
-                                                                    set: { model.setPreferDSDPCMRate($0) }))
-                Text(L10n.text("output.dsdRate.help"))
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.text("lan.adaptive.title")) {
                 Toggle(L10n.text("lan.adaptive.setting"), isOn: $model.adaptiveNetworkPlayback)

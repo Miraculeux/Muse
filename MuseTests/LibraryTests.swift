@@ -163,10 +163,11 @@ final class LibraryTests: XCTestCase {
         try await click(headerRow)
         XCTAssertEqual(sidebar.selectedRow, headerRow)
         XCTAssertEqual(sidebar.numberOfRows, initialRows)
+        let childCount = 2 + MuseSourceFormat.allCases.count
         try await click(headerRow, count: 2)
-        XCTAssertEqual(sidebar.numberOfRows, initialRows + 2)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows + childCount)
         XCTAssertEqual(sidebar.selectedRow, headerRow)
-        for row in [headerRow + 1, headerRow + 2] {
+        for row in (headerRow + 1)...(headerRow + childCount) {
             let item = try XCTUnwrap(outline.item(atRow: row))
             XCTAssertTrue(outline.delegate?.outlineView?(outline, shouldSelectItem: item) ?? true)
             sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -179,7 +180,7 @@ final class LibraryTests: XCTestCase {
         let header = try XCTUnwrap(outline.item(atRow: headerRow))
         outline.expandItem(header)
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(sidebar.numberOfRows, initialRows + 2)
+        XCTAssertEqual(sidebar.numberOfRows, initialRows + childCount)
         try await click(headerRow, count: 2)
         XCTAssertEqual(sidebar.numberOfRows, initialRows)
     }
@@ -420,6 +421,45 @@ final class LibraryTests: XCTestCase {
         model.replayGainMode = .album
         XCTAssertEqual(MuseModel(preferences: prefs, activate: false).replayGainMode, .album)
     }
+    @MainActor func testFixedUSBVolumeBypassesReplayGainOnlyForConfirmedOutput() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let dac = MuseDevice(id: 0, uid: "confirmed", name: "DAC", detail: "", rates: [])
+        let other = MuseDevice(id: 1, uid: "other", name: "Other", detail: "", rates: [])
+        prefs.set(dac.uid, forKey: "outputUID")
+        prefs.set(0.25, forKey: "volume")
+        prefs.set("track", forKey: "replayGainMode")
+        let tags = ReplayGain(metadata: MediaMetadata(tags: [.init(key: "REPLAYGAIN_TRACK_GAIN", value: "-6.02060 dB")]))
+        let initial = MuseModel(preferences: prefs, activate: false)
+        XCTAssertEqual(initial.pcmLevels(forOutput: dac.uid, replayGain: tags).volume, 0.25)
+        prefs.set([dac.uid], forKey: "fixedUSBOutputs")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [dac, other] })
+        model.refreshDevices()
+        XCTAssertTrue(model.volumeLocked)
+        XCTAssertFalse(model.hardwareVolume)
+        model.toggleMute()
+        model.setVolumeDecibels(-30)
+        let fixed = model.pcmLevels(forOutput: dac.uid, replayGain: tags)
+        XCTAssertEqual(fixed.volume, 1)
+        XCTAssertEqual(fixed.gain, 1)
+        XCTAssertNoThrow(try model.validateFixedOutput(expected: dac.uid, actual: dac.uid))
+        XCTAssertThrowsError(try model.validateFixedOutput(expected: dac.uid, actual: nil))
+        XCTAssertThrowsError(try model.validateFixedOutput(expected: dac.uid, actual: other.uid))
+        XCTAssertThrowsError(try model.validateFixedOutput(expected: other.uid, actual: dac.uid))
+        model.chooseDevice(other.uid)
+        XCTAssertFalse(model.volumeLocked)
+        let normal = model.pcmLevels(forOutput: other.uid, replayGain: tags)
+        XCTAssertEqual(normal.volume, 0.25)
+        XCTAssertEqual(normal.gain, 0.5, accuracy: 0.00001)
+        model.play([song(1)], at: 0)
+        XCTAssertTrue(model.playing)
+        model.chooseDevice(dac.uid)
+        XCTAssertFalse(model.playing)
+        XCTAssertTrue(model.volumeLocked)
+        XCTAssertEqual(model.current, song(1))
+        model.shutdown()
+    }
+
     func testVolumeSliderQuantizationPreservesStepsAndClampsRange() {
         XCTAssertEqual(MuseVolumeScale.jackStep(at: 0.1, increasing: false), 0.01)
         let boundary = Double(Float(0.01)) * 100
@@ -1489,6 +1529,25 @@ final class LibraryTests: XCTestCase {
         model.remoteReady("PCM", dop: false)
         XCTAssertFalse(model.hardwareVolume)
         XCTAssertFalse(model.outputIsExclusive)
+    }
+
+    @MainActor func testLocalIntegerOutputPreferenceDoesNotInterruptRemoteFLAC() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let device = MuseDevice(id: 0, uid: "test-dac", name: "DAC", detail: "", rates: [])
+        prefs.set(device.uid, forKey: "outputUID")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [device] })
+        defer { model.shutdown() }
+        let track = Song(url: URL(string: "muse-peer://library/track.flac")!, title: "Remote", artist: "",
+                         album: "", albumArtist: "", disc: 1, number: 1, duration: 10, rate: 96000,
+                         channels: 2, cover: nil, sacd: nil, sourcePeer: "peer")
+        model.play([track], at: 0)
+        model.setStrictFLAC(true)
+        XCTAssertTrue(model.playing)
+        XCTAssertFalse(model.hardwareVolume)
+        model.setStrictFLAC(false)
+        XCTAssertTrue(model.playing)
     }
 
     @MainActor func testStrictFLACVolumeStaysLockedDuringTrackChanges() throws {

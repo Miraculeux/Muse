@@ -308,7 +308,7 @@ final class PCMStream {
             ?? Bundle.main.url(forResource: "muse-decoder", withExtension: nil)
     }
     init(url: URL, device: MuseDevice, start: Double, volume: Double, gain: Float = 1, eq: HeadphoneEQ? = nil, head: PCMHead? = nil,
-         directBuiltIn: Bool = false, decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
+         requireDevice: Bool = false, directBuiltIn: Bool = false, decoderURL: URL? = nil, onEnd: @escaping (String?) -> Void) throws {
         startTime = start
         self.onEnd = onEnd
         guard let executable = decoderURL ?? Self.decoder else { throw MuseError.message(L10n.text("decoder.missing")) }
@@ -352,6 +352,9 @@ final class PCMStream {
         }
         do {
             try engine.start()
+            if requireDevice, HAL.uid(engine.outputNode.withAUAudioUnit { $0.deviceID }) != device.uid {
+                throw MuseError.message(L10n.text("output.usbChanged"))
+            }
             try builtInOutput?.startHardware()
             try process.run()
         } catch {
