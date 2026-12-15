@@ -35,6 +35,8 @@ struct LANFormatCapability: Codable, Equatable {
 }
 
 struct LANCapabilities: Codable, Equatable {
+    static let pcmSourceRates = 8000.0...768000.0
+    static let pcmWireRates = 8000...384000
     let version: Int
     let receive: [LANFormatCapability]
     let send: [LANFormatCapability]
@@ -44,11 +46,13 @@ struct LANCapabilities: Codable, Equatable {
     var pcmTCP: Bool?
     var lrc: Bool?
     var continuousDSD: Bool?
+    // nil denotes a legacy peer; an empty list supports negotiation without a DAC constraint.
+    var dacRates: [Int]?
 
     static func mac(dopRates: [Int], adaptive: Bool, allowDSDConversion: Bool) -> Self {
-        let pcm = LANFormatCapability(encoding: .pcm, minimumRate: 8000, maximumRate: 384000,
+        let pcm = LANFormatCapability(encoding: .pcm, minimumRate: pcmWireRates.lowerBound, maximumRate: pcmWireRates.upperBound,
                                       rates: [], channels: [1, 2], bitRates: [])
-        let flac = LANFormatCapability(encoding: .flac, minimumRate: 8000, maximumRate: 384000,
+        let flac = LANFormatCapability(encoding: .flac, minimumRate: pcmWireRates.lowerBound, maximumRate: pcmWireRates.upperBound,
                                        rates: [], channels: [1, 2], bitRates: [])
         let monoAAC = LANFormatCapability(encoding: .aac, minimumRate: 48000, maximumRate: 48000,
                                           rates: [48000], channels: [1], bitRates: [192000])
@@ -62,10 +66,14 @@ struct LANCapabilities: Codable, Equatable {
         return Self(version: 1, receive: common + (dopRates.isEmpty ? [] : [dsd(dopRates)]),
                     send: common + [dsd([2822400, 5644800, 11289600, 22579200])],
                     adaptive: adaptive, allowDSDConversion: allowDSDConversion,
-                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true, lrc: true, continuousDSD: true)
+                    maximumBufferSeconds: adaptive ? 15 : 5, pcmTCP: true, lrc: true, continuousDSD: true, dacRates: [])
     }
 
     func validate() throws {
+        if let dacRates {
+            guard dacRates.count <= 32, dacRates.allSatisfy(Self.pcmWireRates.contains),
+                  Set(dacRates).count == dacRates.count else { throw MuseError.message(L10n.text("lan.format")) }
+        }
         guard version == 1, (5...15).contains(maximumBufferSeconds), receive.count <= 8, send.count <= 8 else {
             throw MuseError.message(L10n.text("lan.format"))
         }
@@ -88,24 +96,65 @@ struct LANCapabilities: Codable, Equatable {
 
     func profiles(rate: Int, channels: Int, dsd: Bool, flac: Bool, peer: Self) throws -> [LANStreamProfile] {
         try validate(); try peer.validate()
-        guard rate > 0, (1...2).contains(channels) else { throw MuseError.message(L10n.text("lan.format")) }
+        guard rate > 0, dsd || Self.pcmSourceRates.contains(Double(rate)), (1...2).contains(channels) else {
+            throw MuseError.message(L10n.text("lan.format"))
+        }
+        if !dsd, !Self.pcmWireRates.contains(rate), peer.dacRates == nil {
+            throw MuseError.message(L10n.text("lan.noCompatibleFormat"))
+        }
+        let input = dsd ? LANDSDPCMReader.rate : rate
         let original = LANStreamProfile(encoding: dsd ? .dsd : (flac ? .flac : .pcm), rate: rate, channels: channels)
         var choices = [original]
         if flac && !dsd { choices.append(.init(encoding: .pcm, rate: rate, channels: channels)) }
         if dsd && allowDSDConversion {
-            choices.append(.init(encoding: .pcm, rate: 88200, channels: channels))
+            choices.append(.init(encoding: .pcm, rate: input, channels: channels))
         }
         if adaptive && (!dsd || allowDSDConversion) {
-            let inputRate = dsd ? 88200 : rate
-            let family = inputRate.isMultiple(of: 44100) ? [88200, 48000] : [96000, 48000]
-            choices += family.filter { $0 < inputRate }.map { .init(encoding: .pcm, rate: $0, channels: channels) }
+            let family = input.isMultiple(of: 44100) ? [88200, 48000] : [96000, 48000]
+            choices += family.filter { $0 < input }.map { .init(encoding: .pcm, rate: $0, channels: channels) }
             choices += (channels == 1 ? [192000] : [320000, 256000, 192000]).map {
                 .init(encoding: .aac, rate: 48000, channels: channels, bitRate: $0)
             }
         }
-        let supported = choices.filter { accepts($0, from: peer) }
+        var supported = choices.filter { accepts($0, from: peer) }
+        if let dacRates, !dacRates.isEmpty, !dsd || allowDSDConversion {
+            let legacyPCM = supported.filter { $0.encoding == .pcm }
+            let pcm = dacRates.map { LANStreamProfile(encoding: .pcm, rate: $0, channels: channels) }
+                .filter { accepts($0, from: peer) && (peer.dacRates != nil || legacyPCM.contains($0)) }
+            let ordered = Self.preferredPCM(pcm, input: input)
+            if let best = ordered.first {
+                supported = supported.filter { $0.encoding == .dsd || ($0.encoding == .flac && dacRates.contains($0.rate)) }
+                supported.append(best)
+                if adaptive {
+                    var previous = best.rate
+                    for profile in ordered.dropFirst() where profile.rate < previous {
+                        supported.append(profile)
+                        previous = profile.rate
+                    }
+                    supported += choices.filter { $0.encoding == .aac && accepts($0, from: peer) }
+                }
+            } else if supported.contains(where: { $0.rate == input && ($0.encoding == .pcm || $0.encoding == .flac) }) {
+                // With no common DAC rate, preserve the source and let the client convert once.
+                supported.removeAll { $0.encoding == .pcm && $0.rate != input }
+            }
+        }
         guard !supported.isEmpty else { throw MuseError.message(L10n.text("lan.noCompatibleFormat")) }
         return supported
+    }
+
+    private static func preferredPCM(_ profiles: [LANStreamProfile], input: Int) -> [LANStreamProfile] {
+        func family(_ rate: Int) -> Int {
+            if rate.isMultiple(of: 11025) { return 44100 }
+            if rate.isMultiple(of: 8000) || rate.isMultiple(of: 12000) { return 48000 }
+            return rate
+        }
+        return profiles.sorted { lhs, rhs in
+            let a = lhs.rate, b = rhs.rate
+            let sameA = family(a) == family(input), sameB = family(b) == family(input)
+            if sameA != sameB { return sameA }
+            if (a <= input) != (b <= input) { return a <= input }
+            return a <= input ? a > b : a < b
+        }
     }
 }
 
@@ -241,9 +290,15 @@ struct LANAdaptivePlayback {
             guard urgent || badSamples >= 3 else { return nil }
             guard let index = choices.firstIndex(of: profile) else { return .insufficient }
             let comparisonRate = profile.encoding == .flac ? required : profile.estimatedBitRate
-            let lower = choices.dropFirst(index + 1).filter { $0.estimatedBitRate < comparisonRate * 0.9 }
-            let budget = (sample.bandwidth ?? 0) * 0.65
-            if let selected = lower.first(where: { $0.estimatedBitRate <= budget }) ?? lower.first {
+            let lower = choices.dropFirst(index + 1).filter {
+                $0.estimatedBitRate < comparisonRate * ($0.encoding == .pcm ? 1 : 0.9)
+            }
+            let candidate = sample.bandwidth.flatMap { bandwidth in
+                lower.first {
+                    $0.encoding == .pcm ? $0.estimatedBitRate * 1.15 <= bandwidth : $0.estimatedBitRate <= bandwidth * 0.65
+                } ?? lower.min { $0.estimatedBitRate < $1.estimatedBitRate }
+            }
+            if let selected = candidate ?? lower.first {
                 profile = selected; lastChange = now; badSamples = 0
                 return .profile(selected)
             }

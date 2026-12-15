@@ -132,10 +132,10 @@ final class LANDSDPCMReader: LANPacketReader, @unchecked Sendable {
     private let output = Pipe()
     private var emittedSamples = false
 
-    init(id: UUID, url: URL, decoder: URL, start: Double = 0) throws {
+    init(id: UUID, url: URL, decoder: URL, start: Double = 0, rate: Int = LANDSDPCMReader.rate) throws {
         self.id = id
         process.executableURL = decoder
-        process.arguments = PCMHead.arguments(url, rate: Self.rate, start: start)
+        process.arguments = PCMHead.arguments(url, rate: rate, start: start)
         process.standardOutput = output
         try process.run()
     }
@@ -382,6 +382,7 @@ final class LANAudio: NSObject, ObservableObject {
     private var legacyRequest = false
     private var startOffset: Double = 0
     var managed: Bool { requestID != nil }
+    var directDSDConversion: Bool { requestedStream != nil && peerCapabilities?.dacRates != nil }
     private var pausedPCMPosition: Double?
     var holdingPCM: Bool { pausedPCMPosition != nil }
     var position: Double {
@@ -720,8 +721,11 @@ final class LANAudio: NSObject, ObservableObject {
             }
             try Task.checkCancellation()
             guard requestID == token, let peerCapabilities else { throw CancellationError() }
-            let local = capabilities()
+            var local = capabilities()
             guard song.rate.isFinite, (1...22579200).contains(song.rate) else { throw MuseError.message(L10n.text("lan.format")) }
+            if let model, model.matchUSBRate, let device = model.effectiveDevice {
+                local.dacRates = PCMRateMatch.networkRates(for: device, source: song.isDSD ? LANDSDPCMReader.rate : Int(song.rate))
+            }
             let choices = try local.profiles(rate: Int(song.rate), channels: song.channels, dsd: song.isDSD,
                 flac: song.url.pathExtension.lowercased() == "flac" && !preferences.bool(forKey: "lanForcePCMForFLAC"),
                 peer: peerCapabilities)
@@ -980,9 +984,11 @@ final class LANAudio: NSObject, ObservableObject {
         case let .streamFallback(id, profile):
             guard requestID == id, let requested = requestedStream, let peerCapabilities else { return }
             let original = requested.profile
+            let fallbackRate = peerCapabilities.dacRates == nil ? LANDSDPCMReader.rate :
+                negotiatedChoices.first { $0.encoding == .pcm }?.rate
             guard profile.encoding == .pcm, profile.channels == original.channels,
                   (original.encoding == .flac && profile.rate == original.rate)
-                    || (original.encoding == .dsd && profile.rate == LANDSDPCMReader.rate && model?.allowNetworkDSDConversion == true),
+                    || (original.encoding == .dsd && profile.rate == fallbackRate && model?.allowNetworkDSDConversion == true),
                   capabilities().accepts(profile, from: peerCapabilities) else { throw MuseError.message(L10n.text("lan.format")) }
             adaptivePlayback?.fallback(profile); requestedStream?.profile = profile
             requestedStream?.dsdSuccessors = nil
@@ -1589,10 +1595,8 @@ extension LANAudio {
         try settings.validateSuccessors(server: local)
         let profiles = try settings.capabilities.profiles(rate: Int(song.rate), channels: song.channels,
             dsd: song.isDSD, flac: song.url.pathExtension.lowercased() == "flac", peer: local)
-        let originalPCM = LANStreamProfile(encoding: .pcm, rate: Int(song.rate), channels: song.channels)
         guard (5...settings.capabilities.maximumBufferSeconds).contains(settings.bufferSeconds),
-              settings.capabilities.accepts(settings.profile, from: local),
-              profiles.contains(settings.profile) || (!song.isDSD && settings.profile == originalPCM) else {
+              profiles.contains(settings.profile) else {
             throw MuseError.message(L10n.text("lan.noCompatibleFormat"))
         }
         peerCapabilities = settings.capabilities
@@ -1615,7 +1619,9 @@ extension LANAudio {
                 let cancellation = LANReaderCancellation()
                 let opening = Task.detached(priority: .userInitiated) {
                     try LANNegotiatedSource.open(url: url, id: id, start: start, settings: settings,
-                                                 isDSD: song.isDSD, decoder: decoder, cancellation: cancellation)
+                                                 isDSD: song.isDSD, decoder: decoder,
+                                                 dsdFallbackRate: profiles.first { $0.encoding == .pcm }?.rate,
+                                                 cancellation: cancellation)
                 }
                 let prepared = try await withTaskCancellationHandler {
                     try await opening.value

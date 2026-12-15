@@ -287,7 +287,7 @@
 "output.exclusive" = "Prefer exclusive access to built-in speakers, headphone jack or USB DAC";
 "output.exclusive.help" = "Applies to FLAC, MP3, and DSD-to-PCM playback. If exclusive access fails, Muse tries shared output. See Signal Path for the active mode.";
 "output.match" = "Match USB DAC sample rate to track";
-"output.match.help" = "For local PCM and LAN playback, Muse matches the decoded PCM rate. Switching rates may briefly affect other apps using this device.";
+"output.match.help" = "Prefer the original rate. If the DAC cannot play it, compatible LAN servers prefer a rate in the same family. Switching rates may briefly affect other apps using this device.";
 "output.dsdRate" = "Prefer 176.4 kHz for DSD-to-PCM conversion";
 "output.dsdRate.help" = "For local USB playback, try 176.4 kHz, then 88.2 kHz, then the current device rate. LAN conversions use USB PCM rate matching. Does not affect DoP.";
 "rate.serverSRC" = "Server SRC: %1$@ → %2$@ kHz";
@@ -427,9 +427,9 @@
 "lan.noCompatibleFormat" = "No mutually supported audio format is permitted by the current output and DSD conversion settings.";
 "lan.adaptive.title" = "Network playback";
 "lan.adaptive.setting" = "Adapt audio quality to network conditions";
-"lan.adaptive.help" = "Prefer the original format. Increase buffering up to 15 seconds, then reduce PCM rate or use 48 kHz AAC-LC (at least 192 kbps, preserving channels). Quality changes resume at the current position and may briefly interrupt playback. DSD conversion requires separate permission, including during playback.";
+"lan.adaptive.help" = "On slow networks, increase buffering up to 15 seconds, then lower the PCM rate, with 48 kHz AAC-LC as a last resort. USB DAC rate matching still works when this is off. DSD conversion requires separate permission.";
 "lan.adaptive.active" = "Adaptive playback · Buffer limit: %@ seconds";
-"lan.adaptive.original" = "Original quality · Buffer limit: %@ seconds";
+"lan.adaptive.original" = "Network adaptation off · Buffer limit: %@ seconds";
 "lan.adaptive.legacy" = "This peer does not support adaptive playback; using the original fixed-quality protocol.";
 "lan.adaptive.insufficient" = "The network cannot sustain an allowed audio quality. Playback stopped; no further quality reduction was applied.";
 "replayGain.off" = "Off";

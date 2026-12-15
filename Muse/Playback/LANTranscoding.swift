@@ -43,7 +43,8 @@ struct LANNegotiatedSource {
     let fallbackReason: String?
 
     static func open(url: URL, id: UUID, start: Double, settings: LANStreamRequest,
-                     isDSD: Bool, decoder: URL?, cancellation: LANReaderCancellation = LANReaderCancellation()) throws -> Self {
+                     isDSD: Bool, decoder: URL?, dsdFallbackRate: Int?,
+                     cancellation: LANReaderCancellation = LANReaderCancellation()) throws -> Self {
         try Task.checkCancellation()
         var profile = settings.profile
         var reason: String?
@@ -55,9 +56,9 @@ struct LANNegotiatedSource {
                 }
                 return Self(reader: source, profile: profile, fallbackReason: nil)
             } catch {
-                guard settings.capabilities.allowDSDConversion else { throw error }
+                guard settings.capabilities.allowDSDConversion, let dsdFallbackRate else { throw error }
                 reason = error.localizedDescription
-                profile = .init(encoding: .pcm, rate: LANDSDPCMReader.rate, channels: profile.channels)
+                profile = .init(encoding: .pcm, rate: dsdFallbackRate, channels: profile.channels)
             }
         } else if profile.encoding == .flac {
             do {
@@ -80,8 +81,9 @@ struct LANNegotiatedSource {
             guard settings.capabilities.allowDSDConversion, let decoder else {
                 throw MuseError.message(L10n.text("decoder.missing"))
             }
-            source = try LANDSDPCMReader(id: id, url: url, decoder: decoder, start: start)
-            rate = Double(LANDSDPCMReader.rate)
+            let decodedRate = settings.capabilities.dacRates == nil ? LANDSDPCMReader.rate : profile.rate
+            source = try LANDSDPCMReader(id: id, url: url, decoder: decoder, start: start, rate: decodedRate)
+            rate = Double(decodedRate)
         } else {
             let file = try LANReader(url, id: id, start: start)
             guard Int(file.file.processingFormat.channelCount) == profile.channels else {
@@ -117,7 +119,7 @@ final class LANTranscodedReader: LANPacketReader, @unchecked Sendable {
 
     init(source: any LANPacketReader, inputRate: Double, profile: LANStreamProfile) throws {
         guard (profile.encoding == .pcm || profile.encoding == .aac),
-              (8000...384000).contains(inputRate), (8000...384000).contains(profile.rate),
+              LANCapabilities.pcmSourceRates.contains(inputRate), LANCapabilities.pcmWireRates.contains(profile.rate),
               (1...2).contains(profile.channels),
               let input = AVAudioFormat(standardFormatWithSampleRate: inputRate, channels: UInt32(profile.channels)),
               let output = AVAudioFormat(standardFormatWithSampleRate: Double(profile.rate), channels: UInt32(profile.channels))

@@ -801,7 +801,8 @@ final class MuseModel: ObservableObject {
         let route = L10n.Message.literal([remotePeer.map { remoteLAN?.name($0) ?? $0 }, effectiveDevice?.name].compactMap { $0 }.joined(separator: " → "))
         var lines = [route, accessNote]
         if let input = networkInputRate {
-            if let current, let server = PCMRateMatch.serverDetail(source: current.rate, dsd: current.isDSD, input: input) {
+            if let current, let server = PCMRateMatch.serverDetail(source: current.rate, dsd: current.isDSD, input: input,
+                                                                  directDSD: remoteLAN?.directDSDConversion == true) {
                 lines.append(server)
             }
             let output = remoteLAN?.managedPCMOutput.flatMap { HAL.value($0, kAudioDevicePropertyNominalSampleRate, zero: Double(0)) }

@@ -5,6 +5,135 @@ import AVFoundation
 final class LANAdaptationTests: XCTestCase {
     private let full = LANCapabilities.mac(dopRates: [2822400, 5644800], adaptive: true, allowDSDConversion: true)
 
+    func testDACNegotiationWithoutBandwidthAdaptation() throws {
+        var client = LANCapabilities.mac(dopRates: [], adaptive: false, allowDSDConversion: false)
+        client.dacRates = [44100, 48000, 88200, 96000]
+        let wire = try PropertyListEncoder().encode(client)
+        let received = try PropertyListDecoder().decode(LANCapabilities.self, from: wire)
+        XCTAssertEqual(try received.profiles(rate: 96000, channels: 2, dsd: false, flac: true, peer: full),
+                       [.init(encoding: .flac, rate: 96000, channels: 2), .init(encoding: .pcm, rate: 96000, channels: 2)])
+        for (source, target) in [(192000, 96000), (176400, 88200), (352800, 88200)] {
+            let profiles = try received.profiles(rate: source, channels: 2, dsd: false, flac: true, peer: full)
+            XCTAssertEqual(profiles, [.init(encoding: .pcm, rate: target, channels: 2)])
+        }
+        client.dacRates = [44100, 48000, 88200]
+        XCTAssertEqual(try client.profiles(rate: 96000, channels: 1, dsd: false, flac: false, peer: full),
+                       [.init(encoding: .pcm, rate: 48000, channels: 1)])
+        client.dacRates = [44100, 96000]
+        XCTAssertEqual(try client.profiles(rate: 48000, channels: 2, dsd: false, flac: false, peer: full).first?.rate, 96000)
+        client.dacRates = [96000]
+        XCTAssertEqual(try client.profiles(rate: 176400, channels: 2, dsd: false, flac: false, peer: full).first?.rate, 96000)
+        XCTAssertEqual(try client.profiles(rate: 44100, channels: 2, dsd: false, flac: false, peer: full).first?.rate, 96000)
+    }
+
+    func testDACAdaptiveLadderKeepsDoPAndAllowsAACAsLastResort() throws {
+        var client = full
+        client.dacRates = [44100, 88200]
+        let choices = try client.profiles(rate: 2822400, channels: 2, dsd: true, flac: false, peer: full)
+        XCTAssertEqual(choices.map(\.encoding), [.dsd, .pcm, .pcm, .aac, .aac, .aac])
+        XCTAssertEqual(choices.map(\.rate), [2822400, 88200, 44100, 48000, 48000, 48000])
+        var playback = LANAdaptivePlayback(songID: "dac", choices: choices)
+        XCTAssertTrue(playback.fallbackFromDSD())
+        XCTAssertEqual(playback.profile.rate, 88200)
+        let limited = LANNetworkSample(bandwidth: 3500000, mediaBitRate: nil, bufferedSeconds: 0, underruns: 1)
+        XCTAssertEqual(playback.update(limited, now: 1, maximumBuffer: 15, urgent: true), .profile(choices[2]))
+        let slow = LANNetworkSample(bandwidth: 500000, mediaBitRate: nil, bufferedSeconds: 0, underruns: 2)
+        XCTAssertEqual(playback.update(slow, now: 2, maximumBuffer: 15, urgent: true), .profile(choices[3]))
+        client.dacRates = [48000]
+        let dsd = try client.profiles(rate: 11289600, channels: 2, dsd: true, flac: false, peer: full)
+        XCTAssertEqual(dsd.first, .init(encoding: .pcm, rate: 48000, channels: 2))
+    }
+
+    func testLegacyServerNeverReceivesNewDACProfiles() throws {
+        var old = full
+        old.dacRates = nil
+        var client = full
+        client.dacRates = [44100]
+        let profiles = try client.profiles(rate: 176400, channels: 2, dsd: false, flac: true, peer: old)
+        XCTAssertEqual(profiles.first?.encoding, .flac)
+        XCTAssertEqual(profiles.filter { $0.encoding == .pcm }.map(\.rate), [176400])
+        client.dacRates = [96000]
+        XCTAssertEqual(try client.profiles(rate: 192000, channels: 2, dsd: false, flac: true, peer: old).first?.rate, 96000)
+        XCTAssertThrowsError(try client.profiles(rate: 705600, channels: 2, dsd: false, flac: false, peer: old))
+        XCTAssertThrowsError(try client.profiles(rate: 768001, channels: 2, dsd: false, flac: false, peer: full))
+        for invalid in [[0], [384001], [44100, 44100], Array(8000...8032)] {
+            client.dacRates = invalid
+            XCTAssertThrowsError(try client.validate())
+        }
+    }
+
+    func testSustainableAdjacentDACRateBeatsAAC() throws {
+        var client = full
+        client.dacRates = [44100, 48000]
+        let choices = try client.profiles(rate: 48000, channels: 2, dsd: false, flac: false, peer: full)
+        var playback = LANAdaptivePlayback(songID: "adjacent", choices: choices)
+        let sample = LANNetworkSample(bandwidth: 3_300_000, mediaBitRate: nil, bufferedSeconds: 0, underruns: 1)
+        XCTAssertEqual(playback.update(sample, now: 1, maximumBuffer: 15, urgent: true),
+                       .profile(.init(encoding: .pcm, rate: 44100, channels: 2)))
+    }
+
+    func testNoCommonDACRateAvoidsTwoPCMConversions() throws {
+        var client = full
+        client.dacRates = [44100]
+        let limited = LANCapabilities(version: 1, receive: full.receive, send: [
+            .init(encoding: .pcm, minimumRate: 48000, maximumRate: 192000, rates: [48000, 96000, 192000],
+                  channels: [2], bitRates: [])
+        ], adaptive: true, allowDSDConversion: false, maximumBufferSeconds: 15, dacRates: [])
+        let profiles = try client.profiles(rate: 192000, channels: 2, dsd: false, flac: false, peer: limited)
+        XCTAssertEqual(profiles, [.init(encoding: .pcm, rate: 192000, channels: 2)])
+    }
+
+    func testAdaptivePCMIncludesLowerHardwareRatesBeforeAAC() throws {
+        var client = full
+        client.dacRates = [32000, 48000]
+        let choices = try client.profiles(rate: 48000, channels: 2, dsd: false, flac: false, peer: full)
+        var playback = LANAdaptivePlayback(songID: "low", choices: choices)
+        let sample = LANNetworkSample(bandwidth: 2_500_000, mediaBitRate: nil, bufferedSeconds: 0, underruns: 1)
+        XCTAssertEqual(playback.update(sample, now: 1, maximumBuffer: 15, urgent: true),
+                       .profile(.init(encoding: .pcm, rate: 32000, channels: 2)))
+    }
+
+    func testVerySlowLinkGoesStraightToLowestBitRate() throws {
+        var client = full
+        client.dacRates = [44100, 88200, 176400]
+        let choices = try client.profiles(rate: 176400, channels: 2, dsd: false, flac: false, peer: full)
+        var playback = LANAdaptivePlayback(songID: "slow", choices: choices)
+        let sample = LANNetworkSample(bandwidth: 250000, mediaBitRate: nil, bufferedSeconds: 0, underruns: 1)
+        XCTAssertEqual(playback.update(sample, now: 1, maximumBuffer: 15, urgent: true),
+                       .profile(.init(encoding: .aac, rate: 48000, channels: 2, bitRate: 192000)))
+    }
+
+    func testNegotiatedHardwareConversionProducesExpectedFrameCount() throws {
+        var client = LANCapabilities.mac(dopRates: [], adaptive: false, allowDSDConversion: false)
+        for (input, output) in [(176400, 44100), (44100, 48000), (48000, 96000), (705600, 352800), (768000, 384000)] {
+            // AVAudioFile's writer can silently clamp the sample rate to 192 kHz.
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+            let bytes = UInt32(input / 5 * 4)
+            var wav = Data("RIFF".utf8)
+            func append(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
+            append(36 + bytes)
+            wav.append(Data("WAVEfmt ".utf8)); append(16)
+            wav.append(contentsOf: [1, 0, 2, 0]); append(UInt32(input)); append(UInt32(input * 4))
+            wav.append(contentsOf: [4, 0, 16, 0]); wav.append(Data("data".utf8)); append(bytes)
+            wav.append(Data(count: Int(bytes)))
+            try wav.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let file = try LANReader(url).file
+            XCTAssertEqual(file.fileFormat.sampleRate, Double(input))
+            XCTAssertEqual(file.processingFormat.sampleRate, Double(input))
+            XCTAssertEqual(file.length, Int64(input / 5))
+            client.dacRates = [output]
+            let choices = try client.profiles(rate: input, channels: 2, dsd: false, flac: false, peer: full)
+            let request = LANStreamRequest(profile: try XCTUnwrap(choices.first), capabilities: client, bufferSeconds: 5)
+            let source = try LANNegotiatedSource.open(url: url, id: UUID(), start: 0, settings: request,
+                                                      isDSD: false, decoder: nil, dsdFallbackRate: nil)
+            XCTAssertEqual(source.profile.rate, output)
+            var frames = 0
+            while case .samples(_, let count, _) = try source.reader.next() { frames += count }
+            XCTAssertEqual(frames, output / 5, "\(input) → \(output)")
+        }
+    }
+
     func testContinuousDSDRequiresMutualSupportAndBoundedRawRequest() throws {
         let encoder = PropertyListEncoder(), decoder = PropertyListDecoder()
         var old = full

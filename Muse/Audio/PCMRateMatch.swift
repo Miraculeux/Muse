@@ -2,9 +2,31 @@ import CoreAudio
 import Foundation
 
 enum PCMRateMatch {
-    static func serverDetail(source: Double, dsd: Bool, input: Double) -> L10n.Message? {
+    static func networkRates(for device: MuseDevice, source: Int) -> [Int] {
+        guard HAL.usb(device.id), HAL.uid(device.id) == device.uid, HAL.alive(device.id) else { return [] }
+        let ranges = HAL.array(device.id, kAudioDevicePropertyAvailableNominalSampleRates, zero: AudioValueRange())
+        return networkRates(ranges: ranges, source: source)
+    }
+
+    static func networkRates(ranges: [AudioValueRange], source: Int) -> [Int] {
+        let standard = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000,
+                        88200, 96000, 128000, 176400, 192000, 352800, 384000]
+        var rates = Set<Int>()
+        for rate in [source] + standard where LANCapabilities.pcmWireRates.contains(rate) && ranges.contains(where: { HAL.includes($0, Double(rate)) }) {
+            rates.insert(rate)
+        }
+        for range in ranges where range.mMinimum <= range.mMaximum {
+            for bound in [range.mMinimum, range.mMaximum] {
+                if let rate = Int(exactly: bound), LANCapabilities.pcmWireRates.contains(rate) { rates.insert(rate) }
+                if rates.count == 32 { return rates.sorted() }
+            }
+        }
+        return rates.sorted()
+    }
+
+    static func serverDetail(source: Double, dsd: Bool, input: Double, directDSD: Bool = false) -> L10n.Message? {
         guard source.isFinite, source > 0 else { return nil }
-        let rate = dsd ? Double(LANDSDPCMReader.rate) : source
+        let rate = dsd ? (directDSD ? input : Double(LANDSDPCMReader.rate)) : source
         var lines: [L10n.Message] = []
         if dsd { lines.append(.key("rate.serverDSD", .literal("\(rate / 1000)"))) }
         if input != rate {

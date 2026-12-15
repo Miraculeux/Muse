@@ -1,7 +1,16 @@
 import XCTest
+import CoreAudio
 @testable import Muse
 
 final class PCMRateMatchTests: XCTestCase {
+    func testDACRateRangesIncludeExactUnusualSourceAndDiscreteRates() {
+        let ranges = [AudioValueRange(mMinimum: 44100, mMaximum: 48000),
+                      AudioValueRange(mMinimum: 96000, mMaximum: 96000)]
+        XCTAssertEqual(PCMRateMatch.networkRates(ranges: ranges, source: 46000), [44100, 46000, 48000, 96000])
+        XCTAssertEqual(PCMRateMatch.networkRates(ranges: ranges, source: 192000), [44100, 48000, 96000])
+        XCTAssertTrue(PCMRateMatch.networkRates(ranges: [], source: 44100).isEmpty)
+    }
+
     @MainActor func testServerAndDeviceConversionsAreIndependent() {
         XCTAssertNil(PCMRateMatch.serverDetail(source: 96_000, dsd: false, input: 96_000))
         XCTAssertEqual(PCMRateMatch.serverDetail(source: 192_000, dsd: false, input: 96_000),
@@ -11,6 +20,8 @@ final class PCMRateMatchTests: XCTestCase {
         XCTAssertEqual(PCMRateMatch.serverDetail(source: 2_822_400, dsd: true, input: 88_200), .lines([dsd]))
         XCTAssertEqual(PCMRateMatch.serverDetail(source: 2_822_400, dsd: true, input: 48_000),
                        .lines([dsd, .key("rate.serverSRC", .literal("88.2"), .literal("48.0"))]))
+        XCTAssertEqual(PCMRateMatch.serverDetail(source: 2_822_400, dsd: true, input: 48_000, directDSD: true),
+                       .lines([.key("rate.serverDSD", .literal("48.0"))]))
     }
 
     @MainActor func testNetworkRateDetailUsesDeviceReadback() {

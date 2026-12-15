@@ -19,6 +19,23 @@ final class LANAudioTests: XCTestCase {
         return fixture
     }
 
+    func testDSDConversionDecodesAtNegotiatedDACRate() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).dsf")
+        try dsf(frames: 2048 * 16, byte: 0x69).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let decoder = try XCTUnwrap(PCMStream.decoder)
+        var client = LANCapabilities.mac(dopRates: [], adaptive: false, allowDSDConversion: true)
+        client.dacRates = [44100, 48000]
+        let profiles = try client.profiles(rate: 2822400, channels: 2, dsd: true, flac: false, peer: client)
+        let settings = LANStreamRequest(profile: try XCTUnwrap(profiles.first), capabilities: client, bufferSeconds: 5)
+        let source = try LANNegotiatedSource.open(url: url, id: UUID(), start: 0, settings: settings, isDSD: true,
+                                                  decoder: decoder, dsdFallbackRate: nil)
+        XCTAssertEqual(source.profile.rate, 44100)
+        var frames = 0
+        while case .samples(_, let length, _) = try source.reader.next() { frames += length }
+        XCTAssertEqual(frames, 8192)
+    }
+
     func testContinuousDSDPacketsCrossTrackAfterSeek() async throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(".lan-dsd-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
