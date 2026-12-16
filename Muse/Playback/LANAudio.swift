@@ -284,10 +284,17 @@ final class LANAudio: NSObject, ObservableObject {
     private var outgoing = LANMessageCodec(), incoming = LANMessageCodec()
     private var discovery: LANDiscovery?
     @Published private(set) var peers: [LANPeer] = []
-    @Published private(set) var connected: LANPeer?
+    @Published private(set) var connected: LANPeer? {
+        didSet { updateServerIdle() }
+    }
     @Published private(set) var pending: LANPeer?
     @Published private(set) var connecting: LANPeer?
-    @Published private(set) var enabled = false
+    @Published private(set) var enabled = false {
+        didSet { updateServerIdle() }
+    }
+    private func updateServerIdle() {
+        model?.setServerIdle(enabled && role.shares && connected == nil)
+    }
     @Published private(set) var remoteTracks: [LANTrack] = []
     @Published private(set) var title = ""
     @Published private(set) var error: String?
@@ -373,7 +380,10 @@ final class LANAudio: NSObject, ObservableObject {
     private let playbackActivity: PlaybackActivity
     private var streamID: UUID? {
         // Managed playback is protected by MuseModel; legacy pushes have no model playback state.
-        didSet { playbackActivity.setActive(streamID != nil && !managed) }
+        didSet {
+            playbackActivity.setActive(streamID != nil && !managed)
+            model?.updatePlaybackTimer()
+        }
     }
     var receivingAudio: Bool { streamID != nil }
     private var requestID: UUID?
@@ -500,6 +510,7 @@ final class LANAudio: NSObject, ObservableObject {
         guard let pairing else { return }
         self.model = model
         let discovery = LANDiscovery(hello: LANHello(version: 2, id: pairing.id, name: displayName, role: role.rawValue, capabilitiesVersion: capabilitiesVersion),
+            includePeerToPeer: preferences.bool(forKey: "lanPeerToPeer"),
             peers: { [weak self] discovery, peers in
                 guard let self, self.discovery === discovery else { return }
                 self.peers = peers; self.autoConnect()
@@ -539,7 +550,7 @@ final class LANAudio: NSObject, ObservableObject {
         connecting = peer; error = nil
         supportsDSD = true; pairingID = peer.id
         let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        parameters.includePeerToPeer = preferences.bool(forKey: "lanPeerToPeer")
         let transport = makeConnection(NWConnection(to: peer.endpoint, using: parameters))
         session = transport
         var receivedHello = false

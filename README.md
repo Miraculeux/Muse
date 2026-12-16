@@ -41,6 +41,10 @@ Muse 是面向 Apple Silicon Mac 的音乐播放器，需要 macOS 27 或更新�
 
 **两台 Mac 之间**：在「网络配对」中，将存放音乐的 Mac 设为「服务器」，播放端设为「客户端」。在客户端选择服务器，并在服务器上点「允许并记住」，即可浏览远端曲库并点播，无需挂载共享文件夹。
 
+默认使用同一局域网内的 Bonjour 发现。需要 Wi-Fi 点对点发现时，在两台 Mac 上退出 Muse，运行 `defaults write app.muse.local-player lanPeerToPeer -bool true` 后重新启动；改为 `false` 可恢复默认设置。
+
+服务器无客户端且本机未播放时，保留文件变更和卷挂载通知，暂停周期性目录探测。NAS 未主动报告的变更会在客户端连接或本机开始播放时补查，也可手动重新扫描。
+
 右键远端专辑可将整张专辑加入队尾；右键单首或多首远端曲目，可像本地曲目一样播放、设为下一首、加入队尾、收藏或加入歌单。本地和远端曲目可混排，播放远端曲目时需连接其来源设备。「在 Seeker 中打开」、通过本机 UPnP 服务提供源文件和 M3U 文件路径导出仅适用于本地曲目。
 
 从远端曲库点播时，启用 USB 采样率匹配会让 Muse 在每次启动播放引擎前，按实际收到的 PCM 采样率切换 DAC，包括服务端将 DSD 转为 PCM 的情况，不影响 DoP。「信号路径」分别显示服务端的 DSD 转换、网络降采样和客户端 SRC。播放期间每秒复查设备采样率，更新客户端 SRC 提示，不强制改回设备设置。
@@ -64,7 +68,7 @@ xcodebuild -project Muse.xcodeproj -scheme Muse -configuration Release \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/Xcode \
   CONFIGURATION_BUILD_DIR="$PWD/build/Release" build
 xcodebuild -project Muse.xcodeproj -scheme Muse -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath .build/Xcode -parallel-testing-enabled NO test
+  -parallel-testing-enabled NO test
 ```
 
 新增源文件或修改 [project.yml](./project.yml) 后，运行 `xcodegen generate`。如需重建内置解码器，运行 `bash Scripts/build-decoder.sh`。分发前请查阅[第三方许可证](./Licenses/)和 [SACD/DST 发行条件](./Licenses/SACD-README.txt)。

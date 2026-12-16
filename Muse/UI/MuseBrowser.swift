@@ -147,10 +147,10 @@ struct MuseIndexedTracks: View {
                 ContentUnavailableView(L10n.text("folder.empty"), systemImage: "folder",
                                        description: Text(L10n.text("folder.empty.help")))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if rows.isEmpty && query.isEmpty && scope == .frequent {
-                ContentUnavailableView(L10n.text("library.noPlays"), systemImage: "music.note")
             } else if rows.isEmpty && query.isEmpty {
-                ContentUnavailableView(L10n.text("library.empty"), systemImage: "music.note.list")
+                ContentUnavailableView(L10n.text(scope == .frequent ? "library.noPlays" : "library.empty"),
+                                       systemImage: scope == .frequent ? "music.note" : "music.note.list")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty { MuseNoResults() }
             else { MuseTrackTable(rows, model: model, albumOrder: scope == .recent || scope == .frequent,
                                   displayedCounts: scope == .frequent ? model.playCounts : nil, showsAddedDate: scope == .recent) }

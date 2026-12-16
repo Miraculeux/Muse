@@ -485,6 +485,7 @@ private let musePanelMaximumWidth: CGFloat = 400
 struct MuseSidebarDragPolicy: NSViewRepresentable {
     final class Probe: NSView {
         private weak var observedItem: NSSplitViewItem?
+        private weak var initializedSplit: NSSplitView?
         private var observation: NSKeyValueObservation?
         private var widthLimits: [NSLayoutConstraint] = []
         override func viewDidMoveToWindow() {
@@ -518,6 +519,13 @@ struct MuseSidebarDragPolicy: NSViewRepresentable {
                         minimum.priority = NSLayoutConstraint.Priority(999)
                         widthLimits = [minimum, pane.widthAnchor.constraint(lessThanOrEqualToConstant: musePanelMaximumWidth)]
                         NSLayoutConstraint.activate(widthLimits)
+                    }
+                    // AppKit can override SwiftUI's ideal width during initial layout.
+                    if initializedSplit !== split, !sidebar.isCollapsed,
+                       split.arrangedSubviews.first.map({ self.isDescendant(of: $0) }) == true {
+                        initializedSplit = split
+                        split.setPosition(museSidebarMinimumWidth, ofDividerAt: 0)
+                        split.layoutSubtreeIfNeeded()
                     }
                     guard observedItem !== sidebar else { return }
                     observedItem = sidebar

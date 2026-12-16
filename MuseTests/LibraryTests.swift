@@ -6,6 +6,24 @@ import Vision
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testEmptyTrackPagesFillSpaceBelowNotice() async throws {
+        let model = MuseModel(activate: false)
+        let index = MuseSearchIndex(tracks: [])
+        for scope in [MuseTrackScope.frequent, .recent, .all] {
+            var size = CGSize.zero
+            let detail = VStack(alignment: .leading, spacing: 0) {
+                Text("Notice").frame(height: 40)
+                MuseIndexedTracks(index: index, scope: scope, query: "", model: model)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            }.frame(width: 800, height: 600)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: detail))
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(size, CGSize(width: 800, height: 560), "\(scope)")
+        }
+    }
+
     @MainActor func testDisplayedLyricAdvancesWhenRestoredLocalTrackResumes() async throws {
         let key = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: key))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(key)
@@ -1930,6 +1948,30 @@ final class LibraryTests: XCTestCase {
         try fm.copyItem(at: fixture, to: song)
         try await Task.sleep(for: .seconds(2.5))
         XCTAssertEqual(model.libraryRevision, revision)
+    }
+
+    @MainActor func testIdleServerSuspendsProbesAndReconcilesOnConnection() async throws {
+        let folder = try watcherFixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = expectation(description: "Initial subscription only while idle")
+        first.assertForOverFulfill = true
+        let resumed = expectation(description: "NAS reconciliation on connection")
+        let marker = folder.appendingPathComponent("connected")
+        let watcher = LibraryDirectoryWatcher(roots: [folder], directory: folder.appendingPathComponent("Cache"),
+            idle: true, probeInterval: .milliseconds(25), reconciliationInterval: .seconds(3600), probe: { _ in
+                if !FileManager.default.fileExists(atPath: marker.path) { first.fulfill() }
+                return .remoteOrUnknown
+            }) { reason in
+                if reason == .periodicCheck { resumed.fulfill() }
+            }
+        defer { watcher.stop() }
+        await fulfillment(of: [first], timeout: 3)
+        watcher.setIdle(false)
+        watcher.setIdle(true)
+        try await Task.sleep(for: .milliseconds(150))
+        try Data().write(to: marker)
+        watcher.setIdle(false)
+        await fulfillment(of: [resumed], timeout: 3)
     }
 
     @MainActor func testWatcherReconcilesSilentNASAndDetectsReconnectWithoutEvents() async throws {

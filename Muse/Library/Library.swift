@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import Combine
 import CoreServices
 import CryptoKit
 import ImageIO
@@ -88,44 +90,96 @@ final class LibraryDirectoryWatcher {
             await notify(.change)
         }
 
-        func watch(start: FSEventStreamEventId, interval: Duration, reconciliation: Duration, probe: @Sendable (URL) -> Availability) async {
+        func watch(start: FSEventStreamEventId, checks: AsyncStream<Int>, reconciliation: Duration, probe: @Sendable (URL) -> Availability) async {
             defer { stream = nil }
             var previous: Availability?, previousPath: String?
             var deadline = ContinuousClock.now.advanced(by: reconciliation)
-            while !Task.isCancelled {
+            var lastResume = 0
+            for await resume in checks {
+                guard !Task.isCancelled else { return }
                 let since = previous == nil ? start : FSEventsGetCurrentEventId()
                 let state = probe(root)
                 let path = state == .offline ? nil : MusicLibrary.physicalPath(root)
                 guard !Task.isCancelled else { return }
-                let due = ContinuousClock.now >= deadline
+                let due = resume != lastResume || ContinuousClock.now >= deadline
+                lastResume = resume
                 if previous != state || previousPath != path {
                     stream = nil
                     if let path { attach(path, since: since) }
                     if previous != nil { await notify(.change) }
+                    else if due, path != nil, state == .remoteOrUnknown || stream == nil { await notify(.periodicCheck) }
                 } else if due, let path, state == .remoteOrUnknown || stream == nil {
                     if stream == nil { attach(path, since: since) }
                     await notify(.periodicCheck)
                 }
                 if due { deadline = .now.advanced(by: reconciliation) }
                 previous = state; previousPath = path
-                do { try await Task.sleep(for: interval) } catch { return }
             }
         }
     }
     private var tasks: [Task<Void, Never>] = []
+    private var checks: [AsyncStream<Int>.Continuation] = []
+    // Coalesce checks behind slow probes without losing a request to reconcile on resume.
+    private var resumeGeneration = 0
+    private func requestCheck() { checks.forEach { $0.yield(resumeGeneration) } }
+    private var polling: Task<Void, Never>?
+    private var pendingIdle: Bool?
+    private var volumeChanges: AnyCancellable?
+    private let interval: Duration
 
-    init(roots: [URL], directory: URL, probeInterval: Duration = .seconds(30), reconciliationInterval: Duration = .seconds(300),
+    init(roots: [URL], directory: URL, idle: Bool = false, probeInterval: Duration = .seconds(30), reconciliationInterval: Duration = .seconds(300),
          probe: @escaping @Sendable (URL) -> Availability = { LibraryDirectoryWatcher.availability($0) },
          changed: @escaping (Reason) -> Void) {
+        interval = probeInterval
         guard !roots.isEmpty else { return }
         let start = FSEventsGetCurrentEventId()
         tasks = Set(roots).map { root in
+            let (events, continuation) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            checks.append(continuation)
+            continuation.yield(0)
             let subscription = Subscription(root: root, directory: directory) { @MainActor [weak self] reason in
                 guard self?.tasks.isEmpty == false else { return }
                 changed(reason)
             }
             return Task.detached(priority: .utility) {
-                await subscription.watch(start: start, interval: probeInterval, reconciliation: reconciliationInterval, probe: probe)
+                await subscription.watch(start: start, checks: events, reconciliation: reconciliationInterval, probe: probe)
+            }
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        volumeChanges = center.publisher(for: NSWorkspace.didMountNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didUnmountNotification))
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.requestCheck() }
+            }
+        if !idle { startPolling() }
+    }
+
+    func setIdle(_ idle: Bool) {
+        guard !checks.isEmpty else { return }
+        // Track changes and LAN restarts pass through a transient stopped state.
+        let scheduled = pendingIdle != nil
+        pendingIdle = idle
+        guard !scheduled else { return }
+        Task { @MainActor [weak self] in self?.applyIdle() }
+    }
+
+    private func applyIdle() {
+        guard let idle = pendingIdle else { return }
+        pendingIdle = nil
+        if idle {
+            polling?.cancel(); polling = nil
+        } else if polling == nil {
+            resumeGeneration += 1
+            requestCheck()
+            startPolling()
+        }
+    }
+
+    private func startPolling() {
+        polling = Task { [weak self, interval] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                self?.requestCheck()
             }
         }
     }
@@ -140,10 +194,14 @@ final class LibraryDirectoryWatcher {
     }
 
     func stop() {
+        pendingIdle = nil
+        polling?.cancel(); polling = nil
+        volumeChanges = nil
+        checks.removeAll()
         tasks.forEach { $0.cancel() }; tasks.removeAll()
     }
 
-    deinit { tasks.forEach { $0.cancel() } }
+    deinit { polling?.cancel(); tasks.forEach { $0.cancel() } }
 }
 
 enum MuseSourceFormat: String, CaseIterable {

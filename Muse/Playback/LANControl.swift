@@ -45,6 +45,7 @@ struct LANHello: Codable {
 @MainActor final class LANDiscovery {
     static let service = "_muse-control._tcp"
     private let hello: LANHello
+    private let includePeerToPeer: Bool
     private let peers: (LANDiscovery, [LANPeer]) -> Void
     private let invitation: (LANDiscovery, NWConnection) -> Void
     private let failure: (LANDiscovery, Error) -> Void
@@ -52,16 +53,17 @@ struct LANHello: Codable {
     private var browser: NWBrowser?
     private var stopped = false
 
-    init(hello: LANHello, peers: @escaping (LANDiscovery, [LANPeer]) -> Void,
+    init(hello: LANHello, includePeerToPeer: Bool = false, peers: @escaping (LANDiscovery, [LANPeer]) -> Void,
          invitation: @escaping (LANDiscovery, NWConnection) -> Void,
          failure: @escaping (LANDiscovery, Error) -> Void) {
+        self.includePeerToPeer = includePeerToPeer
         self.hello = hello; self.peers = peers; self.invitation = invitation; self.failure = failure
     }
 
     func start() throws {
         let role = try hello.validate()
         let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        parameters.includePeerToPeer = includePeerToPeer
         if role.shares {
             let listener = try NWListener(using: parameters)
             self.listener = listener

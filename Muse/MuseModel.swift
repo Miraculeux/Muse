@@ -62,7 +62,9 @@ final class MuseModel: ObservableObject {
     private(set) var scanProblems: [MusicLibrary.ScanProblem] = []
     var busy: String? { busyMessage?.text }
     var notice: String? { noticeMessage?.text }
-    @Published private(set) var current: Song?
+    @Published private(set) var current: Song? {
+        didSet { updatePausedMediaKeys() }
+    }
     private(set) var queueRevision: UInt64 = 0
     @Published private(set) var upcoming: [Song] = [] {
         didSet { queueRevision &+= 1 }
@@ -79,12 +81,23 @@ final class MuseModel: ObservableObject {
     var remotePeer: String? { current?.sourcePeer }
     private let playbackActivity: PlaybackActivity
     @Published private(set) var playing = false {
-        didSet { playbackActivity.setActive(playing) }
+        didSet {
+            playbackActivity.setActive(playing)
+            updatePlaybackTimer()
+            if oldValue && !playing, monitor != nil {
+                Task { @MainActor [weak self] in
+                    guard let self, self.monitor != nil, !self.playing else { return }
+                    self.observeOutputRate(self.effectiveDevice)
+                }
+            }
+            updatePausedMediaKeys()
+            directoryWatcher?.setIdle(serverIdle && !playing)
+        }
     }
     let playbackClock = MusePlaybackClock()
     private(set) var position: Double {
         get { playbackClock.seconds }
-        set { playbackClock.seconds = newValue }
+        set { playbackClock.seconds = newValue; updatePausedMediaKeys() }
     }
     @Published private(set) var isDoP = false
     @Published private(set) var strictFLAC: Bool
@@ -355,6 +368,32 @@ final class MuseModel: ObservableObject {
     private var playingItem: PCMPlaybackItem?
     private var nativeScrubID: UUID?
     private var tick: AnyCancellable?, monitor: OutputMonitor?
+    private var serverIdle = false
+    private var mediaUpdatePending = false
+    private func updatePausedMediaKeys() {
+        guard !playing, mediaKeys != nil, !mediaUpdatePending else { return }
+        mediaUpdatePending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.mediaUpdatePending = false
+            self.mediaKeys?.update(self)
+        }
+    }
+
+    func updatePlaybackTimer() {
+        let legacyPush = remoteLAN?.receivingAudio == true && remoteLAN?.managed == false
+        guard monitor != nil, playing || legacyPush else {
+            tick = nil
+            return
+        }
+        guard tick == nil else { return }
+        nextRateRead = .distantPast
+        tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            guard let self else { return }
+            self.updateClock()
+            self.mediaKeys?.update(self)
+        }
+    }
     private var mediaKeys: MediaKeys?
     private var routeUID: String?, endObserver: NSObjectProtocol?, failedObserver: NSObjectProtocol?
     private var forcePCM = false
@@ -395,13 +434,8 @@ final class MuseModel: ObservableObject {
         do { eqPresets = try HeadphonePresets.load(from: directory) }
         catch { eqLoadError = error.localizedDescription; noticeMessage = .literal(error.localizedDescription) }
         guard activate else { return }
-        refreshDevices()
         monitor = OutputMonitor { [weak self] in Task { @MainActor in self?.deviceChanged() } }
-        tick = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self else { return }
-            self.updateClock()
-            self.mediaKeys?.update(self)
-        }
+        refreshDevices()
         let center = NotificationCenter.default
         endObserver = center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             guard let item = n.object as? AVPlayerItem else { return }
@@ -435,10 +469,14 @@ final class MuseModel: ObservableObject {
         if directoryWatcher != nil { watchLibraryFolders() }
         rescan()
     }
+    func setServerIdle(_ idle: Bool) {
+        serverIdle = idle
+        directoryWatcher?.setIdle(idle && !playing)
+    }
     func watchLibraryFolders() {
         guard !scansStopped else { return }
         directoryWatcher?.stop()
-        directoryWatcher = LibraryDirectoryWatcher(roots: roots, directory: directory) { [weak self] in self?.libraryDidChange($0) }
+        directoryWatcher = LibraryDirectoryWatcher(roots: roots, directory: directory, idle: serverIdle && !playing) { [weak self] in self?.libraryDidChange($0) }
     }
     func libraryDidChange(_ reason: LibraryDirectoryWatcher.Reason = .change) {
         guard !scansStopped, !roots.isEmpty else { return }
@@ -564,10 +602,20 @@ final class MuseModel: ObservableObject {
         let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : outputSelectionUID
         return devices.first { $0.uid == uid }
     }
+    private func observeOutputRate(_ device: MuseDevice?) {
+        monitor?.observeRate(device?.id) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.monitor != nil else { return }
+                self.refreshOutputRate(self.effectiveDevice)
+                if self.networkInputRate != nil { self.refreshNetworkDetail() }
+            }
+        }
+        refreshOutputRate(device)
+    }
     func refreshDevices() {
         devices = deviceProvider()
         let device = effectiveDevice
-        refreshOutputRate(device)
+        observeOutputRate(device)
         let uid = device?.uid
         if uid != eqOutputUID {
             eqOutputUID = uid
@@ -1218,6 +1266,7 @@ final class MuseModel: ObservableObject {
     }
 
     func shutdown() {
+        tick = nil; monitor = nil
         if let remoteLAN, remoteLAN.managed { syncDoPPosition(remoteLAN.position) }
         else if let dop { syncDoPPosition(localDoPOffset + dop.position) }
         mediaKeys?.stop(); mediaKeys = nil
