@@ -595,11 +595,10 @@ final class MuseModel: ObservableObject {
     }
 
     var effectiveDevice: MuseDevice? {
-        // While the jack is hogged, macOS can advertise the speakers as its new default.
-        if selectedUID.isEmpty, pcmLease?.isHeadphoneJack == true, let pcmDevice {
-            return devices.first { $0.uid == pcmDevice.uid && $0.id == pcmDevice.id }
+        if selectedUID.isEmpty, let pcmLease, let pcmDevice {
+            return pcmLease.resolveDefault(in: devices, device: pcmDevice, defaultUID: AudioOutputs.defaultUID())
         }
-        let uid = selectedUID.isEmpty ? (AudioOutputs.defaultUID() ?? (pcmLease?.held == true ? pcmDevice?.uid : nil)) : outputSelectionUID
+        let uid = selectedUID.isEmpty ? AudioOutputs.defaultUID() : outputSelectionUID
         return devices.first { $0.uid == uid }
     }
     private func observeOutputRate(_ device: MuseDevice?) {

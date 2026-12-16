@@ -4,6 +4,36 @@ import CoreAudio
 @testable import Muse
 
 final class PCMExclusiveLeaseTests: XCTestCase {
+    func testExclusiveSpeakerIgnoresTemporaryDefaultUntilReleased() throws {
+        let speaker = MuseDevice(id: 1, uid: "speaker", name: "", detail: "", rates: [])
+        let display = MuseDevice(id: 2, uid: "display", name: "", detail: "", rates: [])
+        var owner: pid_t = -1
+        let lease = try PCMExclusiveLease(source: .speaker, owner: { owner }, setOwner: { owner = $0 })
+        func route(_ devices: [MuseDevice]) -> MuseDevice? {
+            lease.resolveDefault(in: devices, device: speaker, defaultUID: display.uid)
+        }
+        XCTAssertEqual(route([speaker, display]), speaker)
+        XCTAssertNil(route([display]))
+        let replacement = MuseDevice(id: 3, uid: speaker.uid, name: "", detail: "", rates: [])
+        XCTAssertNil(route([replacement, display]))
+        lease.release()
+        XCTAssertEqual(route([speaker, display]), display)
+    }
+
+    func testLostSpeakerLeaseAndUSBFollowAvailableDefault() throws {
+        let output = MuseDevice(id: 1, uid: "output", name: "", detail: "", rates: [])
+        let display = MuseDevice(id: 2, uid: "display", name: "", detail: "", rates: [])
+        let devices = [output, display]
+        var owner: pid_t = -1
+        let speaker = try PCMExclusiveLease(source: .speaker, owner: { owner }, setOwner: { owner = $0 })
+        owner = -1
+        XCTAssertEqual(speaker.resolveDefault(in: devices, device: output, defaultUID: display.uid), display)
+        speaker.release()
+        let usb = try PCMExclusiveLease(owner: { owner }, setOwner: { owner = $0 })
+        XCTAssertEqual(usb.resolveDefault(in: devices, device: output, defaultUID: display.uid), display)
+        XCTAssertEqual(usb.resolveDefault(in: devices, device: output, defaultUID: nil), output)
+    }
+
     func testManagedJackFoldsSoftwareGainIntoDeviceCurve() throws {
         func combined(_ gain: Double) throws -> Float {
             try PCMExclusiveLease.combinedLevel(0.25, gain: gain, dbRange: AudioValueRange(mMinimum: -60, mMaximum: 0),

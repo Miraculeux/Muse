@@ -6,6 +6,7 @@ final class PCMExclusiveLease {
     private let owner: () -> pid_t?
     private let setOwner: (pid_t) throws -> Void
     private var restoreVolume: (() throws -> Void)?
+    private var acquiredSource: HAL.BuiltInOutput?
     private var headphoneDevice: MuseDevice?
     private(set) var headphoneLevel: Float?
     private var acquired = false
@@ -16,14 +17,27 @@ final class PCMExclusiveLease {
     }
     var held: Bool { acquired && owner() == getpid() }
 
+    func resolveDefault(in devices: [MuseDevice], device: MuseDevice,
+                        defaultUID: @autoclosure () -> String?) -> MuseDevice? {
+        // Hogging a built-in output can make macOS advertise a temporary default.
+        if acquiredSource == nil, let uid = defaultUID() {
+            return devices.first { $0.uid == uid }
+        }
+        if isHeadphoneJack || held {
+            return devices.first { $0.uid == device.uid && $0.id == device.id }
+        }
+        guard acquiredSource != nil, let uid = defaultUID() else { return nil }
+        return devices.first { $0.uid == uid }
+    }
+
     convenience init(device: MuseDevice, manageSpeakerVolume: Bool = false, manageHeadphoneVolume: Bool = false,
                      savedHeadphoneLevel: Float? = nil, legacyHeadphoneLevel: Float? = nil,
                      softwareVolume: Double = 1, expectingHeadphoneJack: Bool) throws {
-        try self.init(owner: {
+        try self.init(source: HAL.builtInOutput(device.id), owner: {
             guard HAL.uid(device.id) == device.uid, HAL.alive(device.id) else { return nil }
             return HAL.value(device.id, kAudioDevicePropertyHogMode, zero: pid_t(-1))
         }, setOwner: { try HAL.set(device.id, kAudioDevicePropertyHogMode, $0) })
-        let output = HAL.builtInOutput(device.id)
+        let output = acquiredSource
         if (output == .headphones) != expectingHeadphoneJack {
             release()
             throw RouteError.sourceChanged
@@ -124,13 +138,15 @@ final class PCMExclusiveLease {
         headphoneLevel = level
     }
 
-    init(owner: @escaping () -> pid_t?, setOwner: @escaping (pid_t) throws -> Void) throws {
+    init(source: @autoclosure () -> HAL.BuiltInOutput? = nil,
+         owner: @escaping () -> pid_t?, setOwner: @escaping (pid_t) throws -> Void) throws {
         self.owner = owner; self.setOwner = setOwner
         guard let pid = owner() else { throw MuseError.message(L10n.text("exclusive.unreported")) }
         guard pid == -1 else { throw MuseError.message(L10n.text("exclusive.busy")) }
         try setOwner(getpid())
         acquired = true
         guard held else { throw MuseError.message(L10n.text("exclusive.unconfirmed")) }
+        acquiredSource = source()
     }
     func release() {
         guard held else { acquired = false; return }
