@@ -269,6 +269,7 @@ struct Song: Identifiable, Hashable, Codable {
         guard !digits.isEmpty, digits.allSatisfy(\.isNumber), let number = Int(digits), number > 0 else { return nil }
         return number
     }
+    var isOgg: Bool { OggAudio.extensions.contains(url.pathExtension.lowercased()) }
     var isDSD: Bool { ["dsf", "dff", "iso"].contains(url.pathExtension.lowercased()) }
 }
 
@@ -281,7 +282,7 @@ enum MusicLibrary {
     private static let waveAIFFAndM4A: Set<String> = ["wav", "aiff", "aif", "m4a"]
     // Recording DFF's bit depth also refreshes old entries without DST frame timing.
     fileprivate static let depthIndexedExtensions = waveAIFFAndM4A.union(["flac", "dff"])
-    static let supportedExtensions = waveAIFFAndM4A.union(["flac", "mp3", "dsf", "dff", "iso"])
+    static let supportedExtensions = waveAIFFAndM4A.union(OggAudio.extensions).union(["flac", "mp3", "dsf", "dff", "iso"])
 
     actor CacheWriter {
         func save(_ index: Index, to url: URL) throws {

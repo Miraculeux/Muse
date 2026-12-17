@@ -2,7 +2,7 @@
 
 <img src="./Docs/Muse-icon.png" width="96" height="96" alt="Muse 应用图标">
 
-Muse 是面向 Apple Silicon Mac 的音乐播放器，需要 macOS 27 或更新版本。可播放本地或 NAS 上的 FLAC、MP3、WAV、AIFF、M4A（AAC / ALAC）、DSF、DFF 和 SACD ISO。解码器随应用提供，扫描和播放不会修改源文件。
+Muse 是面向 Apple Silicon Mac 的音乐播放器，需要 macOS 27 或更新版本。可播放本地或 NAS 上的 FLAC、MP3、Ogg（Vorbis / Opus，扩展名 `.ogg`、`.oga`、`.opus`）、WAV、AIFF、M4A（AAC / ALAC）、DSF、DFF 和 SACD ISO。解码器随应用提供，扫描和播放不会修改源文件。
 
 ## 开始播放
 

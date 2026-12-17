@@ -1441,6 +1441,15 @@ final class MuseModel: ObservableObject {
                     }
                     return
                 }
+                let makeStream = { [self] in
+                    try PCMStream(url: url, device: device, start: seconds, volume: self.localRenderVolume,
+                                  gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head,
+                                  requireDevice: self.fixedUSBOutputs.contains(device.uid),
+                                  directBuiltIn: self.pcmLease != nil && HAL.builtInOutput(device.id) != nil) { [weak self] message in
+                        guard let self, self.generation == token else { return }
+                        if let message { self.fail(.literal(message)) } else { self.trackFinished() }
+                    }
+                }
                 if !song.isDSD {
                     guard self.configurePCMAccess(device, sharedReason: sharedReason) else { return }
                     self.matchingThisRoute = self.matchUSBRate && HAL.usb(device.id)
@@ -1453,6 +1462,13 @@ final class MuseModel: ObservableObject {
                             throw MuseError.message(L10n.text("output.usbChanged"))
                         }
                         self.rateNote = note
+                    }
+                    if song.isOgg {
+                        self.streamed = try makeStream()
+                        self.signalMessage = .literal("Ogg → PCM")
+                        self.detailMessage = self.pcmDetail(song, device)
+                        self.prepareNext()
+                        return
                     }
                     let fixed = self.fixedUSBOutputs.contains(device.uid)
                     if fixed || self.pcmLease != nil || (sharedReason == nil && ExclusiveFilePlayer.isLocalCandidate(url)) {
@@ -1533,12 +1549,7 @@ final class MuseModel: ObservableObject {
                     }
                     if !failures.isEmpty { reason = .lines([reason] + failures.map(L10n.Message.literal)) }
                 }
-                let stream = try PCMStream(url: url, device: device, start: seconds, volume: self.localRenderVolume, gain: self.gain(for: song), eq: self.headphoneEQ(forOutput: device.uid), head: head,
-                                           requireDevice: self.fixedUSBOutputs.contains(device.uid),
-                                           directBuiltIn: self.pcmLease != nil && HAL.builtInOutput(device.id) != nil) { [weak self] message in
-                    guard let self, self.generation == token else { return }
-                    if let message { self.fail(.literal(message)) } else { self.trackFinished() }
-                }
+                let stream = try makeStream()
                 self.streamed = stream; self.signalMessage = .literal("\(label) → PCM")
                 self.detailMessage = .key("signal.converted", .literal(label), .literal("\(stream.sampleRate / 1000)"),
                                           .literal(device.name), self.accessNote, reason)
@@ -1651,7 +1662,7 @@ final class MuseModel: ObservableObject {
             if playbackMode != .repeatOne, preparingItem.songID == upcoming.first?.id { return }
             preparingItem.task.cancel(); self.preparingItem = nil
         }
-        guard playbackMode != .repeatOne, let song = upcoming.first, song.url.isFileURL, !song.isDSD, !requiresIntegerOutput(song),
+        guard playbackMode != .repeatOne, let song = upcoming.first, song.url.isFileURL, !song.isDSD, !song.isOgg, !requiresIntegerOutput(song),
               !ExclusiveFilePlayer.isLocalCandidate(song.url), let current,
               PCMRateMatch.canPrequeue(current: current.rate, next: song.rate, matching: matchingThisRoute) else { return }
         preparingItem = (song.id, Task { [weak self] in
@@ -1714,7 +1725,7 @@ final class MuseModel: ObservableObject {
             begin(current, at: position, pcmOnly: current.isDSD, sharedReason: .key("exclusive.lost"))
             return
         }
-        if exclusiveFile != nil || native != nil, let current, readRate {
+        if readRate, let current, exclusiveFile != nil || native != nil || (streamed != nil && current.isOgg) {
             let detail = pcmDetail(current, pcmDevice)
             if detail != detailMessage { detailMessage = detail }
         }

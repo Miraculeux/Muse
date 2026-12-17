@@ -285,7 +285,7 @@
 "output.carriers.help" = "These rates indicate supported PCM carriers, not confirmed DoP support.";
 "output.pcm" = "Global Output Policy";
 "output.exclusive" = "Prefer exclusive access to built-in speakers, headphone jack or USB DAC";
-"output.exclusive.help" = "Applies to FLAC, MP3, and DSD-to-PCM playback. If exclusive access fails, Muse tries shared output. See Signal Path for the active mode.";
+"output.exclusive.help" = "Applies to local PCM playback, including FLAC, MP3, Ogg, and DSD converted to PCM. If exclusive access fails, Muse tries shared output. See Signal Path for the active mode.";
 "output.match" = "Match USB DAC sample rate to track";
 "output.match.help" = "Prefer the original rate. If the DAC cannot play it, compatible LAN servers prefer a rate in the same family. Switching rates may briefly affect other apps using this device.";
 "output.dsdRate" = "Prefer 176.4 kHz for DSD-to-PCM conversion";
@@ -354,11 +354,11 @@
 "rate.timeout" = "Device did not confirm the requested rate within one second";
 "exclusive.openFailed" = "Could not open exclusive PCM output";
 "exclusive.seekFailed" = "Could not start exclusive playback at this position";
-"decoder.missing" = "The bundled DSD converter muse-decoder is missing";
+"decoder.missing" = "The bundled audio decoder muse-decoder is missing";
 "pcm.openFailed" = "Could not open PCM output";
 "pcm.deviceFailed" = "Could not use the selected device (Core Audio %1$@)";
 "pcm.noRate" = "PCM output sample rate unavailable";
-"decoder.failed" = "DSD decoding failed: %1$@";
+"decoder.failed" = "Audio decoding failed: %1$@";
 "decoder.incomplete" = "Incomplete output";
 "common.listSeparator" = ", ";
 "common.errorPair" = "%1$@: %2$@";

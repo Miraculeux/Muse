@@ -2,6 +2,48 @@ import XCTest
 @testable import Muse
 
 final class DecoderTests: XCTestCase {
+    func testOggScanUsesCodecHeaderAndRejectsInvalidChannelMapping() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try XCTUnwrap(Bundle(for: DecoderTests.self).url(forResource: "tone", withExtension: "opus"))
+        var data = try Data(contentsOf: source)
+        let url = root.appendingPathComponent("track.OGA")
+        try data.write(to: url)
+        let result = try await MusicLibrary.scan(roots: [root], old: [:], directory: root.appendingPathComponent("cache")) { _ in }
+        XCTAssertTrue(result.problems.isEmpty)
+        XCTAssertEqual(result.visible.values.first?.songs.first?.title, "MuseOpus")
+        let header = try XCTUnwrap(data.range(of: Data("OpusHead".utf8)))
+        data[header.upperBound + 1] = 3 // Mapping family zero allows only mono or stereo.
+        try data.write(to: url)
+        XCTAssertThrowsError(try OggAudio.read(url))
+    }
+
+    func testOggRejectsTruncatedFinalPage() throws {
+        let source = try XCTUnwrap(Bundle(for: DecoderTests.self).url(forResource: "tone", withExtension: "ogg"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).ogg")
+        try Data(contentsOf: source).dropLast().write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try OggAudio.read(url))
+    }
+
+    func testOggLibraryAndBundledPlayback() async throws {
+        let decoder = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "muse-decoder"))
+        for (ext, codec, rate) in [("ogg", "Vorbis", 44100), ("opus", "Opus", 48000)] {
+            let url = try XCTUnwrap(Bundle(for: DecoderTests.self).url(forResource: "tone", withExtension: ext))
+            let songs = try await MusicLibrary.read(url: url, directory: FileManager.default.temporaryDirectory)
+            let song = try XCTUnwrap(songs.first)
+            XCTAssertTrue(song.isOgg)
+            XCTAssertEqual(song.title, "Muse" + codec)
+            XCTAssertEqual(song.rate, Double(rate))
+            XCTAssertEqual(song.channels, 2)
+            XCTAssertEqual(song.duration, 1, accuracy: 0.002)
+            let head = try await PCMHead.decode(url, rate: rate, executable: decoder)
+            XCTAssertEqual(Double(head.data.count / 8) / Double(rate), song.duration, accuracy: 0.005)
+            XCTAssertTrue(head.data.contains { $0 != 0 })
+        }
+    }
+
     func testRetaggingThroughSymlinkKeepsLinkAndCopiesEntireAudioBody() throws {
         let fm = FileManager.default
         let cache = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

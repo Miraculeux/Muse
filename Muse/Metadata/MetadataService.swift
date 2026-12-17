@@ -28,6 +28,8 @@ struct MetadataService {
         try Task.checkCancellation()
         switch url.pathExtension.lowercased() {
         case "flac": return try readFlac(url, summaryOnly: summaryOnly)
+        case let ext where OggAudio.extensions.contains(ext):
+            return try OggAudio.read(url, summaryOnly: summaryOnly).0
         case "mp3":  return try readMP3(url, summaryOnly: summaryOnly)
         case "m4a", "m4b", "mp4", "m4v", "mov", "alac":
             return try readMP4(url, summaryOnly: summaryOnly)
@@ -68,6 +70,8 @@ struct MetadataService {
         let container = url.pathExtension.uppercased()
 
         switch url.pathExtension.lowercased() {
+        case let ext where OggAudio.extensions.contains(ext):
+            return try OggAudio.read(url)
         case "flac":
             let file = try FlacFile.read(url)
             return (mediaMetadata(fromFlac: file),

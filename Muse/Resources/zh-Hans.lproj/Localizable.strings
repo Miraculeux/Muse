@@ -285,7 +285,7 @@
 "output.carriers.help" = "这些采样率仅表示设备可接收相应的 PCM 载波，不代表 DAC 支持 DoP。";
 "output.pcm" = "全局输出策略";
 "output.exclusive" = "优先独占内置扬声器、耳机孔或 USB DAC";
-"output.exclusive.help" = "适用于 FLAC、MP3 和 DSD 转 PCM。不能独占时尝试共享播放，实际模式见信号路径。";
+"output.exclusive.help" = "适用于本地 PCM 播放，包括 FLAC、MP3、Ogg 和 DSD 转 PCM。不能独占时尝试共享播放，实际模式见信号路径。";
 "output.match" = "USB DAC 采样率跟随曲目";
 "output.match.help" = "优先原采样率。局域网播放时，若 DAC 不支持原采样率，兼容的服务端会优先转换到同系列采样率。切换采样率可能短暂影响使用同一设备的其他应用。";
 "output.dsdRate" = "DSD 转 PCM 时优先使用 176.4 kHz";
@@ -354,11 +354,11 @@
 "rate.timeout" = "设备未在一秒内确认目标采样率";
 "exclusive.openFailed" = "无法打开独占 PCM 输出";
 "exclusive.seekFailed" = "独占播放无法从此位置开始";
-"decoder.missing" = "缺少随应用分发的 DSD 转换器 muse-decoder";
+"decoder.missing" = "缺少随应用分发的音频解码器 muse-decoder";
 "pcm.openFailed" = "无法打开 PCM 输出";
 "pcm.deviceFailed" = "无法使用指定设备（Core Audio %1$@）";
 "pcm.noRate" = "PCM 输出采样率不可用";
-"decoder.failed" = "DSD 解码失败：%1$@";
+"decoder.failed" = "音频解码失败：%1$@";
 "decoder.incomplete" = "输出不完整";
 "common.listSeparator" = "、";
 "common.errorPair" = "%1$@：%2$@";
