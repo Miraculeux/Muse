@@ -208,7 +208,6 @@ struct MuseEQEditor: View {
         @State private var error: String?
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
-                Text(L10n.text("eq.lookup")).font(.title2.bold())
                 Text(L10n.text("eq.onlineHelp")).font(.caption).foregroundStyle(.secondary)
                 HStack {
                     TextField(L10n.text("eq.name"), text: $query).onSubmit { search() }
@@ -240,11 +239,13 @@ struct MuseEQEditor: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }.disabled(work != nil)
+                    .background(.white.opacity(0.42), in: RoundedRectangle(cornerRadius: 12))
                 HStack {
                     if work != nil { ProgressView().controlSize(.small) }
                     Spacer(); Button(L10n.text("common.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 }
-            }.padding().frame(width: 520, height: 400)
+            }.padding(20).frame(width: 520, height: 360)
+            .musePanel(L10n.text("eq.lookup"), icon: "magnifyingglass")
             .onDisappear { work?.cancel() }
         }
         private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -46,8 +46,15 @@ struct MusePlayer: View {
                                close: { nowPlaying = false }, controls: expandedControls(song))
                     .onDisappear { showQueue = false; showVolume = false }
             } else {
-                MusePlaybackProgress(model: model, clock: model.playbackClock, lyrics: lyrics, controls: controls)
-                    .padding(.horizontal, 18).padding(.vertical, 8).background(.bar)
+                HStack(spacing: 12) {
+                    trackInfo.frame(maxWidth: .infinity, alignment: .leading)
+                    MusePlaybackProgress(model: model, clock: model.playbackClock, lyrics: lyrics, controls: transportControls)
+                        .containerRelativeFrame(.horizontal) { width, _ in min(530, max(238, width * 0.36)) }
+                    outputBar.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .padding(.horizontal, 22).padding(.vertical, 12)
+                .background(.ultraThinMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18))
+                .overlay(alignment: .top) { Divider().opacity(0.32).padding(.horizontal, 16) }
             }
         }
         .task(id: lyricURL) {
@@ -65,76 +72,112 @@ struct MusePlayer: View {
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 16) {
-            HStack(spacing: 10) {
-                Button {
-                    if let song = model.current { openAlbum(song) }
-                } label: {
-                    MuseCover(url: model.current?.cover, radius: 5).frame(width: 46)
-                }.buttonStyle(.plain).disabled(!canOpenAlbum)
-                    .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
-                Button { nowPlaying = true } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
-                            if let song = model.current { MuseFormatBadge(song: song) }
-                            if model.current != nil {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.secondary)
-                            }
+    private var trackInfo: some View {
+        HStack(spacing: 13) {
+            Button {
+                if let song = model.current { openAlbum(song) }
+            } label: {
+                MuseCover(url: model.current?.cover, radius: 8).frame(width: 54)
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }.buttonStyle(.plain).disabled(!canOpenAlbum)
+                .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
+            Button { nowPlaying = true } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
+                        if let song = model.current { MuseFormatBadge(song: song) }
+                        if model.current != nil {
+                            Image(systemName: "chevron.up").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(model.current == nil)
-                    .help(L10n.text("player.expand")).accessibilityHint(L10n.text("player.expand"))
-            }.frame(minWidth: 105, idealWidth: 190, maxWidth: 220, alignment: .leading)
-                .contextMenu {
-                    if let song = model.current {
-                        Text(song.museFormat)
-                        if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
-                    }
+                    Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
+                        .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 2) {
-                ForEach(PlaybackMode.allCases, id: \.self) { mode in
-                    let selected = model.playbackMode == mode
-                    let title = L10n.text("player.mode.\(mode.rawValue)")
-                    Button { model.setPlaybackMode(mode) } label: {
-                        Image(systemName: mode.symbol)
-                            .frame(width: 26, height: 24)
-                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                            .background(selected ? Color.accentColor.opacity(0.14) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 5))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(title).accessibilityLabel(title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(model.current == nil)
+                .help(L10n.text("player.expand")).accessibilityHint(L10n.text("player.expand"))
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .contextMenu {
+                if let song = model.current {
+                    Text(song.museFormat)
+                    if song.url.isFileURL { Button(L10n.text("seeker.open")) { museOpenInSeeker(song.url) } }
                 }
             }
-            HStack(spacing: 12) {
+    }
+
+    private func modeButton(_ mode: PlaybackMode) -> some View {
+        let selected = model.playbackMode == mode
+        let title = L10n.text("player.mode.\(mode.rawValue)")
+        return Button { model.setPlaybackMode(mode) } label: {
+            Image(systemName: mode.symbol)
+                .frame(width: 24, height: 26)
+                .foregroundStyle(selected ? Color.museCoral : Color.secondary)
+                .background(selected ? Color.museCoral.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var transportControls: some View {
+        HStack(spacing: 12) {
+            modeButton(.repeatOne)
+            modeButton(.repeatAll)
+            HStack(spacing: 20) {
                 playbackButtons
-                transport(L10n.text("player.releaseOutput"), model.outputIsExclusive ? "lock.fill" : "lock.open", model.pauseAndReleaseOutput)
-                    .accessibilityValue(L10n.text(model.outputIsExclusive ? "status.exclusive" : "status.shared"))
-                    .disabled(!model.canReleaseOutput)
-            }.disabled(model.current == nil && model.upcoming.isEmpty)
-                .padding(.horizontal, 6)
+            }.font(.title3).disabled(model.current == nil && model.upcoming.isEmpty)
+            modeButton(.sequential)
+            modeButton(.shuffle)
+        }
+    }
+
+    private var outputBar: some View {
+        HStack(spacing: 9) {
+            ViewThatFits(in: .horizontal) {
+                volumeControls(width: model.jackVolume == nil ? 158 : 230).fixedSize(horizontal: true, vertical: false)
+                volumeButton
+            }.layoutPriority(1)
+            Button(action: showOutput) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let rate = model.outputReadback.rate {
+                        Text(verbatim: (model.outputReadback.isUSB ? "USB " : "") + museRateLabel(rate))
+                            .font(.caption.monospacedDigit()).fixedSize()
+                    }
+                    Text(model.outputReadback.deviceName ?? L10n.text("output.none"))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(minWidth: model.outputReadback.isUSB ? 94 : 62, maxWidth: 96, alignment: .leading)
+            }.buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("output.show"))
+                .accessibilityValue(outputDescription)
+                .help(outputDescription)
+            transport(L10n.text("player.releaseOutput"), model.outputIsExclusive ? "lock.fill" : "lock.open", model.pauseAndReleaseOutput)
+                .accessibilityValue(L10n.text(model.outputIsExclusive ? "status.exclusive" : "status.shared"))
+                .disabled(!model.canReleaseOutput)
+            Divider().frame(height: 20)
             Toggle(isOn: $queueOpen) {
                 Label(L10n.text("queue.title"), systemImage: "list.bullet")
                     .labelStyle(.iconOnly)
             }
-            .toggleStyle(.button)
+            .toggleStyle(.button).buttonStyle(.plain)
+            .foregroundStyle(queueOpen ? Color.museCoral : Color.primary)
             .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
-            outputControls.frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    private var outputDescription: String {
+        let output = model.outputReadback
+        let rate = output.rate.map { (output.isUSB ? "USB " : "") + museRateLabel($0) }
+        return [L10n.text("output.show"), output.deviceName, rate, model.signal]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder private var playbackButtons: some View {
         transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
         transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"),
                   model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
-            .font(nowPlaying ? .system(size: 36) : .title)
-            .foregroundStyle(nowPlaying ? Color.accentColor : Color.primary)
+            .font(.system(size: 36))
+            .foregroundStyle(Color.museCoral)
+            .background(Circle().fill(.white).frame(width: 26, height: 26))
         transport(L10n.text("player.next"), "forward.end.fill", model.next)
     }
 
@@ -150,9 +193,7 @@ struct MusePlayer: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(L10n.text("player.mode.\(model.playbackMode.rawValue)"))
             playbackButtons
-            transport(L10n.text("player.volume.help"), model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2")) {
-                showVolume.toggle()
-            }.popover(isPresented: $showVolume) { outputControls.padding() }
+            volumeButton
         }
         .font(.title3)
         .frame(maxWidth: .infinity)
@@ -172,44 +213,56 @@ struct MusePlayer: View {
         }
     }
 
-    private var outputControls: some View {
+    private var volumeButton: some View {
+        transport(L10n.text("player.volume.help"), model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2")) {
+            showVolume.toggle()
+        }.popover(isPresented: $showVolume) {
+            HStack(spacing: 16) {
+                volumeControls(width: 280)
+                outputDetails
+            }.padding()
+        }
+    }
+
+    private func volumeControls(width: CGFloat) -> some View {
         let fixed = model.fixedUSBVolume && !model.hardwareVolume
         let lockedLabel = L10n.text(fixed ? "volume.fixed.label" : "volume.hardware")
         let lockedHelp = L10n.text(fixed ? "volume.fixed.help" : "player.volume.hardware")
-        return HStack(spacing: 16) {
-            HStack(spacing: 5) {
-                Button(action: model.toggleMute) {
-                    Image(systemName: model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
-                        .frame(width: 20, height: 22).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel(model.volumeLocked ? lockedLabel : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
-                    .help(model.volumeLocked ? lockedHelp : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
-                Group {
-                    if let level = model.jackVolume {
-                        JackVolumeControl(value: level, commit: model.setJackVolume)
-                    } else {
-                        MuseVolumeControl(value: fixed ? 0 : model.volumeDecibels, range: MuseVolumeScale.range,
-                                          step: 1, fineStep: 0.1, unit: .decibels, muted: !fixed && model.volume == 0, live: true,
-                                          unavailableLabel: model.volumeLocked ? lockedLabel : nil,
-                                          commit: model.setVolumeDecibels)
+        return HStack(spacing: 5) {
+            Button(action: model.toggleMute) {
+                Image(systemName: model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
+                    .frame(width: 20, height: 22).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(model.volumeLocked ? lockedLabel : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+                .help(model.volumeLocked ? lockedHelp : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
+            Group {
+                if let level = model.jackVolume {
+                    JackVolumeControl(value: level, commit: model.setJackVolume)
+                } else {
+                    MuseVolumeControl(value: fixed ? 0 : model.volumeDecibels, range: MuseVolumeScale.range,
+                                      step: 1, fineStep: 0.1, unit: .decibels, muted: !fixed && model.volume == 0, live: true,
+                                      unavailableLabel: model.volumeLocked ? lockedLabel : nil,
+                                      commit: model.setVolumeDecibels)
+                }
+            }.frame(width: width)
+        }.foregroundStyle(.secondary).disabled(model.volumeLocked || model.preparingManagedJack)
+            .help(model.volumeLocked ? lockedHelp : L10n.text("player.volume.help"))
+    }
+
+    private var outputDetails: some View {
+        Button(action: showOutput) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(model.signal.isEmpty ? L10n.text("signal.none") : model.signal, systemImage: "waveform.path.ecg")
+                    .font(.caption.bold()).foregroundStyle(Color.accentColor)
+                HStack(spacing: 4) {
+                    Text(model.outputReadback.deviceName ?? L10n.text("output.none"))
+                    if let rate = model.outputReadback.rate {
+                        Text(verbatim: (model.outputReadback.isUSB ? "· USB " : "· ") + museRateLabel(rate))
+                            .fixedSize()
                     }
-                }.frame(width: 280)
-            }.foregroundStyle(.secondary).disabled(model.volumeLocked || model.preparingManagedJack)
-                .help(model.volumeLocked ? lockedHelp : L10n.text("player.volume.help"))
-            Button(action: showOutput) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label(model.signal.isEmpty ? L10n.text("signal.none") : model.signal, systemImage: "waveform.path.ecg")
-                        .font(.caption.bold()).foregroundStyle(Color.accentColor)
-                    HStack(spacing: 4) {
-                        Text(model.outputReadback.deviceName ?? L10n.text("output.none"))
-                        if let rate = model.outputReadback.rate {
-                            Text(verbatim: (model.outputReadback.isUSB ? "· USB " : "· ") + museRateLabel(rate))
-                                .fixedSize()
-                        }
-                    }.font(.caption).foregroundStyle(.secondary)
-                }.lineLimit(1).frame(minWidth: 86, idealWidth: 150, maxWidth: 190, alignment: .leading)
-            }.buttonStyle(.plain).help(L10n.text("output.show"))
-        }
+                }.font(.caption).foregroundStyle(.secondary)
+            }.lineLimit(1).frame(minWidth: 86, idealWidth: 150, maxWidth: 190, alignment: .leading)
+        }.buttonStyle(.plain).help(L10n.text("output.show"))
     }
 
     private func transport(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
@@ -227,7 +280,7 @@ private struct MusePlaybackProgress<Controls: View>: View {
 
     var body: some View {
         let position = draft ?? clock.seconds
-        VStack(spacing: 6) {
+        VStack(spacing: 3) {
             if let lyrics {
                 let line = lyrics.line(at: position)
                 Text(verbatim: line ?? " ").font(.body).lineLimit(1)
@@ -252,7 +305,13 @@ struct MuseTimeline: View {
         let canSeek = model.current != nil && duration.isFinite && duration > 0
         let end = canSeek ? duration : 1
         let position = min(end, max(0, seconds))
-        VStack(spacing: 2) {
+        let total = canSeek ? museTime(ceil(duration)) : "—"
+        HStack(spacing: 6) {
+            // Reserve the full timestamp width so dragging never shifts the track's coordinate space.
+            ZStack(alignment: .trailing) {
+                Text(total).hidden()
+                Text(museTime(canSeek && position == end ? ceil(end) : position))
+            }.fixedSize()
             GeometryReader { geometry in
                 let inset: CGFloat = 6
                 let width = max(1, geometry.size.width - 2 * inset)
@@ -261,7 +320,8 @@ struct MuseTimeline: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary).frame(height: 4)
                     Capsule().fill(Color.accentColor).frame(width: x, height: 4)
-                    Circle().fill(.primary).frame(width: 2 * inset)
+                    Circle().fill(.white).frame(width: 2 * inset)
+                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                         .overlay {
                             if timelineFocused {
                                 Circle().strokeBorder(Color.accentColor, lineWidth: 2)
@@ -300,12 +360,9 @@ struct MuseTimeline: View {
                 }
             }
             .disabled(!canSeek)
-            HStack {
-                Text(museTime(canSeek && position == end ? ceil(end) : position))
-                Spacer()
-                Text(canSeek ? museTime(ceil(duration)) : "—")
-            }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            Text(total).fixedSize()
         }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }
 
     private func cancelPendingScrub() {
@@ -317,6 +374,15 @@ struct MuseTimeline: View {
 
 struct MuseQueue: View {
     @EnvironmentObject var model: MuseModel
+
+    var body: some View {
+        // Row indices identify occurrences only within the same playback session.
+        MuseQueueList(model: model).id(model.queueSession)
+    }
+}
+
+private struct MuseQueueList: View {
+    @ObservedObject var model: MuseModel
     @State private var selection: Int?
 
     var body: some View {

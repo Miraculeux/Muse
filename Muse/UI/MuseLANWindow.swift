@@ -7,6 +7,14 @@ struct MuseLANWindow: View {
 
     var body: some View {
         ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                pairing.musePanelCard()
+                MuseUPnPPanel(upnp: upnp).musePanelCard()
+            }.padding(20)
+        }.frame(minWidth: 500, minHeight: 400)
+    }
+
+    private var pairing: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker(L10n.text("lan.role"), selection: Binding(get: { lan.role }, set: { lan.setRole($0, model: model) })) {
                 ForEach(LANRole.allCases, id: \.self) { role in
@@ -38,7 +46,6 @@ struct MuseLANWindow: View {
                     Label(L10n.text("lan.listening"), systemImage: "antenna.radiowaves.left.and.right")
                 }
             }
-            Spacer(minLength: 0)
             if !lan.trusted.isEmpty {
                 Menu(L10n.text("lan.forget")) {
                     ForEach(lan.trusted.keys.sorted(), id: \.self) { id in
@@ -46,8 +53,6 @@ struct MuseLANWindow: View {
                     }
                 }.fixedSize()
             }
-            MuseUPnPPanel(upnp: upnp)
-        }.padding(20)
-        }.frame(minWidth: 500, minHeight: 400)
+        }
     }
 }

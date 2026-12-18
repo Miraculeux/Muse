@@ -66,6 +66,7 @@ final class MuseModel: ObservableObject {
         didSet { updatePausedMediaKeys() }
     }
     private(set) var queueRevision: UInt64 = 0
+    private(set) var queueSession: UInt64 = 0
     @Published private(set) var upcoming: [Song] = [] {
         didSet { queueRevision &+= 1 }
     }
@@ -791,6 +792,7 @@ final class MuseModel: ObservableObject {
     func play(_ songs: [Song], at i: Int) {
         guard songs.indices.contains(i) else { return }
         let song = songs[i]
+        queueSession &+= 1
         history.removeAll(); playlist = songs
         shuffleAnchor = nil
         if playbackMode == .shuffle {

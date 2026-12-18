@@ -69,32 +69,44 @@ struct MuseApp: App {
         }
         Window(L10n.text("output.title"), id: "audio-output") {
             MuseOutputSettings().environmentObject(model).environmentObject(raatMonitor)
+                .musePanel(L10n.text("output.title"), icon: "hifispeaker.2")
+                .frame(minWidth: 420, minHeight: 360)
                 .environment(\.locale, locale)
         }
         .defaultSize(width: 500, height: 525)
         Window(L10n.text("output.preferences"), id: "playback-preferences") {
-            MusePlaybackPreferences().environmentObject(model).environment(\.locale, locale)
+            MusePlaybackPreferences().environmentObject(model)
+                .musePanel(L10n.text("output.preferences"), icon: "gearshape")
+                .frame(minWidth: 420, minHeight: 360)
+                .environment(\.locale, locale)
         }
         .defaultSize(width: 500, height: 525)
         Window(L10n.text("eq.title"), id: "headphone-eq") {
             MuseEQEditor(initial: model.eqPresets.active(on: model.eqOutputUID), outputUID: model.eqOutputUID)
+                .musePanel(L10n.text("eq.title"), icon: "slider.vertical.3")
                 .environmentObject(model).environment(\.locale, locale)
                 .onAppear { eqEditorOpen = true }
                 .onDisappear { eqEditorOpen = false }
         }
         .defaultSize(width: 620, height: 600)
         Window(L10n.text("lan.title"), id: "network-pairing") {
-            MuseLANWindow(lan: lan).environmentObject(model).environmentObject(upnp).environment(\.locale, locale)
+            MuseLANWindow(lan: lan).environmentObject(model).environmentObject(upnp)
+                .musePanel(L10n.text("lan.title"), icon: "network")
+                .environment(\.locale, locale)
         }
         .defaultSize(width: 620, height: 650)
-        Settings { LanguageSettings().environment(\.locale, locale) }
+        Settings {
+            LanguageSettings()
+                .musePanel(L10n.text("settings.language"), icon: "globe")
+                .environment(\.locale, locale)
+        }
     }
 
     private struct LanguageSettings: View {
         @AppStorage(LanguagePreference.key) private var preference = LanguagePreference.system.rawValue
 
         var body: some View {
-            Form {
+            VStack(alignment: .leading, spacing: 14) {
                 Picker(L10n.text("settings.language"), selection: Binding(get: { preference }, set: {
                     guard let choice = LanguagePreference(rawValue: $0) else { return }
                     choice.save(to: .standard)
@@ -104,8 +116,12 @@ struct MuseApp: App {
                     Text(L10n.text("settings.english")).tag(LanguagePreference.english.rawValue)
                     Text(L10n.text("settings.chinese")).tag(LanguagePreference.chinese.rawValue)
                 }
+                .pickerStyle(.segmented).labelsHidden()
                 Text(L10n.text("settings.systemMenus")).font(.callout).foregroundStyle(.secondary)
-            }.padding(20).frame(width: 420)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .musePanelCard()
+            .padding(20).frame(width: 440)
         }
     }
 }

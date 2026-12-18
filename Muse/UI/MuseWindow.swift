@@ -116,17 +116,23 @@ struct MuseWindow: View {
                     .toolbar(removing: .sidebarToggle)
             } detail: {
                 MuseQueueSplit(isPresented: queueOpen) { libraryDetail } panel: { queuePanel }
+                    .scrollContentBackground(.hidden)
+                    .background { MuseBackdrop().overlay(.white.opacity(0.23)) }
                     .navigationTitle(page?.title ?? L10n.text("browser.library"))
                     .toolbar { toolbar }
             }
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .toolbarVisibility(nowPlaying ? .hidden : .automatic, for: .windowToolbar)
             .opacity(nowPlaying ? 0 : 1)
             .disabled(nowPlaying)
             .allowsHitTesting(!nowPlaying)
             .accessibilityHidden(nowPlaying)
-            if !nowPlaying { Divider() }
             playerBar
         }
+        .background { MuseBackdrop() }
+        .preferredColorScheme(.light)
+        .accentColor(.museCoral)
+        .tint(.museCoral)
         .overlay(alignment: .top) {
             if nowPlaying, let message = model.notice, !message.isEmpty, message != hiddenNotice {
                 HStack {
@@ -196,6 +202,7 @@ struct MuseWindow: View {
             Divider()
             MuseQueue()
         }
+        .background(.ultraThinMaterial)
     }
 
     @ViewBuilder private var playerBar: some View {
@@ -297,8 +304,8 @@ struct MuseWindow: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(.teal)
-                Text("Muse").font(.system(.title2, design: .rounded).bold())
+                Image(systemName: "waveform").font(.title.bold()).foregroundStyle(Color.museCoral)
+                Text("Muse").font(.system(size: 22, weight: .bold, design: .rounded))
             }.padding(.horizontal, 18).padding(.vertical, 16)
             List(selection: Binding(get: { selectedDevice.map(MuseSidebarItem.device) ?? page.map(MuseSidebarItem.page) }, set: { item in
                 if case let .device(id) = item { selectedDevice = id; return }
@@ -312,36 +319,16 @@ struct MuseWindow: View {
                     Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2").tag(MuseSidebarItem.page(.albums))
                     Label(L10n.text("browser.artists"), systemImage: "person.2").tag(MuseSidebarItem.page(.artists))
                     Label(MuseTrackScope.all.title, systemImage: "music.note.list").tag(MuseSidebarItem.page(.tracks(.all)))
-                    formatLinks(peer: nil)
                     Label(MuseTrackScope.recent.title, systemImage: "clock").tag(MuseSidebarItem.page(.tracks(.recent)))
-                    Label(MuseTrackScope.frequent.title, systemImage: "chart.bar").tag(MuseSidebarItem.page(.tracks(.frequent)))
-                    Label(L10n.text("lists.title"), systemImage: "music.note.list").tag(MuseSidebarItem.page(.playlists))
-                    ForEach(sidebarDevices, id: \.self) { id in
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { expandedLibraries.contains(id) },
-                            set: { if $0 { expandedLibraries.insert(id) } else { expandedLibraries.remove(id) } }
-                        )) {
-                            Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2")
-                                .tag(MuseSidebarItem.page(.remoteAlbums(id)))
-                            Label(L10n.text("browser.artists"), systemImage: "person.2")
-                                .tag(MuseSidebarItem.page(.remoteArtists(id)))
-                            formatLinks(peer: id)
-                        } label: {
-                            Label(lan.name(id), systemImage: "desktopcomputer")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                                .overlay {
-                                    CoverPointerTarget { count in
-                                        selectedDevice = id
-                                        guard count == 2 else { return }
-                                        if expandedLibraries.contains(id) { expandedLibraries.remove(id) }
-                                        else { expandedLibraries.insert(id) }
-                                    }.accessibilityHidden(true)
-                                }.tag(MuseSidebarItem.device(id))
-                                .contextMenu {
-                                    Button(L10n.text("lan.rename")) { alias = lan.name(id); renameID = id }
-                                }
-                        }
+                    Label(MuseTrackScope.frequent.title, systemImage: "star").tag(MuseSidebarItem.page(.tracks(.frequent)))
+                }
+                Section(L10n.text("browser.formats")) { formatLinks(peer: nil) }
+                Section(L10n.text("lists.title")) {
+                    Label(L10n.text("browser.playlists"), systemImage: "heart").tag(MuseSidebarItem.page(.playlists))
+                }
+                if !sidebarDevices.isEmpty {
+                    Section(L10n.text("browser.devices")) {
+                        deviceLinks
                     }
                 }
                 Section(L10n.text("folder.section")) {
@@ -361,9 +348,40 @@ struct MuseWindow: View {
                     }
                 }
             }.listStyle(.sidebar)
-            Divider()
-            Button { model.addFolder() } label: { Label(L10n.text("menu.add"), systemImage: "folder.badge.plus") }
-                .buttonStyle(.plain).padding(14).disabled(model.busy != nil)
+                .scrollContentBackground(.hidden)
+                .labelStyle(MuseSidebarLabelStyle())
+            Button { model.addFolder() } label: { Label(L10n.text("menu.add"), systemImage: "plus") }
+                .buttonStyle(.plain).padding(.horizontal, 20).padding(.vertical, 16).disabled(model.busy != nil)
+        }
+    }
+
+    private var deviceLinks: some View {
+        ForEach(sidebarDevices, id: \.self) { id in
+            DisclosureGroup(isExpanded: Binding(
+                get: { expandedLibraries.contains(id) },
+                set: { if $0 { expandedLibraries.insert(id) } else { expandedLibraries.remove(id) } }
+            )) {
+                Label(L10n.text("browser.albums"), systemImage: "square.grid.2x2")
+                    .tag(MuseSidebarItem.page(.remoteAlbums(id)))
+                Label(L10n.text("browser.artists"), systemImage: "person.2")
+                    .tag(MuseSidebarItem.page(.remoteArtists(id)))
+                formatLinks(peer: id)
+            } label: {
+                Label(lan.name(id), systemImage: "desktopcomputer")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        CoverPointerTarget { count in
+                            selectedDevice = id
+                            guard count == 2 else { return }
+                            if expandedLibraries.contains(id) { expandedLibraries.remove(id) }
+                            else { expandedLibraries.insert(id) }
+                        }.accessibilityHidden(true)
+                    }.tag(MuseSidebarItem.device(id))
+                    .contextMenu {
+                        Button(L10n.text("lan.rename")) { alias = lan.name(id); renameID = id }
+                    }
+            }
         }
     }
 
@@ -380,19 +398,22 @@ struct MuseWindow: View {
                 Label(L10n.text("sidebar.toggle"), systemImage: "sidebar.left")
             }.help(L10n.text("sidebar.toggle"))
         }
-        ToolbarItemGroup {
+        ToolbarItem(placement: .navigation) {
             Group {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField(L10n.text("search.hint"), text: $query).textFieldStyle(.plain)
-                        .focused($searching).frame(width: 158)
+                        .focused($searching).frame(minWidth: 145, idealWidth: 220, maxWidth: 260)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).accessibilityLabel(L10n.text("search.clear"))
                     }
-                }.padding(.horizontal, 8).padding(.vertical, 5)
+                }.padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.primary.opacity(0.06), in: Capsule())
                     .background { Button(L10n.text("search.title")) { searching = true }.keyboardShortcut("f").hidden() }
             }
+        }
+        ToolbarItemGroup {
             Button { model.rescan() } label: { Label(L10n.text("library.rescan"), systemImage: "arrow.clockwise") }
                 .disabled(model.busy != nil || model.roots.isEmpty).help(L10n.text("library.rescan.help"))
             Button { openWindow(id: "audio-output") } label: { Label(L10n.text("output.title"), systemImage: "hifispeaker.2") }
@@ -457,18 +478,10 @@ struct MuseWindow: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if matches.isEmpty { MuseNoResults() }
                     else {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(L10n.text("browser.albums")).font(.largeTitle.bold())
-                            Spacer()
-                            Picker(L10n.text("album.sort"), selection: $albumSort) {
-                                ForEach(MuseAlbumSort.allCases, id: \.self) { sort in
-                                    Text(L10n.text("album.sort.\(sort.rawValue)")).tag(sort)
-                                }
-                            }.pickerStyle(.menu).fixedSize()
-                            Text(L10n.text("library.albums.count", "\(matches.count)")).foregroundStyle(.secondary)
-                        }.padding(.horizontal, 20).padding(.top, 16)
+                        MuseAlbumHeading(count: matches.count, sort: $albumSort)
                         MuseCoverWall(items: matches, active: detail == nil && !searching,
-                                      cover: \.cover, title: \.title, subtitle: \.artist, play: { album in
+                                      cover: \.cover, title: \.title, subtitle: \.artist,
+                                      currentID: currentAlbumID, play: { album in
                             let songs = album.defaultSongs
                             guard let first = songs.first else { return }
                             if let peer { lan.play(songs, starting: first, from: peer) }
@@ -501,10 +514,97 @@ struct MuseWindow: View {
         }
     }
 
+    private var currentAlbumID: String? {
+        guard let song = model.current, song.sourcePeer == page?.peer else { return nil }
+        return song.url.isFileURL ? song.albumID : song.url.deletingLastPathComponent().absoluteString
+    }
+
     private func leaveAlbum() { albumID = nil; query = wallQuery }
 }
 
+private struct MuseSidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 9) {
+            configuration.icon.font(.system(size: 15)).frame(width: 18)
+            configuration.title.font(.system(size: 14)).lineLimit(1)
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+extension View {
+    func musePanel(_ title: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(Color.museCoral)
+                    .frame(width: 40, height: 40)
+                    .background(.white.opacity(0.62), in: Circle())
+                    .accessibilityHidden(true)
+                Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 20).padding(.top, 14)
+            self.scrollContentBackground(.hidden)
+        }
+        .background { MuseBackdrop().overlay(.white.opacity(0.23)) }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .preferredColorScheme(.light)
+        .accentColor(.museCoral)
+        .tint(.museCoral)
+    }
+
+    func musePanelCard() -> some View {
+        self.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(.white.opacity(0.48), in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.6)) }
+    }
+}
+
+private struct MuseAlbumHeading: View {
+    let count: Int
+    @Binding var sort: MuseAlbumSort
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L10n.text("browser.albums")).font(.system(size: 32, weight: .bold))
+                    .minimumScaleFactor(0.6)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        Text(L10n.text("library.albums.count", "\(count)")).foregroundStyle(.secondary)
+                        sortPicker
+                    }
+                    sortPicker
+                    Menu {
+                        sortPicker
+                    } label: {
+                        Label(L10n.text("album.sort"), systemImage: "arrow.up.arrow.down").labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().help(L10n.text("album.sort"))
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 24)
+        .frame(height: 108)
+        .clipped()
+    }
+
+    private var sortPicker: some View {
+        Picker(L10n.text("album.sort"), selection: $sort) {
+            ForEach(MuseAlbumSort.allCases, id: \.self) { value in
+                Text(L10n.text("album.sort.\(value.rawValue)")).tag(value)
+            }
+        }.pickerStyle(.menu).labelsHidden().fixedSize()
+    }
+}
+
 private let museSidebarMinimumWidth: CGFloat = 168
+private let museQueueMinimumWidth: CGFloat = 238
+private let musePreferredLibraryMinimumWidth: CGFloat = 282
 private let musePanelMaximumWidth: CGFloat = 400
 
 struct MuseSidebarDragPolicy: NSViewRepresentable {
@@ -571,55 +671,59 @@ struct MuseSidebarDragPolicy: NSViewRepresentable {
     func updateNSView(_ view: Probe, context: Context) { view.scheduleUpdate() }
 }
 
+extension EnvironmentValues {
+    @Entry var museQueuePresented = false
+}
+
 struct MuseQueueSplit<Detail: View, Panel: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var width = musePanelMaximumWidth
-    @State private var revealing = false
     let isPresented: Bool
     @ViewBuilder let detail: () -> Detail
     @ViewBuilder let panel: () -> Panel
 
     var body: some View {
-        HStack(spacing: 0) {
+        GeometryReader { geometry in
+            let limit = max(museQueueMinimumWidth, geometry.size.width - musePreferredLibraryMinimumWidth)
+            let panelWidth = min(width, limit)
+            // Only the panel slides. Intermediate widths would repeatedly reflow the album grid.
             detail().frame(maxWidth: .infinity, maxHeight: .infinity)
-            ZStack {
-                if isPresented || revealing {
-                    panel().modifier(MuseQueueResize(width: $width))
+                .environment(\.museQueuePresented, isPresented)
+                .padding(.trailing, isPresented ? panelWidth : 0)
+                .overlay(alignment: .trailing) {
+                    ZStack(alignment: .trailing) {
+                        if isPresented {
+                            panel().modifier(MuseQueueResize(width: $width, limit: limit))
+                            .transition(.move(edge: .trailing))
+                        }
+                    }
+                    .frame(width: panelWidth, alignment: .trailing)
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .allowsHitTesting(isPresented)
+                    .accessibilityHidden(!isPresented)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isPresented)
+                    .onChange(of: isPresented) { _, open in
+                        if !open { width = musePanelMaximumWidth }
+                    }
                 }
-            }
-            .modifier(MuseQueueReveal(width: isPresented ? width : 0))
-            .allowsHitTesting(isPresented)
-            .accessibilityHidden(!isPresented)
-            .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { revealing = $0 }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isPresented)
-        .onChange(of: isPresented) { _, open in
-            if open { width = musePanelMaximumWidth }
-        }
-    }
-}
-
-private struct MuseQueueReveal: ViewModifier, Animatable {
-    var width: CGFloat
-    var animatableData: CGFloat {
-        get { width }
-        set { width = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        content.frame(width: width, alignment: .leading).clipped()
     }
 }
 
 struct MuseQueueResize: ViewModifier {
-    static func width(start: CGFloat, translation: CGFloat) -> CGFloat {
-        min(musePanelMaximumWidth, max(238, start - translation))
+    static func width(start: CGFloat, translation: CGFloat, limit: CGFloat = musePanelMaximumWidth) -> CGFloat {
+        let visible = min(start, limit)
+        let proposed = min(limit, musePanelMaximumWidth, max(museQueueMinimumWidth, visible - translation))
+        // A click or a drag against the automatic limit must not overwrite the preferred width.
+        return proposed == visible ? start : proposed
     }
     @Binding var width: CGFloat
+    let limit: CGFloat
     @State private var dragStart: CGFloat?
 
     func body(content: Content) -> some View {
-        content.frame(width: width)
+        content.frame(width: min(width, limit))
             .overlay(alignment: .leading) {
                 Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
                     .frame(width: 8).contentShape(Rectangle())
@@ -630,7 +734,7 @@ struct MuseQueueResize: ViewModifier {
                         .onChanged { value in
                             let start = dragStart ?? width
                             dragStart = start
-                            width = Self.width(start: start, translation: value.translation.width)
+                            width = Self.width(start: start, translation: value.translation.width, limit: limit)
                         }
                         .onEnded { _ in dragStart = nil })
             }

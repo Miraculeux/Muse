@@ -6,6 +6,97 @@ import Vision
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testTrackTableLeavesEmptyRowsTransparent() async throws {
+        let model = MuseModel(activate: false, deviceProvider: { [] })
+        let songs = (1...4).map(song)
+        let content = MuseTrackTable(songs, model: model, albumOrder: true)
+            .environmentObject(UPnPModel()).environmentObject(MusePlaylists())
+            .background { MuseBackdrop() }.preferredColorScheme(.light).tint(.museCoral)
+        let controller = NSHostingController(rootView: content)
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 1040, height: 550))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(250))
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        let tracks = try XCTUnwrap(table(in: controller.view))
+        XCTAssertEqual(tracks.numberOfRows, songs.count)
+        XCTAssertFalse(tracks.usesAlternatingRowBackgroundColors)
+        XCTAssertGreaterThanOrEqual(tracks.rect(ofRow: 0).height, 36)
+    }
+
+    @MainActor func testPlayerTrackInfoOpensNowPlayingWithoutChangingTrack() async throws {
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { preferences.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let model = MuseModel(preferences: preferences, directory: directory, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let track = song(1)
+        model.play([track], from: track)
+        var expanded = false
+        let root = MusePlayer(queueOpen: .constant(false),
+                              nowPlaying: Binding(get: { expanded }, set: { expanded = $0 }),
+                              showOutput: {}, openAlbum: { _ in }, canOpenAlbum: false, remoteLyrics: nil)
+            .environmentObject(model)
+        let controller = NSHostingController(rootView: root)
+        let window = NSWindow(contentViewController: controller)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        for width: CGFloat in [1180, 850] {
+            expanded = false
+            window.setContentSize(NSSize(width: width, height: 108))
+            try await Task.sleep(for: .milliseconds(120))
+            let point = controller.view.convert(NSPoint(x: 94, y: 54), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+            XCTAssertTrue(expanded, "Track info did not open Now Playing at width \(width)")
+            XCTAssertEqual(model.current?.id, track.id)
+            XCTAssertFalse(model.playing)
+        }
+    }
+
+    @MainActor func testLongTrackTimelineKeepsStableOriginAcrossMinuteAndHourBoundaries() throws {
+        struct Timeline: View {
+            let model: MuseModel
+            let seconds: Double
+            @GestureState private var draft: Double?
+            var body: some View {
+                MuseTimeline(model: model, duration: model.playbackClock.duration, seconds: draft ?? seconds, draft: $draft)
+            }
+        }
+        let suite = UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { preferences.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let model = MuseModel(preferences: preferences, directory: directory, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let track = Song(url: directory.appendingPathComponent("Long.flac"), title: "Long", artist: "", album: "",
+                         albumArtist: "", disc: 1, number: 1, duration: 7200, rate: 44100, channels: 2, cover: nil, sacd: nil)
+        model.play([track], from: track)
+        func origin(_ seconds: Double) throws -> Int {
+            let view = NSHostingView(rootView: Timeline(model: model, seconds: seconds)
+                .frame(width: 360, height: 30).accentColor(.red).background(.white))
+            view.frame.size = view.fittingSize
+            view.layoutSubtreeIfNeeded()
+            let pixels = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: pixels)
+            return try XCTUnwrap((0..<pixels.pixelsWide).first { x in
+                guard let color = pixels.colorAt(x: x, y: pixels.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+                return color.redComponent - color.greenComponent > 0.5
+            })
+        }
+        XCTAssertEqual(try origin(599), try origin(600))
+        XCTAssertEqual(try origin(3599), try origin(3600))
+    }
+
     @MainActor func testEmptyTrackPagesFillSpaceBelowNotice() async throws {
         let model = MuseModel(activate: false)
         let index = MuseSearchIndex(tracks: [])
@@ -374,6 +465,9 @@ final class LibraryTests: XCTestCase {
     @MainActor func testDraggingPastQueueMinimumStopsWithoutCollapsing() {
         XCTAssertEqual(MuseQueueResize.width(start: 400, translation: 600), 238)
         XCTAssertEqual(MuseQueueResize.width(start: 238, translation: -50), 288)
+        XCTAssertEqual(MuseQueueResize.width(start: 400, translation: 0, limit: 290), 400)
+        XCTAssertEqual(MuseQueueResize.width(start: 400, translation: -20, limit: 290), 400)
+        XCTAssertEqual(MuseQueueResize.width(start: 400, translation: 20, limit: 290), 270)
     }
 
     @MainActor func testWindowQueueLayoutSurvivesRepeatedPresentation() async throws {
@@ -405,15 +499,16 @@ final class LibraryTests: XCTestCase {
         window.setContentSize(NSSize(width: 1180, height: 760))
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        for width in [1180, 850, 1470] {
+        for width in [1180, 850, 660, 1470] {
             window.setContentSize(NSSize(width: width, height: 760))
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(60))
             let closedWidth = try XCTUnwrap(state.detailWidths.last)
+            let panelWidth = min(400, max(238, closedWidth - 282))
             for open in [true, false] {
                 state.detailWidths = []
                 state.open = open
-                let expected = closedWidth - (open ? 400 : 0)
+                let expected = closedWidth - (open ? panelWidth : 0)
                 let deadline = ContinuousClock.now.advanced(by: .seconds(2))
                 repeat {
                     try await Task.sleep(for: .milliseconds(20))
@@ -422,11 +517,9 @@ final class LibraryTests: XCTestCase {
                     && ContinuousClock.now < deadline
                 XCTAssertEqual(state.visible, open)
                 XCTAssertEqual(try XCTUnwrap(state.detailWidths.last), expected, accuracy: 1)
-                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                    XCTAssertTrue(state.detailWidths.contains { $0 > closedWidth - 399 && $0 < closedWidth - 1 },
-                                  "The library must resize through intermediate widths, not jump by 400 points")
-                }
-                if open { XCTAssertEqual(state.panelWidth, 400, accuracy: 1) }
+                XCTAssertTrue(state.detailWidths.allSatisfy { abs($0 - expected) <= 1 },
+                              "The album wall must not reflow through intermediate widths: \(state.detailWidths)")
+                if open { XCTAssertEqual(state.panelWidth, panelWidth, accuracy: 1) }
             }
         }
     }
@@ -1420,6 +1513,55 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(model.current, a)
     }
 
+    @MainActor func testPlayingAnotherAlbumReplacesVisibleQueue() async throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        func album(_ title: String, count: Int) -> MuseAlbum {
+            MuseAlbum(id: title, songs: (1...count).map { number in
+                Song(url: URL(fileURLWithPath: "/test/\(title)/\(number).flac"), title: "\(title) \(number)",
+                     artist: "artist", album: title, albumArtist: "artist", disc: 1, number: number,
+                     duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil)
+            })
+        }
+        let first = album("月出", count: 4)
+        let second = album("呸", count: 10)
+        model.play(first.defaultSongs, from: try XCTUnwrap(first.defaultSongs.first))
+        model.next()
+        let window = NSWindow(contentViewController: NSHostingController(rootView: MuseQueue().environmentObject(model)))
+        window.setContentSize(NSSize(width: 400, height: 650))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { table(in: $0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        let original = try XCTUnwrap(window.contentView.flatMap(table(in:)))
+        XCTAssertEqual(original.numberOfRows, 4)
+        original.selectRowIndexes([2], byExtendingSelection: false)
+        try await Task.sleep(for: .milliseconds(50))
+        model.play(second.defaultSongs, from: try XCTUnwrap(second.defaultSongs.first))
+        try await Task.sleep(for: .milliseconds(300))
+        let visible = try XCTUnwrap(window.contentView.flatMap(table(in:)))
+        XCTAssertEqual(model.queueRows, second.defaultSongs)
+        XCTAssertEqual(visible.numberOfRows, second.defaultSongs.count)
+        XCTAssertEqual(visible.selectedRow, -1)
+        let revision = model.queueRevision
+        visible.selectRowIndexes([3], byExtendingSelection: false)
+        try await Task.sleep(for: .milliseconds(50))
+        let third = album("Third", count: 10)
+        model.play(third.defaultSongs, at: 0)
+        try await Task.sleep(for: .milliseconds(150))
+        let replacement = try XCTUnwrap(window.contentView.flatMap(table(in:)))
+        XCTAssertEqual(replacement.selectedRow, -1)
+        model.removeQueued(at: [3], revision: revision)
+        XCTAssertEqual(model.queueRows, third.defaultSongs)
+        model.enqueue(first.defaultSongs, next: false)
+        XCTAssertEqual(model.queueRows, third.defaultSongs + first.defaultSongs)
+    }
+
     @MainActor func testUnifiedQueueDoubleClickPlaysTheClickedOccurrence() async throws {
         let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -1828,6 +1970,41 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(playbackActivities, 1)
         model.shutdown()
         XCTAssertEqual(playbackActivities, 0)
+    }
+
+    @MainActor func testAlbumCardsKeepTheirWidthWhenSidebarWidensWithQueueOpen() async throws {
+        let albums = (1...6).map { MuseAlbum(id: "\($0)", songs: [], directoryName: "\($0)") }
+        let split = MuseQueueSplit(isPresented: true) {
+            MuseCoverWall(items: albums, active: true, cover: \.cover, title: \.directoryName,
+                          subtitle: { _ in "" }) { _ in }
+        } panel: { Color.clear }
+        let controller = NSHostingController(rootView: split)
+        let window = NSWindow(contentViewController: controller)
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func cards(in view: NSView) -> [CGRect] {
+            if let target = view as? CoverPointerTarget.Surface {
+                return [target.convert(target.bounds, to: controller.view)]
+            }
+            return view.subviews.flatMap { cards(in: $0) }
+        }
+        var widths: [CGFloat] = []
+        for sidebar in [168, 203, 204, 205, 256, 400, 168] {
+            window.setContentSize(NSSize(width: 1180 - sidebar, height: 760))
+            try await Task.sleep(for: .milliseconds(100))
+            let frames = cards(in: controller.view)
+            let left = try XCTUnwrap(frames.map(\.minX).min())
+            XCTAssertEqual(left, 24, accuracy: 1, "Sidebar: \(sidebar)")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(frames.map(\.maxX).max()), controller.view.bounds.width - 400 - 24)
+            widths.append(contentsOf: frames.map(\.width))
+        }
+        window.setContentSize(NSSize(width: 850 - 400, height: 760))
+        try await Task.sleep(for: .milliseconds(100))
+        let narrow = cards(in: controller.view)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(narrow.map(\.maxX).max()), 850 - 400 - 238 - 24)
+        widths.append(contentsOf: narrow.map(\.width))
+        XCTAssertGreaterThan(try XCTUnwrap(widths.first), 0)
+        XCTAssertEqual(Set(widths).count, 1, "Album widths: \(widths)")
     }
 
     @MainActor func testAlbumCardContextMenuTargetsClickedAlbum() throws {

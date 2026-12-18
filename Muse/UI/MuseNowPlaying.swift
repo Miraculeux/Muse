@@ -72,8 +72,19 @@ struct MuseNowPlaying<Controls: View>: View {
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .clipped()
         }
-        .background {
-            MeshGradient(width: 3, height: 3, points: [
+        .background { MuseBackdrop() }
+        .accentColor(.museCoral)
+        .environment(\.colorScheme, .light)
+    }
+}
+
+extension Color {
+    static let museCoral = Color(red: 0.94, green: 0.27, blue: 0.34)
+}
+
+struct MuseBackdrop: View {
+    var body: some View {
+        MeshGradient(width: 3, height: 3, points: [
                 [0, 0], [0.5, 0], [1, 0],
                 [0, 0.5], [0.42, 0.52], [1, 0.5],
                 [0, 1], [0.5, 1], [1, 1]
@@ -81,10 +92,9 @@ struct MuseNowPlaying<Controls: View>: View {
                 Color(red: 1, green: 0.92, blue: 0.91), Color(red: 0.98, green: 0.84, blue: 0.86), .pink.opacity(0.38),
                 .indigo.opacity(0.20), .purple.opacity(0.16), Color(red: 1, green: 0.84, blue: 0.84),
                 .blue.opacity(0.22), Color(red: 0.96, green: 0.89, blue: 0.93), Color(red: 1, green: 0.93, blue: 0.92)
-            ]).background(.white).ignoresSafeArea()
-        }
-        .accentColor(Color(red: 0.91, green: 0.24, blue: 0.32))
-        .environment(\.colorScheme, .light)
+            ])
+            .background(.white)
+            .ignoresSafeArea()
     }
 }
 

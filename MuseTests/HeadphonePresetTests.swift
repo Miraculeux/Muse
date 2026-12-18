@@ -4,7 +4,7 @@ import SwiftUI
 @testable import Muse
 
 final class HeadphonePresetTests: XCTestCase {
-    @MainActor func testEQAndNetworkOpenAsIndependentWindows() async throws {
+    @MainActor func testToolPanelsOpenAsIndependentWindows() async throws {
         let menu = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "EQ")?.submenu)
         menu.update()
         let edit = menu.indexOfItem(withTitle: L10n.text("eq.edit"))
@@ -14,10 +14,12 @@ final class HeadphonePresetTests: XCTestCase {
         func visibleWindow(_ id: String) async throws -> NSWindow {
             let limit = ContinuousClock.now.advanced(by: .seconds(3))
             func find() -> NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == id && $0.isVisible } }
-            while find() == nil, ContinuousClock.now < limit {
+            while find()?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .aqua, ContinuousClock.now < limit {
                 try await Task.sleep(for: .milliseconds(25))
             }
-            return try XCTUnwrap(find())
+            let panel = try XCTUnwrap(find())
+            XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .aqua, id)
+            return panel
         }
         let eq = try await visibleWindow("headphone-eq")
         defer { eq.performClose(nil) }
@@ -44,6 +46,18 @@ final class HeadphonePresetTests: XCTestCase {
         while frontPanel() !== eq, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(frontPanel() === eq)
         XCTAssertTrue(network.isVisible)
+        for (key, id) in [("output.title", "audio-output"), ("output.preferences", "playback-preferences")] {
+            windows.update()
+            let index = windows.indexOfItem(withTitle: L10n.text(key))
+            guard index >= 0 else { return XCTFail("Missing window command: \(id)") }
+            windows.performActionForItem(at: index)
+            let panel = try await visibleWindow(id)
+            defer { panel.performClose(nil) }
+            XCTAssertNil(panel.sheetParent)
+            XCTAssertGreaterThanOrEqual(panel.contentMinSize.width, 420, id)
+            XCTAssertGreaterThanOrEqual(panel.contentMinSize.height, 360, id)
+            XCTAssertTrue(eq.isVisible && network.isVisible)
+        }
     }
 
     func testPresetsAreHeadphoneSpecificAndRememberedPerOutput() throws {

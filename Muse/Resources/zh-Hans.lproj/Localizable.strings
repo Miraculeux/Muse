@@ -95,6 +95,9 @@
 "common.busy" = "正在处理…";
 "common.dismiss" = "关闭提示";
 "browser.library" = "资料库";
+"browser.formats" = "音源格式";
+"browser.devices" = "设备";
+"browser.playlists" = "收藏与歌单";
 "queue.title" = "播放队列";
 "queue.hide" = "收起播放队列";
 "sidebar.toggle" = "显示或收起曲库侧栏";
@@ -139,6 +142,7 @@
 "tracks.count" = "%1$@ 首曲目";
 "tracks.title" = "曲目";
 "tracks.current" = "当前曲目";
+"album.current" = "当前专辑";
 "tracks.artist" = "艺术家";
 "tracks.album" = "专辑";
 "tracks.disc" = "碟";
@@ -268,7 +272,6 @@
 "signal.none" = "暂无信号";
 "output.none" = "无可用输出";
 "output.show" = "查看信号路径与输出设备";
-"player.now" = "正在播放";
 "queue.empty" = "队列为空";
 "queue.empty.help" = "在曲目上点按右键，选择「下一首播放」或「加入队尾」。";
 "queue.upcoming" = "接下来 · %1$@ 首";

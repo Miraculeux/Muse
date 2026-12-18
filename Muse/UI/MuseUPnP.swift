@@ -31,7 +31,6 @@ struct MuseUPnPPanel: View {
     @ObservedObject var upnp: UPnPModel
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Divider()
             Text(L10n.text("upnp.title")).font(.headline)
             Toggle(L10n.text("upnp.enable"), isOn: Binding(get: { upnp.enabled }, set: upnp.setEnabled))
             Text(L10n.text("upnp.privacy")).font(.caption).foregroundStyle(.secondary)

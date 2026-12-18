@@ -95,6 +95,9 @@
 "common.busy" = "Working…";
 "common.dismiss" = "Dismiss notice";
 "browser.library" = "Library";
+"browser.formats" = "Audio Formats";
+"browser.devices" = "Devices";
+"browser.playlists" = "Favorites & Playlists";
 "queue.title" = "Play Queue";
 "queue.hide" = "Hide queue";
 "sidebar.toggle" = "Show or hide library sidebar";
@@ -139,6 +142,7 @@
 "tracks.count" = "Tracks: %1$@";
 "tracks.title" = "Track";
 "tracks.current" = "Current track";
+"album.current" = "Current album";
 "tracks.artist" = "Artist";
 "tracks.album" = "Album";
 "tracks.disc" = "Disc";
@@ -268,7 +272,6 @@
 "signal.none" = "No signal";
 "output.none" = "No available output";
 "output.show" = "Show signal path and output device";
-"player.now" = "Now playing";
 "queue.empty" = "Queue is empty";
 "queue.empty.help" = "Right-click a track and choose Play Next or Add to End of Queue.";
 "queue.upcoming" = "Up Next · %1$@";

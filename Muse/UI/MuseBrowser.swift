@@ -32,31 +32,20 @@ struct MuseTrackTable: View {
         let key = SortKey(songs: songs, order: order, locale: L10n.current.locale)
         let rows = order.isEmpty ? songs : sortedRows
         VStack(spacing: 0) {
-            HStack {
-                Button {
-                    if let first = rows.first { play(rows, first) }
-                } label: { Label(L10n.text("tracks.playAll"), systemImage: "play.fill") }
-                .buttonStyle(.borderedProminent)
-                Menu {
-                    Button(L10n.text("tracks.nextAll")) { model.enqueue(rows, next: true) }
-                    Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
-                } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
-                .fixedSize()
-                if songs.first?.url.isFileURL != false { MuseUPnPMenu(songs: rows).fixedSize() }
-                Spacer()
-                Text(L10n.text("tracks.count", "\(rows.count)")).font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                actions(rows).labelStyle(.titleAndIcon)
+                actions(rows).labelStyle(.iconOnly)
             }
-            .padding(.horizontal, 18).padding(.vertical, 10)
+            .padding(.horizontal, 24).padding(.vertical, 12)
             .disabled(rows.isEmpty)
-            Divider()
             Table(of: Song.self, selection: $selection, sortOrder: $order) {
                 TableColumn(L10n.text("tracks.title"), value: \.museTitle) { song in
                     HStack(spacing: 7) {
                         if currentID == song.id {
-                            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Color.accentColor)
+                            Image(systemName: "waveform").font(.headline).foregroundStyle(Color.museCoral)
                                 .accessibilityLabel(L10n.text("tracks.current"))
                         }
-                        Text(song.museTitle).lineLimit(1)
+                        Text(song.museTitle).fontWeight(currentID == song.id ? .semibold : .regular).lineLimit(1)
                         MuseFormatBadge(song: song)
                         if let count = displayedCounts?[song.id] {
                             Text(L10n.text("library.playCount", "\(count)")).font(.caption).foregroundStyle(.secondary)
@@ -67,7 +56,9 @@ struct MuseTrackTable: View {
                         if let area = song.area, !area.isEmpty {
                             Text(museAreaName(area)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                    }.help([song.museFormat, song.url.path].joined(separator: "\n"))
+                    }
+                    .frame(minHeight: 36)
+                    .help([song.museFormat, song.url.path].joined(separator: "\n"))
                 }.width(min: 140, ideal: 220)
                 TableColumn(L10n.text("tracks.artist"), value: \.museArtist).width(min: 75, ideal: 140)
                 TableColumn(L10n.text("tracks.album"), value: \.museAlbum).width(min: 75, ideal: 150)
@@ -81,7 +72,12 @@ struct MuseTrackTable: View {
                     .width(66)
                 TableColumn(L10n.text("tracks.sampleRate"), value: \.rate) { Text($0.museSampleRate ?? "—") }
                     .width(100)
-                TableColumn(L10n.text("tracks.fileType"), value: \.museFileType).width(78)
+                TableColumn(L10n.text("tracks.fileType"), value: \.museFileType) { song in
+                    Text(verbatim: song.museFileType)
+                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                }.width(78)
             } rows: {
                 ForEach(rows) { song in
                     TableRow(song).contextMenu {
@@ -100,11 +96,17 @@ struct MuseTrackTable: View {
                     }
                 }
             }
+            .tableStyle(.inset)
+            .alternatingRowBackgrounds(.disabled)
+            .scrollContentBackground(.hidden)
             .contextMenu(forSelectionType: String.self) { _ in EmptyView() } primaryAction: { ids in
                 if let first = rows.first(where: { ids.contains($0.id) }) {
                     play(rows, first)
                 }
             }
+            .background(.white.opacity(0.18))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 12).padding(.bottom, 12)
         }
         .disabled(!order.isEmpty && sortedKey != key)
         .task(id: key) {
@@ -118,6 +120,33 @@ struct MuseTrackTable: View {
             }
         }
     }
+
+    private func actions(_ rows: [Song]) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                if let first = rows.first { play(rows, first) }
+            } label: {
+                Label(L10n.text("tracks.playAll"), systemImage: "play.fill")
+                    .font(.headline).foregroundStyle(.white)
+                    .padding(.horizontal, 14).frame(height: 30)
+                    .background(Color.museCoral, in: Capsule())
+            }
+            .buttonStyle(.plain).help(L10n.text("tracks.playAll"))
+            Menu {
+                Button(L10n.text("tracks.nextAll")) { model.enqueue(rows, next: true) }
+                Button(L10n.text("tracks.queueAll")) { model.enqueue(rows, next: false) }
+            } label: { Label(L10n.text("tracks.enqueue"), systemImage: "text.badge.plus") }
+            .fixedSize().help(L10n.text("tracks.enqueue"))
+            if songs.first?.url.isFileURL != false {
+                MuseUPnPMenu(songs: rows).fixedSize().help(L10n.text("upnp.playOn"))
+            }
+            Spacer(minLength: 0)
+            Text(L10n.text("tracks.count", "\(rows.count)"))
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+    }
+
     private func play(_ songs: [Song], _ first: Song) {
         if let remotePlay { remotePlay(songs, first) } else { model.play(songs, from: first) }
     }
@@ -175,11 +204,13 @@ struct MuseIndexedTracks: View {
 }
 
 struct MuseCoverWall<Item: Identifiable>: View {
+    @Environment(\.museQueuePresented) private var queuePresented
     let items: [Item]
     let active: Bool
     let cover: KeyPath<Item, URL?>
     let title: KeyPath<Item, String>
     let subtitle: (Item) -> String
+    var currentID: Item.ID? = nil
     var play: ((Item) -> Void)? = nil
     var reveal: ((Item) -> Void)? = nil
     var openInMediaTagger: ((Item) -> Void)? = nil
@@ -191,10 +222,12 @@ struct MuseCoverWall<Item: Identifiable>: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let columns = max(1, Int((max(0, geometry.size.width - 40) + 20) / 158))
+            let cardWidth: CGFloat = queuePresented ? 160 : 144
+            let columns = max(1, Int((geometry.size.width - 24) / (cardWidth + 24)))
+            let sizing: GridItem.Size = queuePresented ? .fixed(cardWidth) : .flexible(minimum: 0, maximum: 235)
             ScrollViewReader { proxy in
                 ScrollView {
-                    cards(columns: columns)
+                    cards(columns: columns, sizing: sizing)
                         .focusable(interactions: .edit)
                         .focused($focused)
                         .focusEffectDisabled()
@@ -229,14 +262,23 @@ struct MuseCoverWall<Item: Identifiable>: View {
         }
     }
 
-    private func cards(columns: Int) -> some View {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0, maximum: 215), spacing: 20), count: columns),
-                      alignment: .leading, spacing: 22) {
+    private func cards(columns: Int, sizing: GridItem.Size) -> some View {
+            LazyVGrid(columns: Array(repeating: GridItem(sizing, spacing: 24), count: columns),
+                      alignment: .leading, spacing: 26) {
                 ForEach(items) { item in
                     let name = item[keyPath: title], detail = subtitle(item)
                     let selected = selectedID == item.id
                     VStack(alignment: .leading, spacing: 4) {
                         MuseCover(url: item[keyPath: cover])
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 4)
+                            .overlay(alignment: .bottomTrailing) {
+                                if currentID == item.id {
+                                    Image(systemName: "waveform").font(.headline.bold())
+                                        .foregroundStyle(Color.museCoral)
+                                        .padding(7).background(.black.opacity(0.72), in: Circle())
+                                        .padding(7).allowsHitTesting(false)
+                                }
+                            }
                             .overlay(alignment: .topTrailing) {
                                 if selected {
                                     Image(systemName: "checkmark")
@@ -251,8 +293,8 @@ struct MuseCoverWall<Item: Identifiable>: View {
                                 }
                             }
                             .padding(.bottom, 4)
-                        Text(name).font(.headline).lineLimit(1)
-                        Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        Text(name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Text(detail).font(.body).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .background {
                         if selected {
@@ -273,6 +315,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     .help("\(name) · \(detail)")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L10n.text("common.itemArtist", "\(name)", "\(detail)"))
+                    .accessibilityValue(currentID == item.id ? L10n.text("album.current") : "")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityAction { open(item) }
@@ -300,9 +343,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
                                             .foregroundStyle(.white)
                                             .offset(x: 1)
                                             .frame(width: 48, height: 48)
-                                            .background(LinearGradient(colors: [.white.opacity(0.22), .black.opacity(0.45)],
-                                                                       startPoint: .top, endPoint: .bottom), in: Circle())
-                                            .background(.black.opacity(0.68), in: Circle())
+                                            .background(Color.museCoral, in: Circle())
                                             .overlay { Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1) }
                                             .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
                                             .contentShape(Circle())
@@ -325,7 +366,7 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     .id(item.id)
                 }
 
-            }.padding(20)
+            }.padding(.horizontal, 24).padding(.vertical, 18)
     }
 }
 
@@ -364,6 +405,7 @@ struct MuseAlbumDetail: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 18) {
                 MuseCover(url: album.cover).frame(width: 106)
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 4)
                 VStack(alignment: .leading, spacing: 6) {
                     Button(action: back) { Label(L10n.text("browser.albums"), systemImage: "chevron.left") }
                         .buttonStyle(.link)
@@ -378,13 +420,12 @@ struct MuseAlbumDetail: View {
                 }
                 Spacer()
             }
-            .padding(20)
+            .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 6)
             if areas.count > 1 || !area.isEmpty {
                 Picker(L10n.text("album.area"), selection: Binding(get: { area }, set: { chosenArea = $0 })) {
                     ForEach(areas, id: \.self) { Text(museAreaName($0)).tag($0) }
                 }.pickerStyle(.segmented).fixedSize().padding(.horizontal, 20).padding(.bottom, 14)
             }
-            Divider()
             if rows.isEmpty {
                 MuseNoResults()
             } else {
