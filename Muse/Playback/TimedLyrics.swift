@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 struct TimedLyrics {
-    private var lines: [(time: Double, text: String)] = []
+    private(set) var lines: [(time: Double, text: String)] = []
     private init?(_ source: String) throws {
         var offsetMilliseconds = 0.0
         for raw in source.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}")).split(whereSeparator: \.isNewline) {
@@ -64,13 +64,17 @@ struct TimedLyrics {
         return data
     }
 
-    func line(at seconds: Double) -> String? {
+    func index(at seconds: Double) -> Int? {
         var low = 0, high = lines.count
         while low < high {
             let mid = low + (high - low) / 2
             if lines[mid].time <= seconds { low = mid + 1 } else { high = mid }
         }
-        guard low > 0, !lines[low - 1].text.isEmpty else { return nil }
-        return lines[low - 1].text
+        return low > 0 ? low - 1 : nil
+    }
+
+    func line(at seconds: Double) -> String? {
+        guard let index = index(at: seconds), !lines[index].text.isEmpty else { return nil }
+        return lines[index].text
     }
 }

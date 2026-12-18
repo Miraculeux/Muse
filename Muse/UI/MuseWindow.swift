@@ -61,6 +61,7 @@ struct MuseWindow: View {
     @State private var alias = ""
     @State private var expandedLibraries: Set<String> = []
     @State private var queueOpen = false
+    @State private var nowPlaying = false
     @SceneStorage("librarySidebarOpen") private var sidebarOpen = true
     @State private var pendingRemoval: URL?
     @State private var hiddenNotice: String?
@@ -104,7 +105,8 @@ struct MuseWindow: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
+        let layout = nowPlaying ? AnyLayout(ZStackLayout()) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
             NavigationSplitView(columnVisibility: Binding(
                 get: { sidebarOpen ? .all : .detailOnly },
                 set: { sidebarOpen = $0 != .detailOnly }
@@ -117,8 +119,29 @@ struct MuseWindow: View {
                     .navigationTitle(page?.title ?? L10n.text("browser.library"))
                     .toolbar { toolbar }
             }
-            Divider()
+            .toolbarVisibility(nowPlaying ? .hidden : .automatic, for: .windowToolbar)
+            .opacity(nowPlaying ? 0 : 1)
+            .disabled(nowPlaying)
+            .allowsHitTesting(!nowPlaying)
+            .accessibilityHidden(nowPlaying)
+            if !nowPlaying { Divider() }
             playerBar
+        }
+        .overlay(alignment: .top) {
+            if nowPlaying, let message = model.notice, !message.isEmpty, message != hiddenNotice {
+                HStack {
+                    Image(systemName: "info.circle")
+                    Text(message).lineLimit(2).textSelection(.enabled).help(message)
+                    Button { hiddenNotice = message } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel(L10n.text("common.dismiss"))
+                }
+                .font(.callout).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 72).padding(.top, 10)
+            }
+        }
+        .onChange(of: nowPlaying) { _, active in if active { searching = false } }
+        .onChange(of: model.current == nil || (lan.receivingAudio && !lan.managed)) { _, unavailable in
+            if unavailable { nowPlaying = false }
         }
     }
 
@@ -178,7 +201,8 @@ struct MuseWindow: View {
     @ViewBuilder private var playerBar: some View {
         if lan.receivingAudio && !lan.managed {
             HStack { Image(systemName: "network"); Text(lan.title); Spacer(); Button(L10n.text("lan.stop")) { lan.stopAudio() } }.padding()
-        } else { MusePlayer(queueOpen: $queueOpen, showOutput: { openWindow(id: "audio-output") }, openAlbum: { song in
+        } else { MusePlayer(queueOpen: $queueOpen, nowPlaying: $nowPlaying, showOutput: { openWindow(id: "audio-output") }, openAlbum: { song in
+            nowPlaying = false
             let destination: MusePage
             let id: String
             if !song.url.isFileURL, let peer = song.sourcePeer ?? model.remotePeer {
@@ -197,7 +221,8 @@ struct MuseWindow: View {
             chosenArea = song.area
             albumID = id
         }, canOpenAlbum: model.current.map { song in !song.url.isFileURL || albums.contains { $0.id == song.albumID } } ?? false,
-            remoteLyrics: lan.lyrics(for: model.current?.url, peer: model.remotePeer)) }
+            remoteLyrics: lan.lyrics(for: model.current?.url, peer: model.remotePeer))
+            .environment(\.remoteCoverRevision, lan.catalogRevision) }
     }
     var body: some View {
         content.frame(minWidth: 850, minHeight: 520)

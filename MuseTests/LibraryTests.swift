@@ -24,6 +24,54 @@ final class LibraryTests: XCTestCase {
         }
     }
 
+    @MainActor func testNowPlayingRecordRotatesAndHoldsItsAngleWhilePaused() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).tiff")
+        let cover = NSImage(size: NSSize(width: 100, height: 100), flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            NSColor.white.setFill()
+            CGRect(x: 50, y: 0, width: 50, height: 100).fill()
+            return true
+        }
+        try XCTUnwrap(cover.tiffRepresentation).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let hosting = NSHostingController(rootView: MuseRecord(cover: url, spinning: false))
+        let window = NSWindow(contentViewController: hosting)
+        window.setContentSize(NSSize(width: 240, height: 240))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func angle() throws -> Double {
+            let view = hosting.view
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            // Locate the black/white boundary a quarter of the way up the label.
+            let mid = bitmap.pixelsWide / 2, radius = bitmap.pixelsHigh / 6
+            for x in (mid - radius)..<(mid + radius) {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2 + radius)?.usingColorSpace(.sRGB))
+                if color.redComponent > 0.95 && color.greenComponent > 0.95 {
+                    return atan(Double(x - mid) / Double(radius)) * 180 / .pi
+                }
+            }
+            throw MuseError.message("Record label was not rendered")
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let start = try angle()
+        hosting.rootView = MuseRecord(cover: url, spinning: true)
+        try await Task.sleep(for: .milliseconds(600))
+        let moving = try angle()
+        XCTAssertGreaterThan(abs(moving - start), 3)
+        hosting.rootView = MuseRecord(cover: url, spinning: false)
+        try await Task.sleep(for: .milliseconds(100))
+        let paused = try angle()
+        XCTAssertEqual(paused, moving, accuracy: 3)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(try angle(), paused, accuracy: 0.1)
+        hosting.rootView = MuseRecord(cover: url, spinning: true)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertGreaterThan(abs(try angle() - start), abs(paused - start) + 3)
+    }
+
     @MainActor func testDisplayedLyricAdvancesWhenRestoredLocalTrackResumes() async throws {
         let key = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: key))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(key)
@@ -60,9 +108,11 @@ final class LibraryTests: XCTestCase {
         let model = MuseModel(preferences: prefs, directory: cache)
         defer { model.shutdown() }
         guard model.effectiveDevice != nil else { throw XCTSkip("No audio output") }
-        let player = MusePlayer(queueOpen: .constant(false), showOutput: {}, openAlbum: { _ in },
-                                canOpenAlbum: false, remoteLyrics: nil).environmentObject(model)
-        let hosting = NSHostingController(rootView: player)
+        func player(expanded: Bool) -> some View {
+            MusePlayer(queueOpen: .constant(false), nowPlaying: .constant(expanded), showOutput: {}, openAlbum: { _ in },
+                       canOpenAlbum: false, remoteLyrics: nil).environmentObject(model)
+        }
+        let hosting = NSHostingController(rootView: player(expanded: false))
         let window = NSWindow(contentViewController: hosting)
         window.setContentSize(NSSize(width: 1180, height: 150))
         window.orderFront(nil)
@@ -88,14 +138,83 @@ final class LibraryTests: XCTestCase {
         model.toggle()
         model.seek(6)
         try await wait("Seek lyric rendered") { try displayedText().contains("After seek") }
+        window.setContentSize(NSSize(width: 850, height: 520))
+        hosting.rootView = player(expanded: true)
+        try await wait("Expanded player shows the track and surrounding lyrics") {
+            let text = try displayedText().joined(separator: " ")
+            return text.contains("Resume") && text.contains("Following line") && text.contains("After seek")
+        }
+        hosting.rootView = player(expanded: false)
+        try await wait("Collapsed player still shows the current lyric") {
+            let text = try displayedText()
+            return text.contains("After seek") && !text.contains("Following line")
+        }
         model.cancelScrub(model.beginScrub())
         XCTAssertFalse(model.playing)
         XCTAssertEqual(model.position, 6)
-        model.toggle()
-        try await wait("Playback resumed after seek") { model.position > 6.2 }
+        model.seekLyric(2, songID: "previous-track", play: true)
+        model.seekLyric(2, songID: "previous-track", play: false)
+        model.seekLyric(16, songID: track.id, play: true)
+        XCTAssertFalse(model.playing)
+        XCTAssertEqual(model.position, 6)
+        model.seekLyric(3, songID: track.id, play: false)
+        XCTAssertEqual(model.position, 3)
+        XCTAssertFalse(model.playing)
+        model.seekLyric(2, songID: track.id, play: true)
+        try await wait("Lyric button starts the paused song at its timestamp") {
+            model.playing && model.position > 2.2 && model.position < 4
+        }
+        model.seekLyric(6, songID: track.id, play: true)
+        try await wait("Lyric button keeps playing after a forward jump") { model.playing && model.position > 6.2 }
         let pending = model.beginScrub(), stoppedAt = model.position
         model.cancelScrub(pending)
         try await wait("Cancelled drag resumes the playback clock") { model.position > stoppedAt + 0.2 }
+    }
+
+    @MainActor func testLyricScrollFollowsDistantLinesWithoutScrollbars() async throws {
+        let lines = (0..<60).map { String(format: "[00:%02d]Line %d", $0, $0) }.joined(separator: "\n")
+        let lyrics = try XCTUnwrap(TimedLyrics.decode(Data(lines.utf8)))
+        var played: Double?
+        func view(_ index: Int, pointerY: CGFloat? = nil) -> some View {
+            MuseLyricScroller(lyrics: lyrics, active: index, duration: 60, fontSize: 20, gutter: 90,
+                              pointerY: pointerY, seek: { _ in }, play: { played = $0 })
+        }
+        let controller = NSHostingController(rootView: view(48))
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 560, height: 320))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func scrollView(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(scrollView).first
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        let scroll = try XCTUnwrap(scrollView(controller.view))
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, 48 * 40, accuracy: 2)
+        window.setContentSize(NSSize(width: 660, height: 480))
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(scroll.documentVisibleRect.minY, 48 * 60, accuracy: 2)
+        let pointerY: CGFloat = 220
+        func clickTime() async throws {
+            let point = scroll.convert(NSPoint(x: 45, y: pointerY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        controller.rootView = view(48, pointerY: pointerY)
+        try await Task.sleep(for: .milliseconds(100))
+        try await clickTime()
+        XCTAssertEqual(played, 49)
+        controller.rootView = view(2, pointerY: pointerY)
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertLessThan(scroll.documentVisibleRect.minY, 150)
+        try await clickTime()
+        XCTAssertEqual(played, 3)
     }
 
     func testSidecarLyricsFollowPlaybackAndBackwardSeek() throws {
@@ -112,6 +231,10 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(lyrics.line(at: 3))
         XCTAssertEqual(lyrics.line(at: 4), "First")
         XCTAssertEqual(lyrics.line(at: 1.75), "Second")
+        XCTAssertNil(lyrics.index(at: 0.99))
+        XCTAssertEqual(lyrics.index(at: 4), 3)
+        XCTAssertEqual(lyrics.index(at: 3), 2)
+        XCTAssertEqual(lyrics.index(at: 1), 0)
         let sidecar = audio.deletingPathExtension().appendingPathExtension("lrc")
         try "[01:00.002]Boundary\n[offset:1]".write(to: sidecar, atomically: true, encoding: .utf8)
         let boundary = try XCTUnwrap(TimedLyrics.load(for: audio))

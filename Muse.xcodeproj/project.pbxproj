@@ -26,6 +26,7 @@
 		33805610CDCEE7EC31BDA936 /* DoPSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE6DE5BCD34019B436A57AD /* DoPSession.swift */; };
 		33F18E9F21F027D58C8D390E /* MediaFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F276CA53166A9494022D3497 /* MediaFile.swift */; };
 		347CC4A5476575BE5A1D8B83 /* UPnPHTTP.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F16C53DA8F313BB7AC464F /* UPnPHTTP.swift */; };
+		375E092BD11368BF6DF7046F /* MuseNowPlaying.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B841934C35C53BD06356B3B /* MuseNowPlaying.swift */; };
 		39BE6B82C4978648370EC158 /* LANPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B2936F44811EF0048946FF1 /* LANPairing.swift */; };
 		3D6ED1406167E3680D64B873 /* RAATDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5F861C112C77BBDAD742CC8 /* RAATDiscovery.swift */; };
 		3F55509F9C995AF33CD324D8 /* MediaTechnicalInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9EC9F1E6EF668860A36AA4 /* MediaTechnicalInfo.swift */; };
@@ -141,6 +142,7 @@
 		4D84145BDA944ECC69312F59 /* OutputMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputMonitor.swift; sourceTree = "<group>"; };
 		56F3B1169A7A28AD65B975AC /* LANAdaptation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAdaptation.swift; sourceTree = "<group>"; };
 		58527BEF8CB2B350D5147A6D /* MuseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MuseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B841934C35C53BD06356B3B /* MuseNowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseNowPlaying.swift; sourceTree = "<group>"; };
 		5D13B67B15654E3B6208E1BD /* LANAudioTCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANAudioTCP.swift; sourceTree = "<group>"; };
 		6188A158182596F9097A3E0D /* tone.opus */ = {isa = PBXFileReference; path = tone.opus; sourceTree = "<group>"; };
 		6489AD4DF4EC986DE6015B48 /* HeadphoneEQ.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadphoneEQ.swift; sourceTree = "<group>"; };
@@ -286,6 +288,7 @@
 				3FBE255813D035D5C8F6CA37 /* MuseHeadphoneEQ.swift */,
 				E71AFA5709457BA4F9A26E91 /* MuseLANWindow.swift */,
 				3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */,
+				5B841934C35C53BD06356B3B /* MuseNowPlaying.swift */,
 				04483D64A358B6C5D29E114F /* MusePlayback.swift */,
 				8F0DE70387A17A2395C8DAEB /* MusePlaylistsView.swift */,
 				B4F8C4FC30AEBC488F2807AC /* MuseUPnP.swift */,
@@ -571,6 +574,7 @@
 				FC5B69D0F1F5237FC2B568EF /* MuseLANWindow.swift in Sources */,
 				A7EA4DFE73C9D1F8767A0F13 /* MuseLibrary.swift in Sources */,
 				255350326DABA39066F27E05 /* MuseModel.swift in Sources */,
+				375E092BD11368BF6DF7046F /* MuseNowPlaying.swift in Sources */,
 				9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */,
 				D6711841319D6F76879B37D6 /* MusePlaylistsView.swift in Sources */,
 				89DEECE74EF2D0E05CFCC4C8 /* MuseUPnP.swift in Sources */,

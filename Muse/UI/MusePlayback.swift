@@ -26,6 +26,9 @@ struct MuseFormatBadge: View {
 struct MusePlayer: View {
     @EnvironmentObject var model: MuseModel
     @Binding var queueOpen: Bool
+    @Binding var nowPlaying: Bool
+    @State private var showQueue = false
+    @State private var showVolume = false
     let showOutput: () -> Void
     let openAlbum: (Song) -> Void
     let canOpenAlbum: Bool
@@ -36,9 +39,17 @@ struct MusePlayer: View {
         return song.url
     }
     var body: some View {
-        MusePlaybackProgress(model: model, clock: model.playbackClock,
-                             lyrics: remoteLyrics ?? loadedLyrics.flatMap { $0.url == lyricURL ? $0.lyrics : nil },
-                             controls: controls)
+        let lyrics = remoteLyrics ?? loadedLyrics.flatMap { $0.url == lyricURL ? $0.lyrics : nil }
+        VStack(spacing: 0) {
+            if nowPlaying, let song = model.current {
+                MuseNowPlaying(model: model, song: song, clock: model.playbackClock, lyrics: lyrics,
+                               close: { nowPlaying = false }, controls: expandedControls(song))
+                    .onDisappear { showQueue = false; showVolume = false }
+            } else {
+                MusePlaybackProgress(model: model, clock: model.playbackClock, lyrics: lyrics, controls: controls)
+                    .padding(.horizontal, 18).padding(.vertical, 8).background(.bar)
+            }
+        }
         .task(id: lyricURL) {
             loadedLyrics = nil
             guard let url = lyricURL else { return }
@@ -52,7 +63,6 @@ struct MusePlayer: View {
                 NSLog("Muse: could not read lyrics: %@", error.localizedDescription)
             }
         }
-        .padding(.horizontal, 18).padding(.vertical, 8).background(.bar)
     }
 
     private var controls: some View {
@@ -64,14 +74,21 @@ struct MusePlayer: View {
                     MuseCover(url: model.current?.cover, radius: 5).frame(width: 46)
                 }.buttonStyle(.plain).disabled(!canOpenAlbum)
                     .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
-                        if let song = model.current { MuseFormatBadge(song: song) }
+                Button { nowPlaying = true } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text(model.current?.museTitle ?? L10n.text("player.idle")).font(.headline).lineLimit(1)
+                            if let song = model.current { MuseFormatBadge(song: song) }
+                            if model.current != nil {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Text(model.current?.museArtist ?? L10n.text("player.idle.help"))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(model.current == nil)
+                    .help(L10n.text("player.expand")).accessibilityHint(L10n.text("player.expand"))
             }.frame(minWidth: 105, idealWidth: 190, maxWidth: 220, alignment: .leading)
                 .contextMenu {
                     if let song = model.current {
@@ -96,10 +113,7 @@ struct MusePlayer: View {
                 }
             }
             HStack(spacing: 12) {
-                transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
-                transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"), model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
-                    .font(.title)
-                transport(L10n.text("player.next"), "forward.end.fill", model.next)
+                playbackButtons
                 transport(L10n.text("player.releaseOutput"), model.outputIsExclusive ? "lock.fill" : "lock.open", model.pauseAndReleaseOutput)
                     .accessibilityValue(L10n.text(model.outputIsExclusive ? "status.exclusive" : "status.shared"))
                     .disabled(!model.canReleaseOutput)
@@ -112,6 +126,49 @@ struct MusePlayer: View {
             .toggleStyle(.button)
             .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
             outputControls.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder private var playbackButtons: some View {
+        transport(L10n.text("player.previous"), "backward.end.fill", model.previous)
+        transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"),
+                  model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
+            .font(nowPlaying ? .system(size: 36) : .title)
+            .foregroundStyle(nowPlaying ? Color.accentColor : Color.primary)
+        transport(L10n.text("player.next"), "forward.end.fill", model.next)
+    }
+
+    private func expandedControls(_ song: Song) -> some View {
+        HStack(spacing: 22) {
+            Menu {
+                ForEach(PlaybackMode.allCases, id: \.self) { mode in
+                    Button { model.setPlaybackMode(mode) } label: {
+                        Label(L10n.text("player.mode.\(mode.rawValue)"), systemImage: mode.symbol)
+                    }
+                }
+            } label: { Image(systemName: model.playbackMode.symbol) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel(L10n.text("player.mode.\(model.playbackMode.rawValue)"))
+            playbackButtons
+            transport(L10n.text("player.volume.help"), model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2")) {
+                showVolume.toggle()
+            }.popover(isPresented: $showVolume) { outputControls.padding() }
+        }
+        .font(.title3)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .leading) {
+            Button { openAlbum(song) } label: {
+                Label(song.museAlbum, systemImage: "square.stack").lineLimit(1)
+            }.buttonStyle(.plain).frame(maxWidth: 220, alignment: .leading)
+                .disabled(!canOpenAlbum).help(L10n.text("player.showAlbum.help"))
+        }
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 18) {
+                MuseFormatBadge(song: song)
+                transport(L10n.text("output.show"), "waveform.path.ecg", showOutput)
+                transport(L10n.text("queue.title"), "list.bullet") { showQueue.toggle() }
+                    .popover(isPresented: $showQueue) { MuseQueue().frame(width: 350, height: 390) }
+            }
         }
     }
 
@@ -183,7 +240,7 @@ private struct MusePlaybackProgress<Controls: View>: View {
     }
 }
 
-private struct MuseTimeline: View {
+struct MuseTimeline: View {
     let model: MuseModel
     let duration: Double
     let seconds: Double

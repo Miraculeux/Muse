@@ -1136,8 +1136,21 @@ final class MuseModel: ObservableObject {
         else if let current { begin(current, at: playbackClock.duration > 0 && position >= playbackClock.duration ? 0 : position) }
         else if !upcoming.isEmpty { next() }
     }
+    func seekLyric(_ seconds: Double, songID: String, play: Bool) {
+        syncPendingDoPBoundary()
+        guard current?.id == songID, seconds.isFinite, seconds >= 0,
+              playbackClock.duration <= 0 || seconds < playbackClock.duration else { return }
+        let wasPaused = !playing
+        seekCurrent(seconds)
+        if play, wasPaused, current?.id == songID { toggle() }
+    }
+
     func seek(_ seconds: Double) {
         syncPendingDoPBoundary()
+        seekCurrent(seconds)
+    }
+
+    private func seekCurrent(_ seconds: Double) {
         guard let current, seconds.isFinite else { return }
         let duration = playbackClock.duration
         let t = max(0, duration > 0 ? min(seconds, duration) : seconds)

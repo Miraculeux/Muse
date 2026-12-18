@@ -209,6 +209,9 @@
 "album.sort.artist" = "Album Artist";
 "library.unknownAlbum" = "Unknown Album";
 "audio.channels" = "Channels: %1$@";
+"player.expand" = "Show Now Playing";
+"player.collapse" = "Back to library";
+"player.noLyrics" = "No synced lyrics";
 "player.showAlbum" = "Show current album";
 "player.showAlbum.help" = "Show the album for the current track";
 "player.idle" = "Nothing playing";
@@ -228,6 +231,7 @@
 "volume.keys.failed" = "Could not activate keyboard volume controls. Check Muse’s Accessibility permission and reopen Muse.";
 "player.releaseOutput" = "Pause and release audio output";
 "player.play" = "Play";
+"player.playFrom" = "Play from %1$@";
 "album.play" = "Play album: %1$@";
 "player.next" = "Next";
 "player.progress" = "Playback position";

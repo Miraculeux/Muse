@@ -209,6 +209,9 @@
 "album.sort.artist" = "专辑艺术家";
 "library.unknownAlbum" = "未知专辑";
 "audio.channels" = "%1$@ 声道";
+"player.expand" = "打开单曲播放视图";
+"player.collapse" = "返回曲库";
+"player.noLyrics" = "暂无同步歌词";
 "player.showAlbum" = "查看当前专辑";
 "player.showAlbum.help" = "查看当前曲目的专辑";
 "player.idle" = "尚未播放";
@@ -228,6 +231,7 @@
 "volume.keys.failed" = "未能接管键盘音量键。请检查 Muse 的辅助功能权限，然后重新打开 Muse。";
 "player.releaseOutput" = "暂停并释放音频输出";
 "player.play" = "播放";
+"player.playFrom" = "从 %1$@ 开始播放";
 "album.play" = "播放专辑：%1$@";
 "player.next" = "下一首";
 "player.progress" = "播放进度";
