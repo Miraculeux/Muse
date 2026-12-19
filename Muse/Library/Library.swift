@@ -223,6 +223,7 @@ struct Song: Identifiable, Hashable, Codable {
     var taggedMQA: Bool?
     // For MQA tracks, nil means not indexed yet; zero means no usable tag.
     var mqaOriginalRate: Int?
+    var oggCodec: String?
     var sourcePeer: String?
     var bitDepth: Int { isDSD ? 1 : flacBits ?? 0 }
 
@@ -407,6 +408,7 @@ enum MusicLibrary {
                     let entry: Entry
                     if var cached = old[file.path], cached.modified == date, cached.bytes == size,
                        ext == "iso" || cached.songs.allSatisfy({ $0.replayGain != nil }),
+                       !OggAudio.extensions.contains(ext) || cached.songs.allSatisfy({ $0.oggCodec != nil }),
                        ext != "flac" || cached.songs.allSatisfy({ $0.taggedMQA == false || ($0.taggedMQA == true && $0.mqaOriginalRate != nil) }),
                        !depthIndexedExtensions.contains(ext) || cached.songs.allSatisfy({ $0.flacBits != nil }) {
                         cached.rootPaths = [root.path]
@@ -476,7 +478,8 @@ enum MusicLibrary {
                      channels: info.channels ?? 0, cover: cover, sacd: nil,
                      flacBits: depthIndexedExtensions.contains(ext) ? info.bitsPerSample ?? 0 : nil,
                      replayGain: ReplayGain(metadata: md), taggedMQA: taggedMQA,
-                     mqaOriginalRate: taggedMQA == true ? md.originalSampleRate ?? 0 : nil)]
+                     mqaOriginalRate: taggedMQA == true ? md.originalSampleRate ?? 0 : nil,
+                     oggCodec: OggAudio.extensions.contains(ext) ? info.codec : nil)]
     }
 
     private static func thumbnail(_ data: Data, directory: URL) throws -> URL? {

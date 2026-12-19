@@ -700,7 +700,7 @@ final class LANAudio: NSObject, ObservableObject {
                                                      channels: song.channels, bits: song.bitDepth, rate: song.rate, duration: song.duration,
                                                      coverID: art, area: song.area, directoryName: song.albumDirectory.lastPathComponent,
                                                      transportControls: true, replayGain: song.replayGain, taggedMQA: song.taggedMQA,
-                                                     mqaOriginalRate: song.mqaOriginalRate))
+                                                     mqaOriginalRate: song.mqaOriginalRate, oggCodec: song.oggCodec))
         }
         return (tracks, files, coverFiles)
     }

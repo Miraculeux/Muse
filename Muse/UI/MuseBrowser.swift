@@ -78,7 +78,7 @@ struct MuseTrackTable: View {
                         .font(.system(.caption, design: .rounded, weight: .semibold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(.primary.opacity(0.06), in: Capsule())
-                }.width(78)
+                }.width(112)
             } rows: {
                 ForEach(rows) { song in
                     TableRow(song).contextMenu {

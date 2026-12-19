@@ -13,10 +13,37 @@ final class DecoderTests: XCTestCase {
         let result = try await MusicLibrary.scan(roots: [root], old: [:], directory: root.appendingPathComponent("cache")) { _ in }
         XCTAssertTrue(result.problems.isEmpty)
         XCTAssertEqual(result.visible.values.first?.songs.first?.title, "MuseOpus")
+        XCTAssertEqual(result.visible.values.first?.songs.first?.museFileType, "OGG (Opus)")
         let header = try XCTUnwrap(data.range(of: Data("OpusHead".utf8)))
         data[header.upperBound + 1] = 3 // Mapping family zero allows only mono or stereo.
         try data.write(to: url)
         XCTAssertThrowsError(try OggAudio.read(url))
+    }
+
+    func testOggCodecMigratesOldCacheAndReachesPeerCatalog() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try XCTUnwrap(Bundle(for: DecoderTests.self).url(forResource: "tone", withExtension: "opus"))
+        try FileManager.default.copyItem(at: source, to: root.appendingPathComponent("track.ogg"))
+        let directory = root.appendingPathComponent("cache")
+        let first = try await MusicLibrary.scan(roots: [root], old: [:], directory: directory) { _ in }
+        var old = try XCTUnwrap(first.cache.values.first?.songs.first)
+        old.oggCodec = nil
+        XCTAssertEqual(old.museFileType, "OGG")
+        let legacy = first.cache.mapValues {
+            MusicLibrary.Entry(modified: $0.modified, bytes: $0.bytes, songs: [old], rootPaths: $0.rootPaths)
+        }
+        let migrated = try await MusicLibrary.scan(roots: [root], old: legacy, directory: directory) { _ in }
+        let song = try XCTUnwrap(migrated.visible.values.first?.songs.first)
+        XCTAssertEqual(song.museFileType, "OGG (Opus)")
+        XCTAssertEqual(song.addedAt, old.addedAt)
+
+        let data = try PropertyListEncoder().encode(LANAudio.makeCatalog([song]).0)
+        let catalog = try PropertyListDecoder().decode([LANTrack].self, from: data)
+        let peer = try XCTUnwrap(RemoteLibrary.Index(catalog, peer: "test").albums.first?.songs.first)
+        XCTAssertEqual(peer.url.pathExtension, "ogg")
+        XCTAssertEqual(peer.museFileType, "OGG (Opus)")
     }
 
     func testOggRejectsTruncatedFinalPage() throws {
@@ -34,6 +61,8 @@ final class DecoderTests: XCTestCase {
             let songs = try await MusicLibrary.read(url: url, directory: FileManager.default.temporaryDirectory)
             let song = try XCTUnwrap(songs.first)
             XCTAssertTrue(song.isOgg)
+            XCTAssertEqual(song.museFileType, "OGG (\(codec))")
+            XCTAssertTrue(song.museFormat.hasPrefix("OGG (\(codec)) · "))
             XCTAssertEqual(song.title, "Muse" + codec)
             XCTAssertEqual(song.rate, Double(rate))
             XCTAssertEqual(song.channels, 2)

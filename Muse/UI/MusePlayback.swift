@@ -512,6 +512,8 @@ struct MuseOutputSettings: View {
                     if let rate = song.mqaOriginalRate, rate > 0 {
                         LabeledContent(L10n.text("signal.mqaOriginalRate"), value: museRateLabel(Double(rate)))
                     }
+                } else if let song = model.current, !song.url.isFileURL, song.isOgg {
+                    LabeledContent(L10n.text("signal.file"), value: song.museFileType)
                 }
                 LabeledContent(L10n.text("signal.current"), value: model.signal.isEmpty ? L10n.text("signal.none") : model.signal)
                 if !model.signalDetail.isEmpty {

@@ -1503,7 +1503,7 @@ final class MuseModel: ObservableObject {
                     }
                     if song.isOgg {
                         self.streamed = try makeStream()
-                        self.signalMessage = .literal("Ogg → PCM")
+                        self.signalMessage = .literal("\(song.museFileType) → PCM")
                         self.detailMessage = self.pcmDetail(song, device)
                         self.prepareNext()
                         return
