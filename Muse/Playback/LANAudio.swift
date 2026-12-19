@@ -1203,7 +1203,7 @@ final class LANAudio: NSObject, ObservableObject {
                         }
                     }
                     let e = AVAudioEngine(), p = AVAudioPlayerNode()
-                    if target != nil || !model.selectedUID.isEmpty || model.fixedUSBVolume || matchRate || (managed && usb && model.preferExclusivePCM) {
+                    if target != nil || !model.selectedUID.isEmpty || model.fixedUSBVolume || matchRate || (managed && usb && model.preferExclusiveUSB) {
                         var deviceID = device.id
                         try e.outputNode.withAudioUnit { unit in
                             guard let unit else { throw MuseError.message(L10n.text("pcm.openFailed")) }

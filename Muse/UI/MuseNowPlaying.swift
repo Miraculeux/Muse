@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MuseNowPlaying<Controls: View>: View {
+    @Environment(\.museTheme) private var theme
     @ObservedObject var model: MuseModel
     let song: Song
     @ObservedObject var clock: MusePlaybackClock
@@ -26,7 +27,7 @@ struct MuseNowPlaying<Controls: View>: View {
 
                 Button(action: close) {
                     Image(systemName: "chevron.down").font(.headline)
-                        .frame(width: 32, height: 32).background(.white.opacity(0.48), in: Circle())
+                        .frame(width: 32, height: 32).background(theme.surface, in: Circle())
                 }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
                     .help(L10n.text("player.collapse")).accessibilityLabel(L10n.text("player.collapse"))
                     .padding(20)
@@ -73,28 +74,6 @@ struct MuseNowPlaying<Controls: View>: View {
             .clipped()
         }
         .background { MuseBackdrop() }
-        .accentColor(.museCoral)
-        .environment(\.colorScheme, .light)
-    }
-}
-
-extension Color {
-    static let museCoral = Color(red: 0.94, green: 0.27, blue: 0.34)
-}
-
-struct MuseBackdrop: View {
-    var body: some View {
-        MeshGradient(width: 3, height: 3, points: [
-                [0, 0], [0.5, 0], [1, 0],
-                [0, 0.5], [0.42, 0.52], [1, 0.5],
-                [0, 1], [0.5, 1], [1, 1]
-            ], colors: [
-                Color(red: 1, green: 0.92, blue: 0.91), Color(red: 0.98, green: 0.84, blue: 0.86), .pink.opacity(0.38),
-                .indigo.opacity(0.20), .purple.opacity(0.16), Color(red: 1, green: 0.84, blue: 0.84),
-                .blue.opacity(0.22), Color(red: 0.96, green: 0.89, blue: 0.93), Color(red: 1, green: 0.93, blue: 0.92)
-            ])
-            .background(.white)
-            .ignoresSafeArea()
     }
 }
 
@@ -178,7 +157,7 @@ struct MuseLyricScroller: View {
                             Text(verbatim: stamp).font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.8)
                         }
                         .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(.black.opacity(0.10), in: Capsule())
+                        .background(.primary.opacity(0.10), in: Capsule())
                     }
                     .buttonStyle(.plain).accessibilityLabel(playLabel)
                 }
@@ -205,6 +184,7 @@ struct MuseLyricScroller: View {
 }
 
 struct MuseRecord: View {
+    @Environment(\.museTheme) private var theme
     let cover: URL?
     let spinning: Bool
     @State private var elapsed: TimeInterval = 0
@@ -214,8 +194,8 @@ struct MuseRecord: View {
         GeometryReader { proxy in
             let side = proxy.size.width
             ZStack {
-                Circle().fill(Color(red: 0.91, green: 0.32, blue: 0.37))
-                    .shadow(color: .red.opacity(0.25), radius: side * 0.065)
+                Circle().fill(theme.record)
+                    .shadow(color: theme.record.opacity(0.35), radius: side * 0.065)
                 Circle().fill(AngularGradient(colors: [.clear, .white.opacity(0.42), .clear, .black.opacity(0.09),
                                                        .clear, .white.opacity(0.36), .clear], center: .center))
                 Canvas { context, size in
@@ -226,7 +206,7 @@ struct MuseRecord: View {
                                        lineWidth: groove % 7 == 0 ? 1.4 : 0.6)
                     }
                 }
-                Circle().fill(Color(red: 0.84, green: 0.29, blue: 0.34)).scaleEffect(0.67)
+                Circle().fill(theme.record).brightness(-0.06).scaleEffect(0.67)
                 TimelineView(.animation(minimumInterval: 1 / 30, paused: !spinning)) { _ in
                     let time = elapsed + (started.map { CACurrentMediaTime() - $0 } ?? 0)
                     MuseCover(url: cover, radius: 0)

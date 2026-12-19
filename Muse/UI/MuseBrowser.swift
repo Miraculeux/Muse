@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MuseTrackTable: View {
+    @Environment(\.museTheme) private var theme
     let songs: [Song]
     let model: MuseModel
     let currentID: String?
@@ -42,7 +43,7 @@ struct MuseTrackTable: View {
                 TableColumn(L10n.text("tracks.title"), value: \.museTitle) { song in
                     HStack(spacing: 7) {
                         if currentID == song.id {
-                            Image(systemName: "waveform").font(.headline).foregroundStyle(Color.museCoral)
+                            Image(systemName: "waveform").font(.headline).foregroundStyle(theme.accent)
                                 .accessibilityLabel(L10n.text("tracks.current"))
                         }
                         Text(song.museTitle).fontWeight(currentID == song.id ? .semibold : .regular).lineLimit(1)
@@ -104,7 +105,7 @@ struct MuseTrackTable: View {
                     play(rows, first)
                 }
             }
-            .background(.white.opacity(0.18))
+            .background(theme.surface.opacity(0.4))
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .padding(.horizontal, 12).padding(.bottom, 12)
         }
@@ -127,9 +128,9 @@ struct MuseTrackTable: View {
                 if let first = rows.first { play(rows, first) }
             } label: {
                 Label(L10n.text("tracks.playAll"), systemImage: "play.fill")
-                    .font(.headline).foregroundStyle(.white)
+                    .font(.headline).foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 14).frame(height: 30)
-                    .background(Color.museCoral, in: Capsule())
+                    .background(theme.accent, in: Capsule())
             }
             .buttonStyle(.plain).help(L10n.text("tracks.playAll"))
             Menu {
@@ -204,6 +205,7 @@ struct MuseIndexedTracks: View {
 }
 
 struct MuseCoverWall<Item: Identifiable>: View {
+    @Environment(\.museTheme) private var theme
     @Environment(\.museQueuePresented) private var queuePresented
     let items: [Item]
     let active: Bool
@@ -270,12 +272,13 @@ struct MuseCoverWall<Item: Identifiable>: View {
                     let selected = selectedID == item.id
                     VStack(alignment: .leading, spacing: 4) {
                         MuseCover(url: item[keyPath: cover])
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 4)
+                            .shadow(color: theme.shadow, radius: 6, y: 4)
                             .overlay(alignment: .bottomTrailing) {
                                 if currentID == item.id {
                                     Image(systemName: "waveform").font(.headline.bold())
-                                        .foregroundStyle(Color.museCoral)
-                                        .padding(7).background(.black.opacity(0.72), in: Circle())
+                                        .foregroundStyle(theme.onAccent)
+                                        .padding(7).background(theme.accent, in: Circle())
+                                        .overlay { Circle().strokeBorder(theme.onAccent.opacity(0.6)) }
                                         .padding(7).allowsHitTesting(false)
                                 }
                             }
@@ -340,10 +343,10 @@ struct MuseCoverWall<Item: Identifiable>: View {
                                     } label: {
                                         Image(systemName: "play.fill")
                                             .font(.system(size: 21, weight: .semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(theme.onAccent)
                                             .offset(x: 1)
                                             .frame(width: 48, height: 48)
-                                            .background(Color.museCoral, in: Circle())
+                                            .background(theme.accent, in: Circle())
                                             .overlay { Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1) }
                                             .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
                                             .contentShape(Circle())
@@ -389,6 +392,7 @@ struct CoverPointerTarget: NSViewRepresentable {
 }
 
 struct MuseAlbumDetail: View {
+    @Environment(\.museTheme) private var theme
     let album: MuseAlbum
     let query: String
     let model: MuseModel
@@ -405,7 +409,7 @@ struct MuseAlbumDetail: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 18) {
                 MuseCover(url: album.cover).frame(width: 106)
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 4)
+                    .shadow(color: theme.shadow, radius: 6, y: 4)
                 VStack(alignment: .leading, spacing: 6) {
                     Button(action: back) { Label(L10n.text("browser.albums"), systemImage: "chevron.left") }
                         .buttonStyle(.link)

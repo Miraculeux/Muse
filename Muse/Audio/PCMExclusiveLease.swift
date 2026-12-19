@@ -2,6 +2,7 @@ import CoreAudio
 import Foundation
 
 final class PCMExclusiveLease {
+    let id = UUID()
     enum RouteError: Error { case sourceChanged }
     private let owner: () -> pid_t?
     private let setOwner: (pid_t) throws -> Void

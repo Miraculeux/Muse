@@ -6,12 +6,93 @@ import Vision
 @testable import Muse
 
 final class LibraryTests: XCTestCase {
+    @MainActor func testThemeActionContrast() throws {
+        func luminance(_ color: Color) throws -> Double {
+            let rgb = try XCTUnwrap(NSColor(color).usingColorSpace(.sRGB))
+            func linear(_ component: CGFloat) -> Double {
+                component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        for theme in MuseTheme.allCases {
+            let foreground = try luminance(theme.onAccent)
+            let background = try luminance(theme.accent)
+            let ratio = (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, theme.name)
+        }
+    }
+
+    @MainActor func testThemeCardsUpdateOpenWindowsAndPersist() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(MuseTheme.vinyl.rawValue, forKey: MuseTheme.key)
+        final class State { var theme: MuseTheme? }
+        struct Probe: View {
+            @Environment(\.museTheme) var theme
+            let state: State
+            var body: some View {
+                MuseBackdrop().onChange(of: theme, initial: true) { _, value in state.theme = value }
+            }
+        }
+        let state = State()
+        let other = NSWindow(contentViewController: NSHostingController(rootView:
+            Probe(state: state).modifier(MuseAppearance()).defaultAppStorage(defaults)))
+        other.setContentSize(NSSize(width: 300, height: 240))
+        other.orderFront(nil)
+        defer { other.orderOut(nil) }
+        let host = NSHostingController(rootView: MuseThemePicker().frame(width: 420)
+            .padding(20).background { MuseBackdrop() }
+            .overlay(alignment: .topLeading) { Color.accentColor.frame(width: 12, height: 12) }
+            .modifier(MuseAppearance()).defaultAppStorage(defaults))
+        let window = NSWindow(contentViewController: host)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(state.theme, .vinyl)
+        XCTAssertEqual(other.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+        let themes: [MuseTheme] = [.sakura, .ocean, .matcha, .sunset, .midnight, .vinyl]
+        var preview: NSColor?
+        for index in [0, 1, 2, 3, 4, 5, 0] {
+            let theme = themes[index]
+            let y = CGFloat(60 + index / 3 * 115)
+            let x = CGFloat(86 + index % 3 * 144)
+            let local = NSPoint(x: x, y: host.view.isFlipped ? y : host.view.bounds.height - y)
+            let point = host.view.convert(local, to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(defaults.string(forKey: MuseTheme.key), theme.rawValue)
+            XCTAssertEqual(state.theme, theme)
+            XCTAssertEqual(other.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]),
+                           index < 4 ? .aqua : .darkAqua)
+            let view = host.view
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+            let sakura = try XCTUnwrap(bitmap.colorAt(x: Int(80 * scale), y: Int(58 * scale))?.usingColorSpace(.sRGB))
+            if let preview {
+                XCTAssertEqual(sakura.greenComponent, preview.greenComponent, accuracy: 0.01, theme.name)
+                XCTAssertEqual(sakura.blueComponent, preview.blueComponent, accuracy: 0.01, theme.name)
+            } else { preview = sakura }
+            // Compare against the same window's rendered accent, including AppKit color management.
+            let accent = try XCTUnwrap(bitmap.colorAt(x: 5, y: 5)?.usingColorSpace(.sRGB))
+            let border = try XCTUnwrap(bitmap.colorAt(x: Int((x - 64.5) * scale), y: Int(y * scale))?.usingColorSpace(.sRGB))
+            XCTAssertEqual(border.redComponent, accent.redComponent, accuracy: 0.05, theme.name)
+            XCTAssertEqual(border.greenComponent, accent.greenComponent, accuracy: 0.05, theme.name)
+            XCTAssertEqual(border.blueComponent, accent.blueComponent, accuracy: 0.05, theme.name)
+        }
+    }
+
     @MainActor func testTrackTableLeavesEmptyRowsTransparent() async throws {
         let model = MuseModel(activate: false, deviceProvider: { [] })
         let songs = (1...4).map(song)
         let content = MuseTrackTable(songs, model: model, albumOrder: true)
             .environmentObject(UPnPModel()).environmentObject(MusePlaylists())
-            .background { MuseBackdrop() }.preferredColorScheme(.light).tint(.museCoral)
+            .background { MuseBackdrop() }.modifier(MuseAppearance())
         let controller = NSHostingController(rootView: content)
         let window = NSWindow(contentViewController: controller)
         window.setContentSize(NSSize(width: 1040, height: 550))
@@ -202,6 +283,7 @@ final class LibraryTests: XCTestCase {
         func player(expanded: Bool) -> some View {
             MusePlayer(queueOpen: .constant(false), nowPlaying: .constant(expanded), showOutput: {}, openAlbum: { _ in },
                        canOpenAlbum: false, remoteLyrics: nil).environmentObject(model)
+                .modifier(MuseAppearance()).defaultAppStorage(prefs)
         }
         let hosting = NSHostingController(rootView: player(expanded: false))
         let window = NSWindow(contentViewController: hosting)
@@ -226,6 +308,12 @@ final class LibraryTests: XCTestCase {
         model.toggle()
         try await wait("Playback advances past the next timestamp") { model.position >= 3 }
         try await wait("Following lyric rendered") { try displayedText().contains("Following line") }
+        prefs.set(MuseTheme.midnight.rawValue, forKey: MuseTheme.key)
+        try await wait("Dark theme applied during playback") {
+            window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        }
+        XCTAssertTrue(model.playing)
+        XCTAssertEqual(model.current?.id, track.id)
         model.toggle()
         model.seek(6)
         try await wait("Seek lyric rendered") { try displayedText().contains("After seek") }
@@ -432,6 +520,8 @@ final class LibraryTests: XCTestCase {
         let native = try XCTUnwrap(item)
         XCTAssertFalse(native.canCollapse)
         let view = native.viewController.view
+        let toolbar = try XCTUnwrap(view.window?.toolbar)
+        XCTAssertEqual(toolbar.items.suffix(2).map(\.label), [L10n.text("settings.title"), L10n.text("queue.title")])
         let split = try XCTUnwrap((native.viewController.parent as? NSSplitViewController)?.splitView)
         let pane = try XCTUnwrap(split.arrangedSubviews.first(where: { view.isDescendant(of: $0) }))
         let original = pane.frame.maxX

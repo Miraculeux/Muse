@@ -3,28 +3,27 @@ import IOKit.hidsystem
 import MediaPlayer
 
 struct VolumeKeyRouter {
-    private enum Target: Equatable { case jack(String), software }
-    private var captured: [Int32: Target] = [:]
+    private var captured: [Int32: UUID] = [:]
 
     @MainActor mutating func handle(_ data: Int, on model: MuseModel) -> Bool {
         let key = Int32(truncatingIfNeeded: data >> 16)
         guard key == NX_KEYTYPE_SOUND_UP || key == NX_KEYTYPE_SOUND_DOWN || key == NX_KEYTYPE_MUTE else { return false }
         let repeating = data & 1 != 0
-        let target = model.volumeKeyJackUID.map(Target.jack) ?? .software
         switch (data >> 8) & 0xff {
         case 0x0b: return captured.removeValue(forKey: key) != nil
         case 0x0a:
             if repeating {
                 guard let original = captured[key] else { return false }
-                guard model.acceptsVolumeKeys, original == target else { return true }
+                // Finish consuming the original press without changing a replacement output.
+                guard original == model.volumeKeyLeaseID else { return true }
             } else {
                 captured.removeValue(forKey: key)
-                guard model.acceptsVolumeKeys else { return false }
-                captured[key] = target
+                guard let leaseID = model.volumeKeyLeaseID else { return false }
+                captured[key] = leaseID
             }
         default: return false
         }
-        if case .jack = target {
+        if model.jackVolume != nil {
             if key != NX_KEYTYPE_MUTE || !repeating {
                 model.handleJackKey(key == NX_KEYTYPE_MUTE ? .mute : (key == NX_KEYTYPE_SOUND_UP ? .up : .down))
             }
@@ -100,7 +99,7 @@ final class MediaKeys {
 
     func update(_ model: MuseModel) {
         let now = ProcessInfo.processInfo.systemUptime
-        if model.acceptsVolumeKeys, volumeTap == nil, now - lastPermissionCheck >= 3 {
+        if volumeTap == nil, now - lastPermissionCheck >= 3, model.acceptsVolumeKeys {
             lastPermissionCheck = now
             installVolumeTap()
         }

@@ -44,6 +44,7 @@ private enum MuseSidebarItem: Hashable {
 }
 
 struct MuseWindow: View {
+    @Environment(\.museTheme) private var theme
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var model: MuseModel
     @EnvironmentObject private var playlists: MusePlaylists
@@ -117,7 +118,7 @@ struct MuseWindow: View {
             } detail: {
                 MuseQueueSplit(isPresented: queueOpen) { libraryDetail } panel: { queuePanel }
                     .scrollContentBackground(.hidden)
-                    .background { MuseBackdrop().overlay(.white.opacity(0.23)) }
+                    .background { MuseBackdrop().overlay(theme.veil) }
                     .navigationTitle(page?.title ?? L10n.text("browser.library"))
                     .toolbar { toolbar }
             }
@@ -130,9 +131,6 @@ struct MuseWindow: View {
             playerBar
         }
         .background { MuseBackdrop() }
-        .preferredColorScheme(.light)
-        .accentColor(.museCoral)
-        .tint(.museCoral)
         .overlay(alignment: .top) {
             if nowPlaying, let message = model.notice, !message.isEmpty, message != hiddenNotice {
                 HStack {
@@ -304,7 +302,7 @@ struct MuseWindow: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "waveform").font(.title.bold()).foregroundStyle(Color.museCoral)
+                Image(systemName: "waveform").font(.title.bold()).foregroundStyle(theme.accent)
                 Text("Muse").font(.system(size: 22, weight: .bold, design: .rounded))
             }.padding(.horizontal, 18).padding(.vertical, 16)
             List(selection: Binding(get: { selectedDevice.map(MuseSidebarItem.device) ?? page.map(MuseSidebarItem.page) }, set: { item in
@@ -426,6 +424,9 @@ struct MuseWindow: View {
             }.help(L10n.text("eq.edit"))
             Button { openWindow(id: "network-pairing") } label: { Label(L10n.text("lan.title"), systemImage: "network") }
                 .help(L10n.text("lan.title"))
+            SettingsLink {
+                Label(L10n.text("settings.title"), systemImage: "paintpalette")
+            }.help(L10n.text("settings.title"))
             Toggle(isOn: $queueOpen) { Label(L10n.text("queue.title"), systemImage: "sidebar.right") }
                 .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
         }
@@ -538,27 +539,33 @@ extension View {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Color.museCoral)
+                    .foregroundStyle(Color.accentColor)
                     .frame(width: 40, height: 40)
-                    .background(.white.opacity(0.62), in: Circle())
+                    .background(.background.opacity(0.62), in: Circle())
                     .accessibilityHidden(true)
                 Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 20).padding(.top, 14)
             self.scrollContentBackground(.hidden)
         }
-        .background { MuseBackdrop().overlay(.white.opacity(0.23)) }
+        .background { MuseBackdrop().overlay(.background.opacity(0.23)) }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .preferredColorScheme(.light)
-        .accentColor(.museCoral)
-        .tint(.museCoral)
+        .modifier(MuseAppearance())
     }
 
     func musePanelCard() -> some View {
-        self.frame(maxWidth: .infinity, alignment: .leading)
+        modifier(MusePanelCard())
+    }
+}
+
+private struct MusePanelCard: ViewModifier {
+    @Environment(\.museTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .background(.white.opacity(0.48), in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.6)) }
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.border) }
     }
 }
 

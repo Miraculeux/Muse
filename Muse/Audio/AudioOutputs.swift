@@ -93,9 +93,6 @@ enum HAL {
     static func usb(_ id: UInt32) -> Bool {
         value(id,kAudioDevicePropertyTransportType,zero:UInt32(0)) == kAudioDeviceTransportTypeUSB
     }
-    static func supportsPreferredPCMAccess(_ id: UInt32) -> Bool {
-        usb(id) || builtInOutput(id) != nil
-    }
     enum BuiltInOutput { case speaker, headphones }
     static func builtInOutput(_ id: UInt32) -> BuiltInOutput? {
         guard value(id, kAudioDevicePropertyTransportType, zero: UInt32(0)) == kAudioDeviceTransportTypeBuiltIn else { return nil }

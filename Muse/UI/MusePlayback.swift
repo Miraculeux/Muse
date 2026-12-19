@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct MuseFormatBadge: View {
+    @Environment(\.museTheme) private var theme
     let song: Song
 
     var body: some View {
@@ -15,15 +16,16 @@ struct MuseFormatBadge: View {
         } else if let label = song.formatBadge {
             Text(verbatim: label)
                 .font(.system(.caption2, design: .rounded, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(theme.onAccent)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Color(red: 0.06, green: 0.40, blue: 0.42), in: Capsule())
+                .background(theme.accent, in: Capsule())
                 .fixedSize()
         }
     }
 }
 
 struct MusePlayer: View {
+    @Environment(\.museTheme) private var theme
     @EnvironmentObject var model: MuseModel
     @Binding var queueOpen: Bool
     @Binding var nowPlaying: Bool
@@ -78,7 +80,7 @@ struct MusePlayer: View {
                 if let song = model.current { openAlbum(song) }
             } label: {
                 MuseCover(url: model.current?.cover, radius: 8).frame(width: 54)
-                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                    .shadow(color: theme.shadow, radius: 4, y: 2)
             }.buttonStyle(.plain).disabled(!canOpenAlbum)
                 .accessibilityLabel(L10n.text("player.showAlbum")).help(L10n.text("player.showAlbum.help"))
             Button { nowPlaying = true } label: {
@@ -111,8 +113,8 @@ struct MusePlayer: View {
         return Button { model.setPlaybackMode(mode) } label: {
             Image(systemName: mode.symbol)
                 .frame(width: 24, height: 26)
-                .foregroundStyle(selected ? Color.museCoral : Color.secondary)
-                .background(selected ? Color.museCoral.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(selected ? theme.accent : Color.secondary)
+                .background(selected ? theme.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).help(title).accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -150,16 +152,18 @@ struct MusePlayer: View {
                 .accessibilityLabel(L10n.text("output.show"))
                 .accessibilityValue(outputDescription)
                 .help(outputDescription)
-            transport(L10n.text("player.releaseOutput"), model.outputIsExclusive ? "lock.fill" : "lock.open", model.pauseAndReleaseOutput)
-                .accessibilityValue(L10n.text(model.outputIsExclusive ? "status.exclusive" : "status.shared"))
-                .disabled(!model.canReleaseOutput)
+            if model.outputIsExclusive {
+                transport(L10n.text("player.releaseOutput"), "lock.fill", model.pauseAndReleaseOutput)
+                    .accessibilityValue(L10n.text("status.exclusive"))
+                    .disabled(!model.canReleaseOutput)
+            }
             Divider().frame(height: 20)
             Toggle(isOn: $queueOpen) {
                 Label(L10n.text("queue.title"), systemImage: "list.bullet")
                     .labelStyle(.iconOnly)
             }
             .toggleStyle(.button).buttonStyle(.plain)
-            .foregroundStyle(queueOpen ? Color.museCoral : Color.primary)
+            .foregroundStyle(queueOpen ? theme.accent : Color.primary)
             .help(queueOpen ? L10n.text("queue.hide") : L10n.text("queue.show"))
         }
     }
@@ -176,8 +180,8 @@ struct MusePlayer: View {
         transport(model.playing ? L10n.text("player.pause") : L10n.text("player.play"),
                   model.playing ? "pause.circle.fill" : "play.circle.fill", model.toggle)
             .font(.system(size: 36))
-            .foregroundStyle(Color.museCoral)
-            .background(Circle().fill(.white).frame(width: 26, height: 26))
+            .foregroundStyle(theme.accent)
+            .background(Circle().fill(theme.onAccent).frame(width: 26, height: 26))
         transport(L10n.text("player.next"), "forward.end.fill", model.next)
     }
 
@@ -213,8 +217,14 @@ struct MusePlayer: View {
         }
     }
 
+    private var volumeIcon: String {
+        if model.volumeLocked { return "hifispeaker" }
+        return model.outputMuted ? "speaker.slash" : "speaker.wave.2"
+    }
+
     private var volumeButton: some View {
-        transport(L10n.text("player.volume.help"), model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2")) {
+        let label = model.volumeLocked ? (model.hardwareVolume ? "volume.hardware" : "volume.fixed.label") : "player.volume.help"
+        return transport(L10n.text(label), volumeIcon) {
             showVolume.toggle()
         }.popover(isPresented: $showVolume) {
             HStack(spacing: 16) {
@@ -230,7 +240,7 @@ struct MusePlayer: View {
         let lockedHelp = L10n.text(fixed ? "volume.fixed.help" : "player.volume.hardware")
         return HStack(spacing: 5) {
             Button(action: model.toggleMute) {
-                Image(systemName: model.volumeLocked ? "lock.fill" : (model.outputMuted ? "speaker.slash" : "speaker.wave.2"))
+                Image(systemName: volumeIcon)
                     .frame(width: 20, height: 22).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel(model.volumeLocked ? lockedLabel : L10n.text(model.outputMuted ? "player.unmute" : "player.mute"))
@@ -294,6 +304,7 @@ private struct MusePlaybackProgress<Controls: View>: View {
 }
 
 struct MuseTimeline: View {
+    @Environment(\.museTheme) private var theme
     let model: MuseModel
     let duration: Double
     let seconds: Double
@@ -320,7 +331,7 @@ struct MuseTimeline: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary).frame(height: 4)
                     Capsule().fill(Color.accentColor).frame(width: x, height: 4)
-                    Circle().fill(.white).frame(width: 2 * inset)
+                    Circle().fill(timelineFocused ? theme.onAccent : .white).frame(width: 2 * inset)
                         .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                         .overlay {
                             if timelineFocused {
@@ -579,23 +590,36 @@ struct MuseOutputSettings: View {
 struct MusePlaybackPreferences: View {
     @EnvironmentObject var model: MuseModel
     @Environment(\.openWindow) private var openWindow
+    @State private var confirmSpeakerVolume = false
 
     var body: some View {
         Form {
-            Section(L10n.text("output.pcm")) {
-                Toggle(L10n.text("output.exclusive"), isOn: Binding(get: { model.preferExclusivePCM },
-                                                      set: { model.setPreferExclusivePCM($0) }))
-                Text(L10n.text("output.exclusive.help"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))
-                Text(L10n.text("integer.help")).font(.caption).foregroundStyle(.secondary)
+            Section(L10n.text("output.speakers")) {
+                builtInAccess(Binding(get: { model.preferExclusiveSpeakers }, set: { enabled in
+                    if enabled && model.manageSpeakerVolume { confirmSpeakerVolume = true }
+                    else { model.setPreferExclusiveSpeakers(enabled) }
+                }), manage: Binding(get: { model.manageSpeakerVolume }, set: { enabled in
+                    if enabled { confirmSpeakerVolume = true }
+                    else { model.manageSpeakerVolume = false }
+                }), device: .speaker)
             }
-            Section(L10n.text("output.usbRates")) {
+            Section(L10n.text("output.headphones")) {
+                builtInAccess(Binding(get: { model.preferExclusiveHeadphones }, set: model.setPreferExclusiveHeadphones),
+                              manage: $model.manageHeadphoneVolume, device: .headphones)
+            }
+            Section(L10n.text("output.usbDACs")) {
+                Toggle(L10n.text("output.usbExclusive"), isOn: Binding(get: { model.preferExclusiveUSB },
+                                                                      set: model.setPreferExclusiveUSB))
+                Text(L10n.text("output.usbExclusive.help")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L10n.text("output.match"), isOn: Binding(get: { model.matchUSBRate }, set: model.setMatchUSBRate))
                 Text(L10n.text("output.match.help")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L10n.text("output.dsdRate"), isOn: Binding(get: { model.preferDSDPCMRate }, set: model.setPreferDSDPCMRate))
                 Text(L10n.text("output.dsdRate.help")).font(.caption).foregroundStyle(.secondary)
                 Button(L10n.text("output.manageDAC")) { openWindow(id: "audio-output") }
+            }
+            Section(L10n.text("integer.title")) {
+                Toggle(L10n.text("integer.setting"), isOn: Binding(get: { model.strictFLAC }, set: model.setStrictFLAC))
+                Text(L10n.text("integer.help")).font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.text("output.volume")) {
                 Picker("ReplayGain", selection: $model.replayGainMode) {
@@ -604,19 +628,13 @@ struct MusePlaybackPreferences: View {
                     }
                 }
                 Text(L10n.text("replayGain.help")).font(.caption).foregroundStyle(.secondary)
-                if model.fixedUSBVolume, let device = model.effectiveDevice {
+                if model.hardwareVolume {
+                    Text(L10n.text("replayGain.bypassed")).font(.caption)
+                } else if model.fixedUSBVolume, let device = model.effectiveDevice {
                     Text(L10n.text("volume.fixed.bypass", device.name)).font(.caption)
                 }
                 Button(L10n.text("volume.keys.authorize"), action: model.requestVolumeKeys)
                 Text(L10n.text("volume.keys.help")).font(.caption).foregroundStyle(.secondary)
-            }
-            Section(L10n.text("output.builtIn")) {
-                Toggle(L10n.text("volume.speaker.manage"), isOn: $model.manageSpeakerVolume)
-                    .disabled(!model.preferExclusivePCM)
-                Text(L10n.text("volume.speaker.help")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L10n.text("volume.headphones.manage"), isOn: $model.manageHeadphoneVolume)
-                    .disabled(!model.preferExclusivePCM)
-                Text(L10n.text("volume.headphones.help")).font(.caption).foregroundStyle(.secondary)
             }
             Section(L10n.text("lan.adaptive.title")) {
                 Toggle(L10n.text("lan.adaptive.setting"), isOn: $model.adaptiveNetworkPlayback)
@@ -626,5 +644,36 @@ struct MusePlaybackPreferences: View {
             }
         }
         .formStyle(.grouped)
+        .alert(L10n.text("volume.speaker.confirm"), isPresented: $confirmSpeakerVolume) {
+            Button(L10n.text("common.cancel"), role: .cancel) {}
+            if !model.preferExclusiveSpeakers {
+                Button(L10n.text("volume.speaker.exclusiveOnly")) {
+                    model.manageSpeakerVolume = false
+                    model.setPreferExclusiveSpeakers(true)
+                }
+            }
+            Button(L10n.text("volume.speaker.enable"), role: .destructive) {
+                model.manageSpeakerVolume = true
+                model.setPreferExclusiveSpeakers(true)
+            }
+        } message: {
+            Text(L10n.text("volume.speaker.help"))
+        }
+    }
+
+    private func builtInAccess(_ exclusive: Binding<Bool>, manage: Binding<Bool>, device: HAL.BuiltInOutput) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(L10n.text("output.exclusive"), isOn: exclusive)
+            Text(L10n.text(exclusive.wrappedValue ? "output.exclusive.help" : "output.shared.help"))
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(L10n.text(device == .speaker ? "volume.speaker.manage" : "volume.headphones.manage"), isOn: manage)
+                    .disabled(!exclusive.wrappedValue)
+                if exclusive.wrappedValue || manage.wrappedValue {
+                    Text(L10n.text(device == .speaker ? "volume.speaker.help" : "volume.headphones.help"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.leading, 20)
+        }
     }
 }

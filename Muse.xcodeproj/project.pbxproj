@@ -68,6 +68,7 @@
 		9AA8BFDC61F33E6358DB379E /* AudioOutputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C1F73BD118D2DCD11EC93BF /* AudioOutputs.swift */; };
 		9BBA13F44037BDEFFE8DF8A8 /* IntegerPCMSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7A8CAA9E4ADD9088863B07 /* IntegerPCMSource.swift */; };
 		9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04483D64A358B6C5D29E114F /* MusePlayback.swift */; };
+		A0EFA2D513AA0FEE5CBF7671 /* MuseTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19576538296635D3465F9D1C /* MuseTheme.swift */; };
 		A5221162B0E1AC2BE9A8626B /* DSFFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 418261A9D2ED51549ED89267 /* DSFFile.swift */; };
 		A652CB16BEBC88C6099AB391 /* TechnicalInfoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97902E1D888F14EA6573E5C7 /* TechnicalInfoService.swift */; };
 		A7EA4DFE73C9D1F8767A0F13 /* MuseLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BAACF6FA974DABF3B67E8D5 /* MuseLibrary.swift */; };
@@ -117,6 +118,7 @@
 		08D9D50B99511B5DCDDAF6F7 /* DoPBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoPBuffer.swift; sourceTree = "<group>"; };
 		11E2FFDD52578E08808AD7DC /* OggAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OggAudio.swift; sourceTree = "<group>"; };
 		1354BD03CBCA4C491BA8A8DE /* UPnPModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UPnPModel.swift; sourceTree = "<group>"; };
+		19576538296635D3465F9D1C /* MuseTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseTheme.swift; sourceTree = "<group>"; };
 		195DD9274AD997F83151BBFD /* interchange.aiff */ = {isa = PBXFileReference; lastKnownFileType = audio.aiff; path = interchange.aiff; sourceTree = "<group>"; };
 		1B2936F44811EF0048946FF1 /* LANPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANPairing.swift; sourceTree = "<group>"; };
 		1C83E6836170736275AE929F /* MuseModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseModel.swift; sourceTree = "<group>"; };
@@ -291,6 +293,7 @@
 				5B841934C35C53BD06356B3B /* MuseNowPlaying.swift */,
 				04483D64A358B6C5D29E114F /* MusePlayback.swift */,
 				8F0DE70387A17A2395C8DAEB /* MusePlaylistsView.swift */,
+				19576538296635D3465F9D1C /* MuseTheme.swift */,
 				B4F8C4FC30AEBC488F2807AC /* MuseUPnP.swift */,
 				22BE23928DFDC067CF5B8797 /* MuseVolume.swift */,
 				DA2FDF247260832C5B6D2860 /* MuseWindow.swift */,
@@ -577,6 +580,7 @@
 				375E092BD11368BF6DF7046F /* MuseNowPlaying.swift in Sources */,
 				9CEDFB579CDB95BD4C27A8A1 /* MusePlayback.swift in Sources */,
 				D6711841319D6F76879B37D6 /* MusePlaylistsView.swift in Sources */,
+				A0EFA2D513AA0FEE5CBF7671 /* MuseTheme.swift in Sources */,
 				89DEECE74EF2D0E05CFCC4C8 /* MuseUPnP.swift in Sources */,
 				1591585C328499F1E6D1E2D3 /* MuseVolume.swift in Sources */,
 				D8C2F69C147F07D1EC44E393 /* MuseWindow.swift in Sources */,

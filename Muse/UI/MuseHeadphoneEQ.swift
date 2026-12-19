@@ -10,6 +10,7 @@ struct MuseEQCommands: Commands {
         CommandMenu("EQ") {
             Button(L10n.text("eq.edit")) { openWindow(id: "headphone-eq") }
             Divider()
+            if model.hardwareVolume { Text(L10n.text("eq.bitPerfect")) }
             Picker(L10n.text("eq.presets"), selection: Binding(get: { model.eqPresets.active(on: model.eqOutputUID)?.id }, set: { id in
                 guard let uid = model.eqOutputUID else { return }
                 do { try model.editEQPresets { try $0.select(id, on: uid) } }
@@ -154,16 +155,18 @@ struct MuseEQEditor: View {
 
     @ViewBuilder private var previewControls: some View {
         if !sameOutput { Text(L10n.text("eq.outputChanged")).font(.caption).foregroundStyle(.secondary) }
-        if model.hardwareVolume && model.headphoneEQ != nil {
+        if model.hardwareVolume {
             Label(L10n.text("eq.bitPerfect"), systemImage: "waveform.slash").font(.caption)
         }
-        Toggle(L10n.text("eq.preview"), isOn: Binding(get: { sameOutput && preview }, set: { enabled in
+        let canPreview = sameOutput && originalOutput != nil && !model.hardwareVolume
+        Toggle(L10n.text("eq.preview"), isOn: Binding(get: { canPreview && preview }, set: { enabled in
             preview = enabled
             if enabled { audition() } else { model.applyHeadphoneEQ(nil) }
         })).toggleStyle(.switch)
-            .disabled(!sameOutput || model.eqOutputUID == nil || model.hardwareVolume
-                      || (!preview && !draftIsValid))
-        if sameOutput, originalOutput != nil { Text(L10n.text("eq.previewHelp")).font(.caption).foregroundStyle(.secondary) }
+            .disabled(!canPreview || (!preview && !draftIsValid))
+        if canPreview {
+            Text(L10n.text("eq.previewHelp")).font(.caption).foregroundStyle(.secondary)
+        }
         Text(L10n.text("eq.bypass")).font(.caption).foregroundStyle(.secondary)
     }
 
@@ -239,7 +242,7 @@ struct MuseEQEditor: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }.disabled(work != nil)
-                    .background(.white.opacity(0.42), in: RoundedRectangle(cornerRadius: 12))
+                    .background(.background.opacity(0.42), in: RoundedRectangle(cornerRadius: 12))
                 HStack {
                     if work != nil { ProgressView().controlSize(.small) }
                     Spacer(); Button(L10n.text("common.cancel")) { dismiss() }.keyboardShortcut(.cancelAction)

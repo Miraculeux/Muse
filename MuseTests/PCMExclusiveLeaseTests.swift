@@ -183,7 +183,10 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         }
         let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
-        prefs.set(0.0, forKey: "volume"); prefs.set(false, forKey: "matchUSBRate"); prefs.set(false, forKey: "preferExclusivePCM")
+        prefs.set(0.0, forKey: "volume"); prefs.set(false, forKey: "matchUSBRate")
+        let speaker = AudioOutputs.list().first { $0.uid == AudioOutputs.defaultUID() && HAL.builtInOutput($0.id) == .speaker }
+        if let speaker { prefs.set(speaker.uid, forKey: "outputUID") }
+        else { prefs.set(false, forKey: "preferExclusivePCM") }
         var starts = 0
         let model = MuseModel(preferences: prefs, directory: dir, playbackActivity: PlaybackActivity(
             begin: { _ in starts += 1; return NSObject() }, end: { _ in }))
@@ -199,16 +202,20 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             XCTAssertTrue(condition())
         }
         try await wait { model.position > 0.03 }
+        XCTAssertFalse(model.outputIsExclusive)
+        if let speaker {
+            XCTAssertEqual(AudioOutputs.defaultUID(), speaker.uid)
+            XCTAssertEqual(HAL.value(speaker.id, kAudioDevicePropertyHogMode, zero: pid_t(-1)), -1)
+        }
         XCTAssertFalse(keys.handle(volumeUp | 1, on: model))
         XCTAssertFalse(keys.handle(volumeUpReleased, on: model))
-        XCTAssertTrue(keys.handle(volumeUp, on: model))
-        XCTAssertEqual(model.volumeDecibels, -60, accuracy: 0.001)
-        XCTAssertTrue(keys.handle(volumeUp | 1, on: model))
-        XCTAssertTrue(keys.handle(volumeUpReleased, on: model))
-        XCTAssertEqual(model.volumeDecibels, -59, accuracy: 0.001)
+        XCTAssertFalse(keys.handle(volumeUp, on: model))
+        XCTAssertFalse(keys.handle(volumeUp | 1, on: model))
+        XCTAssertFalse(keys.handle(volumeUpReleased, on: model))
+        XCTAssertEqual(model.volume, 0)
         XCTAssertFalse(keys.handle(0x100a00, on: model)) // Play/pause belongs to MPRemoteCommandCenter.
-        XCTAssertTrue(keys.handle(mute, on: model))
-        XCTAssertTrue(keys.handle(mute | 1, on: model))
+        XCTAssertFalse(keys.handle(mute, on: model))
+        XCTAssertFalse(keys.handle(mute | 1, on: model))
         XCTAssertEqual(model.volume, 0)
         model.replayGainMode = .album
         model.removeQueued(at: [model.history.count + 1])
@@ -223,8 +230,8 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         model.toggle()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(model.playing)
-        XCTAssertTrue(keys.handle(mute | 1, on: model))
-        XCTAssertTrue(keys.handle(0x070b00, on: model))
+        XCTAssertFalse(keys.handle(mute | 1, on: model))
+        XCTAssertFalse(keys.handle(0x070b00, on: model))
         XCTAssertFalse(keys.handle(volumeUp, on: model))
         XCTAssertEqual(model.current, songs[0])
     }
@@ -242,14 +249,90 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertTrue(next.timedOut(position: 41, now: now.advanced(by: .seconds(2))))
     }
 
-    @MainActor func testExclusiveDefaultsOnAndRemembersOptOut() throws {
+    @MainActor func testSpeakerSharingIsIndependentOfHeadphoneAndUSBExclusivePreference() throws {
         let suite = UUID().uuidString
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(true, forKey: "preferExclusivePCM")
+        prefs.set(true, forKey: "manageSpeakerVolume")
         let model = MuseModel(preferences: prefs, activate: false)
-        XCTAssertTrue(model.preferExclusivePCM)
-        model.setPreferExclusivePCM(false)
-        XCTAssertFalse(MuseModel(preferences: prefs, activate: false).preferExclusivePCM)
+        XCTAssertFalse(model.prefersExclusivePCM(builtIn: .speaker, usb: false))
+        XCTAssertTrue(model.prefersExclusivePCM(builtIn: .headphones, usb: false))
+        XCTAssertTrue(model.prefersExclusivePCM(builtIn: nil, usb: true))
+        model.setPreferExclusiveSpeakers(true)
+        model.setPreferExclusiveUSB(false)
+        let restored = MuseModel(preferences: prefs, activate: false)
+        XCTAssertTrue(restored.prefersExclusivePCM(builtIn: .speaker, usb: false))
+        XCTAssertTrue(restored.prefersExclusivePCM(builtIn: .headphones, usb: false))
+        XCTAssertFalse(restored.prefersExclusivePCM(builtIn: nil, usb: true))
+    }
+
+    @MainActor func testLegacySharedPreferenceSurvivesSeparateJackAndUSBChanges() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(false, forKey: "preferExclusivePCM")
+        let model = MuseModel(preferences: prefs, activate: false)
+        XCTAssertFalse(model.preferExclusiveHeadphones)
+        XCTAssertFalse(model.preferExclusiveUSB)
+        model.setPreferExclusiveHeadphones(true)
+        let restored = MuseModel(preferences: prefs, activate: false)
+        XCTAssertTrue(restored.preferExclusiveHeadphones)
+        XCTAssertFalse(restored.preferExclusiveUSB)
+        XCTAssertFalse(restored.preferExclusiveSpeakers)
+    }
+
+    @MainActor func testVolumeKeysRequireActualExclusivePlayback() throws {
+        let suite = UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let dac = MuseDevice(id: 2, uid: "test-dac", name: "", detail: "", rates: [])
+        prefs.set(dac.uid, forKey: "outputUID")
+        prefs.set(0.0, forKey: "volume")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [dac] })
+        defer { model.shutdown() }
+        let song = Song(url: URL(string: "muse-peer://library/test.wav")!, title: "", artist: "", album: "", albumArtist: "",
+                        disc: 1, number: 1, duration: 10, rate: 44100, channels: 2, cover: nil, sacd: nil, sourcePeer: "peer")
+        var keys = VolumeKeyRouter()
+        model.play([song], at: 0)
+        XCTAssertTrue(model.playing)
+        XCTAssertFalse(keys.handle(0x0a00, on: model))
+        var owner = getpid() + 1
+        func acquire() {
+            model.prepareNetworkPCM(deviceID: dac.id, isUSB: true) {
+                try PCMExclusiveLease(owner: { owner }, setOwner: { owner = $0 })
+            }
+            model.remoteReady("LAN PCM", dop: false)
+        }
+        acquire()
+        XCTAssertFalse(model.outputIsExclusive)
+        for event in [0x0a00, 0x0a01, 0x0b00, 0x010a00, 0x010b00, 0x070a00, 0x070b00] {
+            XCTAssertFalse(keys.handle(event, on: model))
+        }
+        XCTAssertEqual(model.volume, 0)
+        owner = -1
+        acquire()
+        XCTAssertFalse(keys.handle(0x0a01, on: model))
+        XCTAssertFalse(keys.handle(0x0b00, on: model))
+        XCTAssertTrue(keys.handle(0x0a00, on: model))
+        XCTAssertEqual(model.volumeDecibels, -60, accuracy: 0.001)
+        XCTAssertTrue(keys.handle(0x0a01, on: model))
+        XCTAssertEqual(model.volumeDecibels, -59, accuracy: 0.001)
+        model.releaseNetworkPCM()
+        acquire()
+        XCTAssertTrue(keys.handle(0x0a01, on: model))
+        XCTAssertEqual(model.volumeDecibels, -59, accuracy: 0.001, "A held key must not adjust a new lease")
+        XCTAssertTrue(keys.handle(0x0b00, on: model))
+        XCTAssertTrue(keys.handle(0x0a00, on: model))
+        XCTAssertEqual(model.volumeDecibels, -58, accuracy: 0.001)
+        XCTAssertTrue(keys.handle(0x070a00, on: model))
+        XCTAssertTrue(keys.handle(0x070a01, on: model))
+        XCTAssertEqual(model.volume, 0)
+        owner = getpid() + 1
+        XCTAssertTrue(keys.handle(0x0a01, on: model))
+        XCTAssertTrue(keys.handle(0x0b00, on: model))
+        XCTAssertTrue(keys.handle(0x070b00, on: model))
+        XCTAssertFalse(keys.handle(0x0a00, on: model))
+        XCTAssertFalse(keys.handle(0x070a00, on: model))
+        XCTAssertEqual(model.volume, 0)
     }
 
     @MainActor func testManagedNetworkPCMReportsOnlyConfirmedUSBExclusiveOwnership() throws {
@@ -265,10 +348,11 @@ final class PCMExclusiveLeaseTests: XCTestCase {
             try PCMExclusiveLease(owner: { pid }, setOwner: { pid = $0; writes.append($0) })
         }
         model.prepareNetworkPCM(deviceID: 1, isUSB: false, acquire: acquire)
-        model.setPreferExclusivePCM(false)
+        model.setPreferExclusiveUSB(false)
         model.prepareNetworkPCM(deviceID: 2, isUSB: true, acquire: acquire)
         XCTAssertTrue(writes.isEmpty)
-        model.setPreferExclusivePCM(true)
+        model.setPreferExclusiveUSB(true)
+        model.setPreferExclusiveHeadphones(false)
         model.prepareNetworkPCM(deviceID: 2, isUSB: true, acquire: acquire)
         XCTAssertNoThrow(try model.validateNetworkPCM(outputDevice: nil, allowStartup: true))
         XCTAssertThrowsError(try model.validateNetworkPCM(outputDevice: 1, allowStartup: true))
@@ -398,7 +482,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         XCTAssertEqual(model.signalDetail, L10n.text("status.chooseOutput"))
     }
 
-    @MainActor func testHeldJackKeyCannotChangeSharedVolumeDuringRouteSwitch() throws {
+    @MainActor func testPreparingJackDoesNotCaptureSystemKeysDuringRouteSwitch() throws {
         let devices = AudioOutputs.list()
         guard let jack = devices.first(where: { HAL.builtInOutput($0.id) == .headphones }),
               let speaker = devices.first(where: { HAL.builtInOutput($0.id) == .speaker }) else {
@@ -415,14 +499,14 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         var keys = VolumeKeyRouter()
         let original = model.volume
         model.play([song], at: 0)
-        XCTAssertTrue(keys.handle(0x0a00, on: model))
+        XCTAssertFalse(keys.handle(0x0a00, on: model))
         XCTAssertEqual(model.volume, original)
         model.chooseDevice(speaker.uid)
-        XCTAssertTrue(keys.handle(0x0a01, on: model))
+        XCTAssertFalse(keys.handle(0x0a01, on: model))
         XCTAssertEqual(model.volume, original)
-        XCTAssertTrue(keys.handle(0x0b00, on: model))
-        XCTAssertTrue(keys.handle(0x0a00, on: model))
-        XCTAssertGreaterThan(model.volume, original)
+        XCTAssertFalse(keys.handle(0x0b00, on: model))
+        XCTAssertFalse(keys.handle(0x0a00, on: model))
+        XCTAssertEqual(model.volume, original)
     }
 
     @MainActor private func checkBuiltInLease(_ kind: HAL.BuiltInOutput) async throws {
@@ -438,6 +522,7 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
         prefs.set(0.0, forKey: "volume")
+        prefs.set(kind == .speaker, forKey: "preferExclusiveSpeakers")
         prefs.set(true, forKey: "manageSpeakerVolume")
         prefs.set(true, forKey: "manageHeadphoneVolume")
         if AudioOutputs.defaultUID() != device.uid { prefs.set(device.uid, forKey: "outputUID") }
@@ -472,13 +557,13 @@ final class PCMExclusiveLeaseTests: XCTestCase {
         }
         let coldStart = ContinuousClock.now
         model.play([song, nextSong], at: 0)
+        try await expectPlayback(after: 0.1)
         if kind == .headphones {
             var keys = VolumeKeyRouter()
             XCTAssertTrue(keys.handle(0x0a00, on: model))
             XCTAssertTrue(keys.handle(0x0b00, on: model))
             XCTAssertEqual(model.volume, 0)
         }
-        try await expectPlayback(after: 0.1)
         let latency = coldStart.duration(to: .now)
         print("Built-in \(kind) cold start to advancing clock: \(latency)")
         XCTAssertLessThan(latency, .seconds(2), model.signalDetail)

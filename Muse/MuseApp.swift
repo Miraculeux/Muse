@@ -39,6 +39,7 @@ struct MuseApp: App {
         let add = L10n.text("menu.add"), rescan = L10n.text("menu.rescan")
         Window("Muse", id: "library") {
             MuseWindow().environmentObject(model).environmentObject(lan).environmentObject(upnp).environmentObject(playlists)
+                .modifier(MuseAppearance())
                 .environment(\.locale, locale)
         }
         .defaultSize(width: 1180, height: 760)
@@ -96,17 +97,26 @@ struct MuseApp: App {
         }
         .defaultSize(width: 620, height: 650)
         Settings {
-            LanguageSettings()
-                .musePanel(L10n.text("settings.language"), icon: "globe")
+            InterfaceSettings()
+                .musePanel(L10n.text("settings.appearance"), icon: "paintpalette")
                 .environment(\.locale, locale)
         }
     }
 
-    private struct LanguageSettings: View {
+    private struct InterfaceSettings: View {
         @AppStorage(LanguagePreference.key) private var preference = LanguagePreference.system.rawValue
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
+                MuseThemePicker().musePanelCard()
+                language.musePanelCard()
+            }
+            .padding(20).frame(width: 490)
+        }
+
+        private var language: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(L10n.text("settings.language"), systemImage: "globe").font(.headline)
                 Picker(L10n.text("settings.language"), selection: Binding(get: { preference }, set: {
                     guard let choice = LanguagePreference(rawValue: $0) else { return }
                     choice.save(to: .standard)
@@ -120,8 +130,6 @@ struct MuseApp: App {
                 Text(L10n.text("settings.systemMenus")).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .musePanelCard()
-            .padding(20).frame(width: 440)
         }
     }
 }

@@ -4,6 +4,56 @@ import SwiftUI
 @testable import Muse
 
 final class HeadphonePresetTests: XCTestCase {
+    @MainActor func testReEnablingExclusiveSpeakersRequiresConfirmationForSavedVolumeManagement() async throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(true, forKey: "manageSpeakerVolume")
+        let model = MuseModel(preferences: prefs, activate: false, deviceProvider: { [] })
+        defer { model.shutdown() }
+        let host = NSHostingController(rootView: MusePlaybackPreferences().environmentObject(model))
+        let window = NSWindow(contentViewController: host)
+        window.setContentSize(NSSize(width: 500, height: 550))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        func controls<T: NSControl>(_ root: NSView, of type: T.Type) -> [T] {
+            if let control = root as? T { return [control] }
+            return root.subviews.flatMap { controls($0, of: type) }
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+            XCTAssertTrue(condition())
+        }
+        func switches() -> [NSSwitch] {
+            controls(host.view, of: NSSwitch.self).sorted {
+                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+            }
+        }
+        func choose(_ key: String) async throws {
+            try await waitFor { window.attachedSheet?.contentView != nil }
+            let buttons = controls(try XCTUnwrap(window.attachedSheet?.contentView), of: NSButton.self)
+            let button = try XCTUnwrap(buttons.first { $0.title == L10n.text(key) })
+            button.performClick(nil)
+            try await waitFor { window.attachedSheet == nil }
+        }
+        try await waitFor { switches().count >= 2 }
+        XCTAssertFalse(try XCTUnwrap(switches().dropFirst().first).isEnabled)
+        try XCTUnwrap(switches().first).performClick(nil)
+        try await choose("common.cancel")
+        XCTAssertFalse(model.preferExclusiveSpeakers)
+        XCTAssertTrue(model.manageSpeakerVolume)
+        try XCTUnwrap(switches().first).performClick(nil)
+        try await choose("volume.speaker.exclusiveOnly")
+        XCTAssertTrue(model.preferExclusiveSpeakers)
+        XCTAssertFalse(model.manageSpeakerVolume)
+        let manage = try XCTUnwrap(switches().dropFirst().first)
+        XCTAssertTrue(manage.isEnabled)
+        manage.performClick(nil)
+        try await choose("common.cancel")
+        XCTAssertFalse(model.manageSpeakerVolume)
+    }
+
     @MainActor func testToolPanelsOpenAsIndependentWindows() async throws {
         let menu = try XCTUnwrap(NSApp.mainMenu?.item(withTitle: "EQ")?.submenu)
         menu.update()
@@ -13,12 +63,14 @@ final class HeadphonePresetTests: XCTestCase {
         menu.performActionForItem(at: edit)
         func visibleWindow(_ id: String) async throws -> NSWindow {
             let limit = ContinuousClock.now.advanced(by: .seconds(3))
+            let theme = UserDefaults.standard.string(forKey: MuseTheme.key).flatMap(MuseTheme.init) ?? .sakura
+            let appearance: NSAppearance.Name = theme.scheme == .dark ? .darkAqua : .aqua
             func find() -> NSWindow? { NSApp.windows.first { $0.identifier?.rawValue == id && $0.isVisible } }
-            while find()?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .aqua, ContinuousClock.now < limit {
+            while find()?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != appearance, ContinuousClock.now < limit {
                 try await Task.sleep(for: .milliseconds(25))
             }
             let panel = try XCTUnwrap(find())
-            XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .aqua, id)
+            XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), appearance, id)
             return panel
         }
         let eq = try await visibleWindow("headphone-eq")
@@ -54,6 +106,11 @@ final class HeadphonePresetTests: XCTestCase {
             let panel = try await visibleWindow(id)
             defer { panel.performClose(nil) }
             XCTAssertNil(panel.sheetParent)
+            // SwiftUI can publish the window before AppKit applies its content constraints.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while panel.contentMinSize == .zero, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
             XCTAssertGreaterThanOrEqual(panel.contentMinSize.width, 420, id)
             XCTAssertGreaterThanOrEqual(panel.contentMinSize.height, 360, id)
             XCTAssertTrue(eq.isVisible && network.isVisible)

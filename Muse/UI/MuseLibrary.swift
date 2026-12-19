@@ -362,6 +362,7 @@ extension EnvironmentValues {
 }
 
 struct MuseCover: View {
+    @Environment(\.museTheme) private var theme
     let url: URL?
     var radius: CGFloat = 9
     @State private var image: NSImage?
@@ -369,12 +370,12 @@ struct MuseCover: View {
     private struct CoverKey: Equatable { let url: URL?; let revision: Int }
 
     var body: some View {
-        Rectangle().fill(.teal.opacity(0.13)).aspectRatio(1, contentMode: .fit)
+        Rectangle().fill(theme.accent.opacity(0.13)).aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let image { Image(nsImage: image).resizable().scaledToFill() }
                 else {
                     ZStack {
-                        LinearGradient(colors: [.teal.opacity(0.28), .indigo.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        LinearGradient(colors: [theme.accent.opacity(0.28), theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing)
                         Image(systemName: "opticaldisc").resizable().scaledToFit()
                             .scaleEffect(0.42).foregroundStyle(.secondary)
                     }
